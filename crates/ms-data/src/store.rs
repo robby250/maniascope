@@ -189,8 +189,11 @@ pub fn connect(path: &Path) -> Result<Db> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let db = Connection::open(path)?;
+    let mut db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(30))?;
+    // A deferred read-then-write transaction whose snapshot another connection committed past fails at once with "database
+    // is locked", busy timeout or not (startup failed so on G835LX 2026-11-26); IMMEDIATE takes the write lock first and waits.
+    db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     db.execute_batch(SCHEMA)?;
     // md5 joined mod_charts 2026-11-21: restore read and hashed all 52k Invert files on every launch (22 s on G835LX)
@@ -570,6 +573,24 @@ mod tests {
         let events: i64 = db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0)).unwrap();
         assert_eq!((rows, events, kv_get(&db, "k")), (1, 1, Some(json!(1))));
         drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_transaction_that_reads_then_writes_survives_another_connections_commit() {
+        let dir = std::env::temp_dir().join(format!("ms-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (connect(&dir.join("rec.db")).unwrap(), connect(&dir.join("rec.db")).unwrap());
+        b.busy_timeout(std::time::Duration::from_millis(50)).unwrap();
+        kv_set(&a, "k", &json!(0)).unwrap();
+        let tx = a.unchecked_transaction().unwrap();
+        assert_eq!(kv_get(&tx, "k"), Some(json!(0)));
+        assert!(kv_set(&b, "k", &json!(1)).is_err(), "the other writer waits for the open transaction");
+        kv_set(&tx, "k", &json!(2)).unwrap();
+        tx.commit().unwrap();
+        kv_set(&b, "k", &json!(3)).unwrap();
+        assert_eq!(kv_get(&a, "k"), Some(json!(3)));
+        drop((a, b));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -171,6 +171,33 @@ pub fn shapes(chart: &chart::Chart) -> [f64; 2] {
     [notes as f64 / n as f64 / chart.keys as f64, distinct as f64 / most as f64]
 }
 
+/// The share of hand-rows (one hand's notes at one time; the middle key of an odd keymode with the left hand) that strike the
+/// same keys as that hand's previous row: a hand trilling or jacking one chord. Results on such charts swing twice as wide
+/// (plan 2026-11-26 3a: own walk-forward forecasts, z² from .37 to 1.1 above .45; Dance with the devil 10K .62, Sink to the
+/// Deep Sea World 10K .95). 0 under 20 rows.
+pub fn hand_repeat(chart: &chart::Chart) -> f64 {
+    let left: u64 = (1 << chart.keys.div_ceil(2)) - 1;
+    let (mut prev, mut rows, mut repeats, mut n) = ([0u64; 2], 0usize, 0usize, 0usize);
+    let mut i = 0;
+    while i < chart.len() {
+        let mut m = 0u64;
+        let t = chart.t[i];
+        while i < chart.len() && chart.t[i] == t {
+            m |= 1 << chart.col[i].min(63);
+            i += 1;
+        }
+        rows += 1;
+        for (h, part) in [m & left, m & !left].into_iter().enumerate() {
+            if part != 0 {
+                n += 1;
+                repeats += usize::from(part == prev[h]);
+                prev[h] = part;
+            }
+        }
+    }
+    if rows < 20 { 0. } else { repeats as f64 / n.max(1) as f64 }
+}
+
 /// The rules a row was analysed under: the rule knobs' hash (calibration moves without a new analysis).
 pub fn rules_stamp(prm: &Params) -> String {
     prm.rules
@@ -223,8 +250,10 @@ pub fn features_of(res: &Dict, prm: &Params) -> Dict {
     // then read as their source's skills (Vibro offered inverted, user 2026-11-21)
     // `note_factor`: what the population's note model did to the ratings (`model::note_correction`); a calibration move
     // without the chart's file keeps it (`recalibrated`)
-    // `presence`: how much of the map each skill is (card::presence); `shapes`: its chords' fill and variety (`shapes`)
-    for kept in ["window_shift", "invert", "note_factor", "note_rating", "note_far", "presence", "shapes"] {
+    // `presence`: how much of the map each skill is (card::presence); `shapes`: its chords' fill and variety (`shapes`);
+    // `hand_repeat`: how often a hand re-strikes its last chord (`hand_repeat`); `cbrush_share`: the notes' mean chance of
+    // being played shifted (cbrush on or MISS_SHARE), what the predictor's gap term reads
+    for kept in ["window_shift", "invert", "note_factor", "note_rating", "note_far", "presence", "shapes", "hand_repeat", "cbrush_share"] {
         if let Some(v) = res.get(kept) {
             f.set(kept, v.clone());
         }
@@ -360,6 +389,25 @@ mod shared_tests {
         }
         // a fractional time: rosu keeps it, the chart truncates it, so the file is read again
         assert!(chart::parse_with_objects(text.replace(",500,1,", ",500.5,1,").as_bytes()).unwrap().1.is_none());
+    }
+
+    /// A 10K whole-hand jumptrill re-strikes each hand's chord every time; a stream of singles that never repeats a column on a
+    /// hand doesn't; a chord jack does.
+    #[test]
+    fn hand_repeat_reads_hands_restriking_their_chord() {
+        let chart = |rows: &dyn Fn(usize) -> Vec<usize>| {
+            let mut text = "osu file format v14\n[General]\nMode:3\n[Difficulty]\nCircleSize:10\nOverallDifficulty:8\n[HitObjects]\n".to_string();
+            for i in 0..200 {
+                for c in rows(i) {
+                    text += &format!("{},192,{},1,0,0:0:0:0:\n", 512 * c / 10 + 25, 1000 + i * 100);
+                }
+            }
+            chart::parse(text.as_bytes()).unwrap()
+        };
+        let trill = hand_repeat(&chart(&|i| if i % 2 == 0 { vec![0, 1, 2, 3] } else { vec![6, 7, 8, 9] }));
+        let stream = hand_repeat(&chart(&|i| vec![[0, 2, 1, 3, 4, 9, 7, 5, 8, 6][i % 10]]));
+        let jack = hand_repeat(&chart(&|i| if (i / 4) % 2 == 0 { vec![1, 2, 7] } else { vec![2, 3, 8] }));
+        assert!(trill > 0.98 && stream == 0. && (0.6..0.9).contains(&jack), "{trill} {stream} {jack}");
     }
 
     #[test]

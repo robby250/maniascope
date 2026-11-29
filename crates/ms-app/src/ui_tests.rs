@@ -1054,3 +1054,67 @@ fn a_main_window_size_saved_before_the_cards_grows_once() {
     let new = Settings::from_json(&json!({}));
     assert!((new.win.0 - 455.45).abs() < 0.01 && (new.win.1 - 312.73).abs() < 0.01 && new.recs_win == (455.45, 492.73), "a first start opens at the user's sizes: {:?} {:?}", new.win, new.recs_win);
 }
+
+#[test]
+fn the_cleanup_panel_counts_live_and_deletes_only_after_a_second_click() {
+    use egui_kittest::kittest::NodeT;
+    use ms_rec::cleanup::{CopySet, Scan, SetRow, Why};
+    let ctx = egui::Context::default();
+    let a = app(prefs(), &ctx);
+    let mut h = Harness::builder().with_size(egui::vec2(520., 520.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| a.cleanup_ui(ui), a);
+    h.set_size(egui::vec2(520., 900.));
+    h.step();
+    assert!(tasks(h.state()).iter().any(|t| matches!(t, Task::CleanupScan)), "opening reads the library");
+    let row = |title: &str, why: Why, file: &str| SetRow { title: title.into(), status: ms_rec::cleanup::Status::Unranked, mania: true, diffs: vec![("Easy".into(), why)], files: vec![("audio.mp3".into(), file.into())], hashes: vec![] };
+    let sets = vec![row("Artist - Easy Song", Why::Easy(0.3), "a"), row("Artist - Hard Song", Why::Easy(0.9), "b"), row("Artist - Broken Song", Why::Broken, "c")];
+    let uses = [("a", 2_000_000_000u64), ("b", 1), ("c", 500_000_000), ("r11", 300_000_000), ("r12", 400_000_000)].iter().map(|(k, b)| (k.to_string(), (1, *b))).collect();
+    let files = ["x.osu", "x11.osu", "x12.osu", "audio.mp3", "audio11.mp3", "audio12.mp3"].map(|f| (f.to_string(), f.replace(".osu", "o").replace("audio", "r").replace(".mp3", "")));
+    let copies = vec![CopySet { title: "Artist - Fast Song".into(), copies: vec![("X 1.1x".into(), "X".into(), 1.1), ("X 1.2x".into(), "X".into(), 1.2)], files: files.to_vec(), drop: ["x11o", "x12o", "r11", "r12"].map(String::from).to_vec(), ranked: false }];
+    let scan = Scan { client: "lazer".into(), sets, kept: 40_000, uses, root: Default::default(), levels: vec![(4, 16.), (7, 12.8)], max_rate: 1.5, copies, total: 200_000_000_000 };
+    let scan = std::sync::Arc::new(scan);
+    h.state_mut().cleanup.state = Some(ms_rec::worker::Cleanup::Scan(scan.clone()));
+    h.run();
+    h.get_by_label("Deletes 2 sets (2 difficulties), freeing 2.5 GB.");
+    if let Ok(path) = std::env::var("MS_SHOT") { h.render().expect("render").save(format!("{path}-cleanup.png")).expect("save"); }
+    h.get_by_label("Broken: unreadable, under 50 notes, or no audio").click();
+    h.run();
+    h.get_by_label("Deletes 1 sets (1 difficulties), freeing 2.0 GB.");
+    h.get_by_label("Delete 1 sets…").click();
+    h.run();
+    assert!(!tasks(h.state()).iter().any(|t| matches!(t, Task::Cleanup { .. })), "the first click only asks");
+    h.get_by_label("Yes, delete").click();
+    h.run();
+    assert!(tasks(h.state()).iter().any(|t| matches!(t, Task::Cleanup { picked, .. } if picked == &vec![0])));
+    // rate copies: lazer imports the trimmed sets, so it has to run
+    h.state_mut().cleanup.state = Some(ms_rec::worker::Cleanup::Scan(scan.clone()));
+    h.run();
+    h.get_by_label("2 rate copies in 1 sets, freeing 0.7 GB.");
+    assert!(h.get_by_label("Delete 2 rate copies…").accesskit_node().is_disabled(), "osu! closed");
+    h.state_mut().obs.client = Some("lazer".into()); // osu! open on a non-mania map: no selected chart, still running
+    h.run();
+    h.get_by_label("Delete 2 rate copies…").click();
+    h.run();
+    assert!(!tasks(h.state()).iter().any(|t| matches!(t, Task::CleanupCopies { .. })), "the first click only asks");
+    h.get_by_label("Yes, delete").click();
+    h.run();
+    assert!(tasks(h.state()).iter().any(|t| matches!(t, Task::CleanupCopies { .. })));
+    // other rulesets: each ruleset and set status, all picked when the option is first ticked
+    h.state_mut().cleanup.state = Some(ms_rec::worker::Cleanup::Scan(scan));
+    h.run();
+    assert!(h.query_by_label("taiko").is_none());
+    h.get_by_label("Difficulties of other rulesets (osu!, taiko, catch)").click();
+    h.run();
+    h.get_by_label("taiko").click();
+    h.run();
+    assert_eq!((h.state().cleanup.rules.rulesets, h.state().cleanup.rules.statuses), ([true, false, true], [true; 3]));
+}
+
+#[test]
+fn taking_off_a_trees_keymodes_drops_its_picks() {
+    // user 2026-11-28: Invert picked for 5K–10K kept its slider after 5K–10K were taken off
+    let ctx = egui::Context::default();
+    let mut a = app(json!({"recommendation_mode": "skills", "skills_keys": [4, 7]}), &ctx);
+    a.set_skills(vec!["4k:stream".into(), format!("wide:{}", ms_model::skills::INVERT_MOD)]);
+    a.set_keys("skills", vec![4]);
+    assert_eq!(a.s.practice, vec!["4k:stream".to_string()]);
+}

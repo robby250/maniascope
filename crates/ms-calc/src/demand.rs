@@ -12,14 +12,14 @@ pub enum P {
     stream, jumpstream, handstream, jumptrill, splittrill, jackspeed, chordjack, ln, sv, delay,
     chordstream, jack, technical, bracket, dump, odd, rodd, pins, psw, oht, anc, rows, sv_raw,
     ln_rel, mj, sus, lj, shield, inv, hyb, vib, sv_fast, sv_slow, sv_accel, sv_stutter, sv_brake,
-    cover, stag, lnend, used, ln_same,
+    cover, stag, lnend, used, ln_same, altj,
 }
-pub const NP: usize = 41;
+pub const NP: usize = 42;
 pub const P_NAMES: [&str; NP] = [
     "stream", "jumpstream", "handstream", "jumptrill", "splittrill", "jackspeed", "chordjack", "ln", "sv", "delay",
     "chordstream", "jack", "technical", "bracket", "dump", "odd", "rodd", "pins", "psw", "oht", "anc", "rows",
     "sv_raw", "ln_rel", "mj", "sus", "lj", "shield", "inv", "hyb", "vib", "sv_fast", "sv_slow", "sv_accel",
-    "sv_stutter", "sv_brake", "cover", "stag", "lnend", "used", "ln_same",
+    "sv_stutter", "sv_brake", "cover", "stag", "lnend", "used", "ln_same", "altj",
 ];
 /// Every part in declaration order (P_NAMES' order).
 pub const ALL_P: [P; NP] = {
@@ -28,19 +28,19 @@ pub const ALL_P: [P; NP] = {
         stream, jumpstream, handstream, jumptrill, splittrill, jackspeed, chordjack, ln, sv, delay,
         chordstream, jack, technical, bracket, dump, odd, rodd, pins, psw, oht, anc, rows, sv_raw,
         ln_rel, mj, sus, lj, shield, inv, hyb, vib, sv_fast, sv_slow, sv_accel, sv_stutter, sv_brake,
-        cover, stag, lnend, used, ln_same,
+        cover, stag, lnend, used, ln_same, altj,
     ]
 };
 pub const PARTS_4K: [P; 9] = [P::stream, P::jumpstream, P::handstream, P::jumptrill, P::splittrill, P::jackspeed, P::chordjack, P::ln, P::sv];
 pub const PARTS_5K: [P; 8] = [P::delay, P::stream, P::chordstream, P::jumptrill, P::jack, P::chordjack, P::ln, P::sv];
 pub const SV_KINDS: [P; 5] = [P::sv_fast, P::sv_slow, P::sv_accel, P::sv_stutter, P::sv_brake];
-const TAIL: [P; 30] = [
+const TAIL: [P; 31] = [
     P::technical, P::bracket, P::dump, P::odd, P::rodd, P::pins, P::psw, P::oht, P::anc, P::rows, P::sv_raw, P::ln_rel, P::mj, P::sus, P::lj, P::shield, P::inv, P::hyb,
-    P::vib, P::sv_fast, P::sv_slow, P::sv_accel, P::sv_stutter, P::sv_brake, P::cover, P::stag, P::lnend, P::used, P::ln_same,
+    P::vib, P::sv_fast, P::sv_slow, P::sv_accel, P::sv_stutter, P::sv_brake, P::cover, P::stag, P::lnend, P::used, P::ln_same, P::altj,
     // padding never read (TAIL_LEN)
     P::stream,
 ];
-const TAIL_LEN: usize = 29;
+const TAIL_LEN: usize = 30;
 
 /// Output order of the parts dict for a keymode.
 pub fn part_keys(wide: bool) -> Vec<P> {
@@ -65,7 +65,7 @@ pub const PRESS_SAME: f64 = 0.07;
 
 #[inline]
 pub fn non_demand(p: P) -> bool {
-    matches!(p, P::odd | P::rodd | P::pins | P::psw | P::oht | P::anc | P::rows | P::sv_raw | P::mj | P::sus | P::lj | P::shield | P::inv | P::hyb | P::vib | P::cover | P::stag | P::lnend | P::used | P::ln_same)
+    matches!(p, P::odd | P::rodd | P::pins | P::psw | P::oht | P::anc | P::rows | P::sv_raw | P::mj | P::sus | P::lj | P::shield | P::inv | P::hyb | P::vib | P::cover | P::stag | P::lnend | P::used | P::ln_same | P::altj)
 }
 
 /// Part series, keyed like the Python dict (`keys` = its order).
@@ -441,6 +441,8 @@ pub struct BaseRow {
 pub struct Base {
     rows: Vec<BaseRow>,
     info: Vec<f64>,
+    /// Per bin, its rows' mean surprise (bits ÷ keys); empty while SURP_W is off.
+    surp: Vec<f64>,
 }
 
 /// `bits`: the rows' pattern-information bits when the layout holds them (`Layout::info_bits`, rows = the chart's atoms).
@@ -514,7 +516,8 @@ pub fn base(chart: &Chart, g: &Geometry, strain: Option<&[f64]>, bits: Option<&[
         if gap != 0.0 {
             let speed = 6.0 * v(gap, flam, 2.0);
             // reading cost × speed^SV_SPEED, pivot 10 rows/s (rate pairs, plan 2026-11-20 C2: slowjam 2897720 −.60 at 0.75×, +1.04 at 1.5×)
-            read = k.W_SV * reading[top] * if k.SV_SPEED == 0.5 { speed.sqrt() } else { speed.sqrt() * (speed / 60.0).powf(k.SV_SPEED - 0.5) };
+            // × (keys/7)^SV_X: one weight read 4K SV charts too hard and 7K too easy (plan 2026-11-26 Stage 6, same players)
+            read = k.W_SV * (chart.keys as f64 / 7.0).powf(k.SV_X) * reading[top] * if k.SV_SPEED == 0.5 { speed.sqrt() } else { speed.sqrt() * (speed / 60.0).powf(k.SV_SPEED - 0.5) };
         }
         let mut odd_v = 0.0;
         if gap != 0.0 && gap < 0.04 {
@@ -565,23 +568,59 @@ pub fn base(chart: &Chart, g: &Geometry, strain: Option<&[f64]>, bits: Option<&[
     // Pattern information (replay study 2026-11-17: Sea of Stars' gap to Onus/Blossom follows the surprise bits per second of its
     // chord sequence at high density): each row's −log2 under an order-1 chain over the last 128 rows (notefeat's), per keymode bit
     // (÷ keys), summed per bin; the bin's total × e^(PATTERN_INFO · max(0, that − PATTERN_INFO_B)).
-    let info: Vec<f64> = if k.PATTERN_INFO == 0.0 { Vec::new() } else {
-        let mut out = vec![0.0f64; nbins];
-        let mut add = |r: &Row, x: f64| out[(nbins - 1).min(((r.t - t0) / bin) as usize)] += x;
-        match bits {
-            Some(bits) => g.rows.iter().zip(bits).for_each(|(r, &x)| add(r, x)),
+    let at = |r: &Row| (nbins - 1).min(((r.t - t0) / bin) as usize);
+    // each row's surprise, bits ÷ keys, under an order-1 chain over the last `mem` rows (the layout's when it holds them)
+    let row_bits = |mem: usize| -> Vec<f64> {
+        match bits.filter(|_| mem == 128) {
+            Some(b) => b.to_vec(),
             None => {
-                let mut chain = crate::notefeat::Markov::new(2f64.powi(keys as i32) - 1., 128);
+                let mut chain = crate::notefeat::Markov::new(2f64.powi(keys as i32) - 1., mem);
                 let mut prev = 0u32;
-                for r in &g.rows {
-                    add(r, chain.step(prev, r.mask) / keys as f64);
-                    prev = r.mask;
-                }
+                g.rows.iter().map(|r| { let x = chain.step(prev, r.mask) / keys as f64; prev = r.mask; x }).collect()
             }
         }
+    };
+    let bits128 = std::cell::OnceCell::new(); // PATTERN_INFO and row surprise read the same 128-row chain: run once
+    let bits128 = || bits128.get_or_init(|| row_bits(128));
+    let info: Vec<f64> = if k.PATTERN_INFO == 0.0 { Vec::new() } else {
+        let mut out = vec![0.0f64; nbins];
+        g.rows.iter().zip(bits128()).for_each(|(r, x)| out[at(r)] += x);
         out
     };
-    Base { rows, info }
+    // Plan 2026-11-26 Stage 5 (`MS_SCREEN` map screen): at equal rating, 7K charts whose rows are less predictable play harder
+    // (Spearman +.20 with mean row surprise, both halves), whatever their density; PATTERN_INFO only prices dense bursts.
+    // The chain remembers SURP_MEM rows; a row's bits are read on the 7K scale × (7/keys)^SURP_NORM (1 = bits ÷ keys).
+    // SURP_HAND blends in each hand's half-row read against that hand's own history (columns below keys/2 left, the rest right):
+    // the whole-row chain hurt 10K three times (a jumptrill both hands repeat is predictable as a row, not easier to hit).
+    let hand_bits = |mem: usize| -> Vec<f64> {
+        let half = keys / 2;
+        let masks = [(1u32 << half) - 1, ((1u32 << keys) - 1) & !((1u32 << half) - 1)];
+        let mut chains = masks.map(|m| (crate::notefeat::Markov::new(f64::from(m.count_ones()).exp2() - 1., mem), 0u32));
+        let shift = [0, half as u32];
+        g.rows.iter().map(|r| {
+            let mut x = 0.0;
+            for (h, (chain, prev)) in chains.iter_mut().enumerate() {
+                let m = (r.mask & masks[h]) >> shift[h];
+                if m != 0 {
+                    x += chain.step(*prev, m);
+                    *prev = m;
+                }
+            }
+            x / keys as f64
+        }).collect()
+    };
+    let surp: Vec<f64> = if k.SURP_W == 0.0 { Vec::new() } else {
+        let (mut sum, mut n) = (vec![0.0f64; nbins], vec![0.0f64; nbins]);
+        let scale = (7.0 / keys as f64).powf(k.SURP_NORM - 1.0);
+        let mem = k.SURP_MEM.round().max(8.0) as usize;
+        let own;
+        let whole: &[f64] = if mem == 128 { bits128() } else { own = row_bits(mem); &own };
+        let hand = if k.SURP_HAND == 0.0 { Vec::new() } else { hand_bits(mem) };
+        let x = |i: usize| if hand.is_empty() { whole[i] } else { (1.0 - k.SURP_HAND) * whole[i] + k.SURP_HAND * hand[i] };
+        g.rows.iter().enumerate().for_each(|(i, r)| { sum[at(r)] += x(i) * scale; n[at(r)] += 1.0 });
+        sum.iter().zip(&n).map(|(x, c)| if *c > 0.0 { x / c } else { 0.0 }).collect()
+    };
+    Base { rows, info, surp }
 }
 
 /// One `_demand` run (see skill_calc._demand).
@@ -591,6 +630,32 @@ pub fn demand(chart: &Chart, g: &Geometry, centre_left: bool, strain: Option<&[f
 
 /// `demand` on a `base` made once for the chart's hand splits.
 /// `topo`: the split's `hand_topo` of these rows when the layout holds it.
+/// The column is a middle or ring finger (roles from the hand's inside: index, middle, ring, pinky; 10K's inner columns are
+/// thumbs; the odd centre is neither).
+fn mid_ring(keys: usize, c: usize) -> bool {
+    let w = keys / 2;
+    if w < 2 || (keys % 2 == 1 && c == w) {
+        return false;
+    }
+    let inner = w - 1 - if c < w { c } else { keys - 1 - c };
+    matches!(if w >= 5 { inner as isize - 1 } else { inner as isize }, 1 | 2)
+}
+
+/// A column's finger cost (plan 2026-11-26 Stage 5, `calib lossmap --lens finger`: at equal demand middle and ring fingers
+/// lose 15–30 % more than the index, the left hand 6–11 % more than the right on 4K/7K). Fingers from the inside of each
+/// hand: index, middle, ring, pinky; 10K's inner columns are the thumbs. An odd keymode's centre (thumb) is `W_CENTRE`'s.
+/// × (1 + FING_MR·(keys/7)^FING_MR_X) on middle and ring, × (1 + W_LEFT·(keys/7)^W_LEFT_X) on the left hand. 0 = off.
+fn finger_factor(keys: usize, c: usize, k: &Knobs) -> f64 {
+    let w = keys / 2;
+    if w < 2 || (keys % 2 == 1 && c == w) {
+        return 1.0;
+    }
+    let left = c < w;
+    let x = keys as f64 / 7.0;
+    let mr = if mid_ring(keys, c) { 1.0 + k.FING_MR * x.powf(k.FING_MR_X) } else { 1.0 };
+    mr * if left { 1.0 + k.W_LEFT * x.powf(k.W_LEFT_X) } else { 1.0 }
+}
+
 pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, topo: Option<&HandTopo>, kinds: Option<&[[f64; 5]]>, want_plain: bool, k: &Knobs) -> (Run, Option<Run>) {
     crate::tick::lap("d.before");
     let keys = chart.keys;
@@ -600,8 +665,24 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     // One curve over keymodes (user 2026-11-03: "gradients over the 4k-10k spectrum").
     let w_jack = k.W_JACK * (7.0 / keys as f64).powf(k.W_JACK_KEYS);
     let w_group = k.W_GROUP * (k.GROUP_A * x + k.GROUP_B * x * x).exp();
+    let fing: Vec<f64> = (0..keys).map(|c| finger_factor(keys, c, k)).collect();
+    let rel_opp_x = (keys as f64 / 7.0).powf(k.REL_OPP_X);
+    let reentry_x = k.REENTRY * (keys as f64 / 7.0).powf(k.REENTRY_X);
+    let ln_head_x = k.LN_HEAD * (keys as f64 / 7.0).powf(k.LN_HEAD_X);
+    let flamt_x = k.W_FLAMT * (keys as f64 / 7.0).powf(k.W_FLAMT_X) / crate::gestures::great_window(chart.od);
+    let gap_x = k.GAP_W * (keys as f64 / 7.0).powf(k.GAP_W_X);
+    let mut since_rest = 1usize; // rows since the last rest of REENTRY_GAP s (the chart's start counts)
+    let fing_burst = k.FING_BURST * (keys as f64 / 7.0).powf(k.FING_BURST_X);
+    let mut mr_recent: [std::collections::VecDeque<f64>; 2] = Default::default(); // the hand's middle/ring presses in the last 1 s
+    // hand row rate (map screen on base4: a hand's rows per second vs chart residual 4K −.05, 7K −.15, 5–9K +.17, 10K +.44, both
+    // halves): a hand's row × (1 + HROW_W·ln(keys/HROW_K)·max(0, its rows in the last 1 s / HROW_R − 1)); ln: one sign-free curve
+    let hrow_w = k.HROW_W * (keys as f64 / k.HROW_K.max(1.0)).ln();
+    let mut hrow_recent: [std::collections::VecDeque<f64>; 2] = Default::default();
     let jack_share = k.JACK_SHARE * (k.JACK_SHARE_A * x + k.JACK_SHARE_B * x * x).exp();
     let jack_p = k.JACK_P * (keys as f64 / 4.0).powf(k.JACK_P_KEYS);
+    // the share of a partly jacked row's other notes called chordjack: × jacked/size (plan 2026-11-26 Stage 4)
+    let jf_m = k.JF_M * (keys as f64 / 7.0).powf(k.JF_MX);
+    let w_altj = k.W_ALTJ * (keys as f64 / 7.0).powf(k.ALTJ_KEYS);
     let run_finger: [f64; 32] = std::array::from_fn(|r| ((1 + r) as f64 / k.JACK_RUN_REF).powf(k.JACK_RUN_P));
     let run_arm: [f64; 32] = std::array::from_fn(|r| ((1 + r) as f64 / k.JACK_RUN_REF).powf(k.JACK_ARM_RUN_P));
     let arm_v = k.JACK_ARM_V * (keys as f64 / 4.0).powf(k.JACK_ARM_KEYS);
@@ -665,6 +746,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut dropped = vec![0.0f64; 2 * nbins]; // per hand: the hold load the press rating drops
     let mut fine = vec![0.0f64; 3 * nfine];
     let mut plain_x = if want_plain { vec![0.0f64; nbins] } else { Vec::new() };
+    let mut sv_read = vec![0.0f64; nbins]; // each bin's SV reading: the pattern multipliers (info_x) leave it out
     let mut plain_fine_x = if want_plain { vec![0.0f64; nfine] } else { Vec::new() };
     let mut rows_by_size = [vec![0usize; nbins], vec![0usize; nbins], vec![0usize; nbins]];
     let o = |p: P| p as usize; // comp is part-major, as `Parts` holds it (no transpose at the end)
@@ -687,6 +769,22 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
         let t = times[i];
         let size = j - i;
         let &BaseRow { gap, prev_gap, share, b, fb, cross, tech, read, top, odd_v, rodd } = &base.rows[ri];
+        since_rest = if ri == 0 || t - prev_row_t >= k.REENTRY_GAP { 1 } else { since_rest.saturating_add(1) };
+        // re-entry after a rest (Stage 5, `lossmap --lens reentry`: the first row after ≥ 2 s loses 1.5–1.9×, hit early)
+        let reentry = if reentry_x != 0.0 { 1.0 + reentry_x * (-((since_rest - 1) as f64) / k.REENTRY_N).exp() } else { 1.0 };
+        // a near-chord (Stage 5, `lossmap --lens near`: heads 10–35 ms from another lose 1.09–1.16× on 7K top against true
+        // chords' .70): played as one chord, each note lands about half the gap off, so × (1 + W_FLAMT·(keys/7)^x·gap / Great window)
+        let reentry = if flamt_x != 0.0 {
+            let after = rows.get(ri + 1).map_or(f64::INFINITY, |r| times[r.start] - t);
+            let near = if ri > 0 { (t - prev_row_t).min(after) } else { after };
+            if near > 0.003 && near <= k.FLAM { reentry * (1.0 + flamt_x * near) } else { reentry }
+        } else {
+            reentry
+        };
+        // scalar timing (map screen, Stage 5: at equal rating 7K charts with longer gaps between rows play harder, +.16 with the
+        // mean gap, both halves; releases showed the same, `--lens release`): a press is timed from the last action, and the error
+        // of a timed interval grows with it, so × (1 + GAP_W·(keys/7)^x·ln(1 + gap/.25 s))
+        let reentry = if gap_x != 0.0 && ri > 0 { reentry * (1.0 + gap_x * (1.0 + (t - prev_row_t) / 0.25).ln()) } else { reentry };
         let tr: Option<usize> = match trill[ri] {
             Trill::None => None,
             Trill::Jumptrill => Some(o(P::jumptrill)),
@@ -705,6 +803,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
         }
         hands[b * 3 + 2] += cross + tech + read;
         fine[fb * 3 + 2] += cross + tech + read;
+        sv_read[b] += read;
         if want_plain {
             plain_x[b] += cross + tech + 0.0;
             plain_fine_x[fb] += cross + tech + 0.0;
@@ -758,6 +857,20 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 hand_dense[h] = (hand_recent[h].len() as f64 / rhd_n - 1.0).max(0.0);
             }
         }
+        let mut hrow = [1.0f64; 2];
+        if hrow_w != 0.0 {
+            for h in 0..2 {
+                if n_hand[h] != 0 {
+                    let q = &mut hrow_recent[h];
+                    // (t − 1 s, t]: on a regular grid a row sits on the edge, and float rounding of the chart's offset decided it
+                    while q.front().is_some_and(|x| *x <= t - 1.0 + 1e-6) {
+                        q.pop_front();
+                    }
+                    q.push_back(t);
+                    hrow[h] = (1.0 + hrow_w * (q.len() as f64 / k.HROW_R - 1.0).max(0.0)).max(0.2);
+                }
+            }
+        }
         if n_jack[0] != 0 && n_jack[1] != 0 {
             let mh = if n_jack[0] <= n_jack[1] { 0 } else { 1 };
             mirror[mh] = k.MIRROR;
@@ -772,6 +885,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 mirror[mh] += (1.0 - k.MIRROR) * smooth(speed, 7.0, 9.0);
             }
         }
+        let mut altj_row = 0.0f64;
         let mut jack_effort = [0.0f64; 2];
         let mut inserted = [0.0f64; 2];
         let mut jack_arm = [f64::INFINITY; 2];
@@ -783,8 +897,24 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 jack_arm[h] = rest * arm_at * (vj / arm_v).powf(k.JACK_ARM_Q.max(0.0));
                 jack_effort[h] = rest * vj * (vj / 12.0).powf(jack_p);
                 inserted[h] = k.W_IJACK + (1.0 - k.W_IJACK) * smooth(vj, 7.0, 11.0);
+                // an alternating re-strike: the other hand struck between (jumptrills, split trills). Plan 2026-11-26 3c: own and
+                // top replays lose more than the demand says on these from ~7 hand rows/s (10K 1.30 vs 1.05, 7K top 1.66 vs .88)
+                // 3c attempt 2 (gate altj: one weight for all lost 4K rows beyond their CI): the replays split them, single-note
+                // trills underpriced on every keymode, whole-hand chord alternation only where a hand's chord is wide (7K/10K,
+                // none on 4K top plays): W_ALTJ1 for one note, W_ALTJ × (chord − 1)^ALTJ_N for a chord
+                if previous_hand[h] < prev_row_t {
+                    let fast = smooth(vj, k.ALTJ_V - 1.0, k.ALTJ_V + 1.0);
+                    if w_altj != 0.0 || k.W_ALTJ1 != 0.0 {
+                        let w = if n_jack[h] == 1 { k.W_ALTJ1 } else { w_altj * ((n_jack[h] - 1) as f64).powf(k.ALTJ_N) };
+                        jack_effort[h] *= 1.0 + w * fast;
+                        jack_arm[h] *= 1.0 + w * fast;
+                    }
+                    // 3c attempt 3: the row's fast alternating re-strike, priced per bin over level (compute.rs level_terms)
+                    altj_row = altj_row.max(fast);
+                }
             }
         }
+        comp[(o(P::altj)) * nbins + b] += altj_row;
         // How many chords the hand must have ready: user's duplicated-4K map is 44 NPS with few shapes and plays far easier than a
         // generated map at the same speed. Grows past what a 7K hand can reach, so wider keymodes pay it on their own.
         let mut many = [0.0f64; 2];
@@ -866,7 +996,39 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
             // V_FINGER over keymodes (·(keys/7)^x) rejected 2026-11-07 (r6c): DevSelect better, DevConfirm 4K and 10K worse.
             let dense_rehit = 1.0 + k.RHD_W * (vdj / k.V_FINGER - 1.0).max(0.0) * hand_dense[h];
             let rice = (e_hand + e_jack) * above_one(vdj / k.V_FINGER, if jacked { vf_jacked } else { 1.0 }) * dense_rehit * cost;
-            let rice = if keys % 2 == 1 && c == keys / 2 { rice * (1.0 + k.W_CENTRE) } else { rice };
+            let rice = if keys % 2 == 1 && c == keys / 2 { rice * (1.0 + k.W_CENTRE) } else { rice } * fing[c];
+            // middle/ring bursts (map screen R29: at equal rating 7K charts with more middle/ring presses in a hand's second
+            // play easier, −.11, both halves, though each such note loses more in the lens): × (1 + FING_BURST·(keys/7)^x·n/4),
+            // n = the hand's middle/ring presses in the last second; the sign is the search's
+            let rice = if fing_burst != 0.0 && mid_ring(keys, c) && h < 2 {
+                let q = &mut mr_recent[h];
+                while q.front().is_some_and(|x| *x < t - 1.0) {
+                    q.pop_front();
+                }
+                let n = q.len() as f64;
+                q.push_back(t);
+                rice * (1.0 + fing_burst * n / 4.0).max(0.2)
+            } else {
+                rice
+            };
+            let rice = rice * hrow.get(h).copied().unwrap_or(1.0);
+            // release opposition (Stage 5, `lossmap --lens lnctx`: a press within 40 ms of another same-hand finger's release
+            // loses 17–29 % more on 4K/7K): × (1 + REL_OPP·(keys/7)^REL_OPP_X·(1 − |release − press| / REL_OPP_W))
+            let rice = if k.REL_OPP != 0.0 {
+                let mut opp = 0.0f64;
+                for &oc in &order[..nseen] {
+                    let oc = oc & C;
+                    if oc != c && hand_mask[h] >> oc & 1 == 1 && last_head[oc] < t - 0.003 && last_end[oc] - last_head[oc] > 0.003 {
+                        opp = opp.max(1.0 - (last_end[oc] - t).abs() / k.REL_OPP_W);
+                    }
+                }
+                rice * (1.0 + k.REL_OPP * rel_opp_x * opp)
+            } else {
+                rice
+            } * reentry;
+            // a long hold's head (Stage 5, `lossmap --lens lnctx`: 7K top heads of .25–.5 / .5–1 / 1 s+ holds lose 1.10 / 1.28 /
+            // 1.81× against taps' .71): × (1 + LN_HEAD·(keys/7)^LN_HEAD_X·ln(max(1, hold / .25 s)))
+            let rice = if ln_head_x != 0.0 && e - t > 0.25 { rice * (1.0 + ln_head_x * ((e - t) / 0.25).ln()) } else { rice };
             let mut held_same = 0.0f64;
             let mut held_other = 0.0f64;
             if held_until > t + 0.003 {
@@ -962,7 +1124,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                     }
                 }
             }
-            let jf = jack_w / size as f64;
+            let jf = (jf_m * jack_w / size as f64).min(1.0);
             let mut cs_sum = 0.0;
             let mut ds_sum = 0.0;
             for &(amount, h) in &pending {
@@ -1000,7 +1162,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 }
             }
         } else {
-            let jf = if size >= 2 { 1f64.min(2.0 * jack_w / size as f64) } else { jack_w };
+            let jf = if size >= 2 { 1f64.min(k.JF_4 * jf_m * jack_w / size as f64) } else { jack_w };
             let mut other = 0.0;
             for &(amount, _) in &pending {
                 other += amount;
@@ -1091,12 +1253,19 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let ats: [Vec<f64>; 2] = [acts[0].iter().map(|x| x.0).collect(), acts[1].iter().map(|x| x.0).collect()];
     crate::tick::lap("d.rel.acts");
     let sync_share = by_count(-k.ROW_SHARE);
+    let rel_hold_x = (keys as f64 / 7.0).powf(k.REL_HOLD_X);
+    let rel_next_x = (keys as f64 / 7.0).powf(k.REL_NEXT_X);
+    let rel_w_x = (keys as f64 / 7.0).powf(k.W_REL_X);
     let mut holds: Vec<Vec<(f64, f64)>> = vec![Vec::new(); keys]; // per column, in time order (a column's holds don't overlap)
+    let mut col_heads: Vec<Vec<f64>> = vec![Vec::new(); keys];
     let mut used = vec![0u32; nbins]; // columns pressed or held in each bin: what the held share is a share of
     for ni in 0..n {
         let bin_of = |x: f64| (nbins - 1).min(((x - t0) / bin).max(0.0) as usize);
         let (first, last) = (bin_of(times[ni]), bin_of(ends[ni].max(times[ni])));
         used[first..=last].iter_mut().for_each(|m| *m |= 1 << columns[ni]);
+        if k.REL_NEXT != 0.0 {
+            col_heads[columns[ni] as usize].push(times[ni]);
+        }
         if ends[ni] - times[ni] > 0.003 {
             holds[columns[ni] as usize].push((times[ni], ends[ni]));
         }
@@ -1134,9 +1303,32 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 break;
             }
         }
-        let base = k.W_REL * (k.LN_BASE + if prev_d != 0.0 { v(prev_d, flam, 2.0) } else { 0.0 });
+        let base = k.W_REL * rel_w_x * (k.LN_BASE + if prev_d != 0.0 { v(prev_d, flam, 2.0) } else { 0.0 });
         // No Release: a tail held past its time is Perfect, so the release asks for no timing
-        let eff = if chart.no_release { 0.0 } else { base * sync_share.get(sync).copied().unwrap_or_else(|| (sync as f64).powf(-k.ROW_SHARE)) * smooth(ln_len, 0.06, 0.25) };
+        // timing a release over a long hold or with no action near it (scalar timing: the error grows with the interval)
+        let interval = if k.REL_HOLD != 0.0 || k.REL_ISO != 0.0 || k.REL_NEXT != 0.0 {
+            let hold = 1.0 + k.REL_HOLD * rel_hold_x * (ln_len / 0.25).max(1.0).ln();
+            let iso = if k.REL_ISO != 0.0 {
+                let mut near = f64::INFINITY;
+                for (hh, at) in ats.iter().enumerate() {
+                    let i = at.partition_point(|&x| x < e);
+                    for j in i.saturating_sub(3)..(i + 3).min(at.len()) {
+                        if !(hh == h && acts[hh][j].1 == c && ((at[j] - e).abs() < 1e-9 || (at[j] - t).abs() < 1e-9)) {
+                            near = near.min((at[j] - e).abs());
+                        }
+                    }
+                }
+                1.0 + k.REL_ISO * (near / 0.05).max(1.0).ln()
+            } else { 1.0 };
+            // nothing pressed next in the column: no coming press times the release (capped at 2 s, "none" included)
+            let next = if k.REL_NEXT != 0.0 {
+                let v = &col_heads[c as usize];
+                let gap = v.get(v.partition_point(|&x| x <= e + 0.003)).map_or(f64::INFINITY, |&x| x - e);
+                1.0 + k.REL_NEXT * rel_next_x * (gap / 0.2).clamp(1.0, 10.0).ln()
+            } else { 1.0 };
+            hold * iso * next
+        } else { 1.0 };
+        let eff = if chart.no_release { 0.0 } else { base * interval * sync_share.get(sync).copied().unwrap_or_else(|| (sync as f64).powf(-k.ROW_SHARE)) * smooth(ln_len, 0.06, 0.25) };
         let b = (nbins - 1).min(((e - t0) / bin) as usize);
         let fb = (nfine - 1).min(((e - t0) * phases as f64 / bin) as usize);
         hands[b * 3 + h] += eff;
@@ -1197,7 +1389,11 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let offsets: Vec<usize> = keys_out.iter().filter(|&&p| !non_demand(p)).map(|&p| o(p)).collect();
     let info = &base.info;
     let info_w = k.PATTERN_INFO * (keys as f64 / 7.0).powf(k.PATTERN_INFO_X);
-    let info_x = |b: usize| if info.is_empty() { 1.0 } else { (info_w * (info[b] - k.PATTERN_INFO_B).max(0.0)).exp() };
+    let surp_w = k.SURP_W * (keys as f64 / 7.0).powf(k.SURP_X);
+    // SURP_FLOOR: rows more predictable than this get no discount (judge set F: 10K jumptrill/mash converts are predictable and
+    // fell 9–17 % against ordinary 10K charts under the plain form, while they play harder than rated)
+    let surp_x = |b: usize| base.surp.get(b).filter(|x| **x > 0.0).map_or(1.0, |x| (surp_w * (x.max(k.SURP_FLOOR) - 0.5)).exp());
+    let info_x = |b: usize| surp_x(b) * if info.is_empty() { 1.0 } else { (info_w * (info[b] - k.PATTERN_INFO_B).max(0.0)).exp() };
     let plain = if want_plain {
         let mut pc = comp.clone();
         for b in 0..nbins {
@@ -1230,7 +1426,10 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
         let (left, right, cv) = (hands[b * 3], hands[b * 3 + 1], hands[b * 3 + 2]);
         let raw = left + right + cv; // the parts scale up to the total
         if raw > 0.0 {
-            totals[b] = ((left * left + right * right).sqrt() + cv) / bin * info_x(b);
+            // row surprise and pattern information price the pattern, not the SV reading: scaled with it, an SV chart's other
+            // skills moved with its SV (`rhythm_tech` test, gate cand1 2026-11-28)
+            let m = info_x(b);
+            totals[b] = if m == 1.0 { ((left * left + right * right).sqrt() + cv) / bin } else { (((left * left + right * right).sqrt() + cv - sv_read[b]) * m + sv_read[b]) / bin };
             let factor = totals[b] / raw;
             for &off in &offsets {
                 comp[(off) * nbins + b] *= factor;
@@ -1245,4 +1444,166 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
 /// One side (left, right, cross) of the interleaved fine bins.
 fn side(fine: &[f64], h: usize) -> Vec<f64> {
     fine.iter().skip(h).step_by(3).copied().collect()
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use crate::params::Knobs;
+
+    fn ln_rel(notes: &[(f64, f64, u8)], k: &Knobs) -> f64 {
+        let ch = Chart { keys: 7, t: notes.iter().map(|n| n.0).collect(), end: notes.iter().map(|n| n.1).collect(), col: notes.iter().map(|n| n.2).collect(), sv: Vec::new(), od: 8.0,
+            od_free: false, window_shift: 0.0, no_release: false, stacked: 0., invert: false, title: String::new(), artist: String::new(), version: String::new(), creator: String::new() };
+        let rows = rows(&ch, 1.0);
+        let g = geometry(&ch, 1.0, &rows, k);
+        demand(&ch, &g, false, None, None, false, k).0.parts.get(P::ln_rel).iter().sum()
+    }
+
+    #[test]
+    fn a_long_hold_or_a_lone_release_asks_more_of_its_release() {
+        // a 0.3 s hold with a tap 10 ms after its release, a 2 s hold the same, and a 0.3 s hold whose nearest action is 0.4 s off
+        let short = [(1000.0, 1300.0, 0), (1310.0, 1310.0, 2)];
+        let long = [(1000.0, 3000.0, 0), (3010.0, 3010.0, 2)];
+        let lone = [(1000.0, 1300.0, 0), (1700.0, 1700.0, 2)];
+        let off = Knobs::default();
+        let mut on = Knobs::default();
+        (on.REL_HOLD, on.REL_ISO) = (1.0, 1.0);
+        for n in [&short[..], &long, &lone] {
+            assert!(ln_rel(n, &off) > 0.0);
+        }
+        // off: bit-identical to the old release demand
+        let mut zero = Knobs::default();
+        (zero.REL_HOLD, zero.REL_ISO) = (0.0, 0.0);
+        assert_eq!(ln_rel(&long, &off).to_bits(), ln_rel(&long, &zero).to_bits());
+        // the short hold with a near tap is the reference: hold ≤ .25·e^0.18, nearest 10 ms → × (1 + ln 1.2)·1
+        let r = |n: &[(f64, f64, u8)]| ln_rel(n, &on) / ln_rel(n, &off);
+        assert!((r(&short) - (1.0 + (0.3f64 / 0.25).ln())).abs() < 1e-9, "{}", r(&short));
+        assert!((r(&long) - (1.0 + 8f64.ln())).abs() < 1e-9, "{}", r(&long));
+        assert!((r(&lone) - (1.0 + 1.2f64.ln()) * (1.0 + 8f64.ln())).abs() < 1e-9, "{}", r(&lone));
+        // REL_NEXT: a column with nothing after its release reads the 2 s cap, one pressed again 0.3 s later ln 1.5
+        let mut nx = Knobs::default();
+        nx.REL_NEXT = 1.0;
+        let again = [(1000.0, 1300.0, 0), (1310.0, 1310.0, 2), (1600.0, 1600.0, 0)];
+        let q = |n: &[(f64, f64, u8)]| ln_rel(n, &nx) / ln_rel(n, &off);
+        assert!((q(&short) - (1.0 + 10f64.ln())).abs() < 1e-9, "{}", q(&short));
+        assert!((q(&again) - (1.0 + 1.5f64.ln())).abs() < 1e-9, "{}", q(&again));
+    }
+
+    fn total(notes: &[(f64, f64, u8)], k: &Knobs) -> f64 {
+        total_k(4, notes, k)
+    }
+
+    fn total_k(keys: usize, notes: &[(f64, f64, u8)], k: &Knobs) -> f64 {
+        let ch = Chart { keys, t: notes.iter().map(|n| n.0).collect(), end: notes.iter().map(|n| n.1).collect(), col: notes.iter().map(|n| n.2).collect(), sv: Vec::new(), od: 8.0,
+            od_free: false, window_shift: 0.0, no_release: false, stacked: 0., invert: false, title: String::new(), artist: String::new(), version: String::new(), creator: String::new() };
+        let rows = rows(&ch, 1.0);
+        let g = geometry(&ch, 1.0, &rows, k);
+        demand(&ch, &g, false, None, None, false, k).0.totals.iter().sum()
+    }
+
+    #[test]
+    fn a_press_against_a_same_hand_release_costs_more() {
+        // 4K: a hold in column 0 released at 1300 ms; a press 10 ms later in column 1 (same hand) or column 2 (other hand)
+        let same = [(1000.0, 1300.0, 0), (1310.0, 1310.0, 1), (1500.0, 1500.0, 1)];
+        let other = [(1000.0, 1300.0, 0), (1310.0, 1310.0, 2), (1500.0, 1500.0, 2)];
+        let far = [(1000.0, 1300.0, 0), (1400.0, 1400.0, 1), (1500.0, 1500.0, 1)];
+        let off = Knobs::default();
+        let mut on = Knobs::default();
+        on.REL_OPP = 1.0;
+        assert!(total(&same, &on) > total(&same, &off));
+        assert_eq!(total(&other, &on).to_bits(), total(&other, &off).to_bits());
+        assert_eq!(total(&far, &on).to_bits(), total(&far, &off).to_bits());
+    }
+
+    #[test]
+    fn the_first_rows_after_a_rest_cost_more() {
+        // 4K: a stream, a 2 s rest, the same stream again; with REENTRY on, the chart costs more, and a gapless stream of the
+        // same notes gains only its first row
+        let stream: Vec<(f64, f64, u8)> = (0..16).map(|i| (1000.0 + 125.0 * i as f64, 1000.0 + 125.0 * i as f64, (i % 4) as u8)).collect();
+        let rest: Vec<(f64, f64, u8)> = stream.iter().chain(stream.iter().map(|n| (n.0 + 4000.0, n.1 + 4000.0, n.2)).collect::<Vec<_>>().iter()).copied().collect();
+        let mut on = Knobs::default();
+        on.REENTRY = 1.0;
+        let off = Knobs::default();
+        let gain = |n: &[(f64, f64, u8)]| total(n, &on) / total(n, &off);
+        assert!(gain(&rest) > gain(&stream) && gain(&stream) > 1.0, "{} {}", gain(&rest), gain(&stream));
+    }
+
+    #[test]
+    fn a_long_holds_head_costs_more() {
+        // 4K: the same three presses as taps, as 0.2 s holds (under the .25 s floor) and as 1 s holds
+        let notes = |len: f64| [(1000.0, 1000.0 + len, 0u8), (2500.0, 2500.0 + len, 1), (4000.0, 4000.0 + len, 2)];
+        let mut on = Knobs::default();
+        on.LN_HEAD = 1.0;
+        let off = Knobs::default();
+        assert_eq!(total(&notes(0.0), &on).to_bits(), total(&notes(0.0), &off).to_bits());
+        assert_eq!(total(&notes(200.0), &on).to_bits(), total(&notes(200.0), &off).to_bits());
+        assert!(total(&notes(1000.0), &on) > total(&notes(1000.0), &off));
+    }
+
+    #[test]
+    fn middle_ring_bursts_follow_the_sign_of_fing_burst() {
+        // left hand, middle (column 0) and index (column 1) trilled at 8 notes/s: every middle press has others in its second
+        let trill: Vec<(f64, f64, u8)> = (0..200).map(|i| { let t = 1000.0 + 125.0 * i as f64; (t, t, (i % 2) as u8) }).collect();
+        let at = |w: f64| total(&trill, &Knobs { FING_BURST: w, ..Knobs::default() });
+        assert!(at(0.5) > at(0.0) && at(-0.5) < at(0.0));
+    }
+
+    #[test]
+    fn a_sparse_chart_gains_on_a_dense_one() {
+        let stream = |ms: f64| -> Vec<(f64, f64, u8)> { (0..200).map(|i| { let t = 1000.0 + ms * i as f64; (t, t, (i % 4) as u8) }).collect() };
+        let (dense, sparse) = (stream(100.0), stream(400.0));
+        let ratio = |k: &Knobs| total(&sparse, k) / total(&dense, k);
+        assert!(ratio(&Knobs { GAP_W: 0.5, ..Knobs::default() }) > 1.1 * ratio(&Knobs::default()));
+    }
+
+    #[test]
+    fn an_unpredictable_pattern_costs_more() {
+        // the same 8 notes/s stream: a 1-2-3-4 loop against a scrambled order (an LCG over the columns)
+        let notes = |col: &dyn Fn(usize) -> u8| -> Vec<(f64, f64, u8)> { (0..400).map(|i| { let t = 1000.0 + 125.0 * i as f64; (t, t, col(i)) }).collect() };
+        let (looped, mixed) = (notes(&|i| (i % 4) as u8), notes(&|i| ((i * 2654435761usize) >> 13 & 3) as u8));
+        let ratio = |k: &Knobs| total(&mixed, k) / total(&looped, k);
+        let on = Knobs { SURP_W: 1.0, ..Knobs::default() };
+        assert!(ratio(&on) > 1.05 * ratio(&Knobs::default()), "{} {}", ratio(&on), ratio(&Knobs::default()));
+        // two-hand rows, the left hand looping, the right scrambled: each hand read on its own is the more predictable
+        let rows: Vec<(f64, f64, u8)> = (0..400).flat_map(|i| { let t = 1000.0 + 125.0 * i as f64; [(t, t, (i % 2) as u8), (t, t, 2 + ((i * 2654435761usize) >> 13 & 1) as u8)] }).collect();
+        let hand = Knobs { SURP_HAND: 1.0, ..on };
+        assert!(total(&rows, &hand) < total(&rows, &on), "{} {}", total(&rows, &hand), total(&rows, &on));
+    }
+
+    #[test]
+    fn busy_hands_cost_more_on_wide_keymodes_and_less_on_narrow_ones() {
+        // both hands in every row, 10 rows/s (a jumptrill): over HROW_R hand rows/s, ln(keys/7) sets the sign
+        let jt = |keys: u8| -> Vec<(f64, f64, u8)> { (0..300).flat_map(|i| { let t = 1000.0 + 100.0 * i as f64; let c = (i % 2) as u8; [(t, t, c), (t, t, keys / 2 + c)] }).collect() };
+        let on = Knobs { HROW_W: 0.5, ..Knobs::default() };
+        let off = Knobs::default();
+        assert!(total_k(10, &jt(10), &on) > total_k(10, &jt(10), &off));
+        assert!(total_k(4, &jt(4), &on) < total_k(4, &jt(4), &off));
+        assert_eq!(total_k(7, &jt(7), &on).to_bits(), total_k(7, &jt(7), &off).to_bits());
+    }
+
+    #[test]
+    fn a_near_chord_costs_more_than_a_chord() {
+        // 4K, one hand: two notes 20 ms apart (a flam) vs the same notes as a chord vs 200 ms apart
+        let pair = |d: f64| [(800.0, 800.0, 1u8), (1000.0, 1000.0, 0), (1000.0 + d, 1000.0 + d, 1), (1500.0, 1500.0, 0)];
+        let mut on = Knobs::default();
+        on.W_FLAMT = 1.0;
+        let off = Knobs::default();
+        assert!(total(&pair(20.0), &on) > total(&pair(20.0), &off));
+        assert_eq!(total(&pair(0.0), &on).to_bits(), total(&pair(0.0), &off).to_bits());
+        assert_eq!(total(&pair(200.0), &on).to_bits(), total(&pair(200.0), &off).to_bits());
+    }
+
+    #[test]
+    fn middle_and_ring_fingers_and_the_left_hand_cost_more() {
+        let mut k = Knobs::default();
+        assert!((0..10).all(|c| finger_factor(10, c, &k) == 1.0));
+        (k.FING_MR, k.W_LEFT) = (1.0, 0.5);
+        let f = |keys: usize| (0..keys).map(|c| finger_factor(keys, c, &k)).collect::<Vec<_>>();
+        // 4K: middle index | index middle
+        assert_eq!(f(4), [3.0, 1.5, 1.0, 2.0]);
+        // 7K: ring middle index | thumb | index middle ring
+        assert_eq!(f(7), [3.0, 3.0, 1.5, 1.0, 1.0, 2.0, 2.0]);
+        // 10K: pinky ring middle index thumb | thumb index middle ring pinky
+        assert_eq!(f(10), [1.5, 3.0, 3.0, 1.5, 1.5, 1.0, 1.0, 2.0, 2.0, 1.0]);
+    }
 }

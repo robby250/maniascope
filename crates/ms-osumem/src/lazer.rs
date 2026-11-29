@@ -286,8 +286,17 @@ impl Lazer {
         let stack_field = if self.off("osu.Game.OsuGame", "ScreenStack").is_some() { "ScreenStack" } else { "<ScreenStack>k__BackingField" };
         let stack = self.at(self.at(game, "osu.Game.OsuGame", stack_field)?, "osu.Framework.Screens.ScreenStack", "stack")?;
         let count = self.p.i32(stack + 0x10)? as i64;
-        let screen = self.p.ptr(self.p.ptr(stack + 8)? + (0x10 + 8 * (count - 1)) as u64)?;
-        let (state, in_player) = self.state(game, screen);
+        let at = |i: i64| self.p.ptr(self.p.ptr(stack + 8)? + (0x10 + 8 * i) as u64);
+        let mut screen = at(count - 1)?;
+        let (mut state, mut in_player) = self.state(game, screen);
+        // A pushed screen is on the stack before it loads: its injected fields read null, so the results screen read as
+        // "menu" for a frame and a finished play became an abort (G835LX 2026-11-27). Only the results screen goes over a
+        // player, so an unknown screen over one is that results screen still loading: the player holds the frame until then.
+        if state == "menu" && count >= 2 {
+            if let Some(below) = at(count - 2).filter(|&b| self.state(game, b) == ("play", true)) {
+                (screen, state, in_player) = (below, "play", true);
+            }
+        }
         self.selected_mods(game);
         let working = self.p.ptr(self.at(game, GAME, "<Beatmap>k__BackingField")? + 0x20)?;
         let info = self.at(working, WORKING, "BeatmapInfo")?;

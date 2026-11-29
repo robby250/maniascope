@@ -385,18 +385,23 @@ pub fn note_weight(prm: &Params, place: f64) -> f64 {
 
 /// The population's note model on top of `apply`: every rating × e^(w · the net's disagreement with the calculator's overall),
 /// `note` = the net's rating of the chart-rate. The weights' search: params.rs NOTE_W.
-pub fn note_correction(prm: &Params, res: &mut Dict, net: &crate::notenet::Pop, note: f64) {
+/// `press_note`: the net's rating of the chart as taps, for the press rating (None: no holds, it takes the chart's factor).
+pub fn note_correction(prm: &Params, res: &mut Dict, net: &crate::notenet::Pop, note: f64, press_note: Option<f64>) {
     let keys = res.f("keys") as usize;
     let overall = res.dict("scores").map_or(0.0, |s| s.f("overall"));
     let w = note_weight(prm, net.place(keys, overall).unwrap_or(0.0));
     let factor = (w * net.over(keys, note, overall, res.fget("notes", 0.0))).exp();
     res.set("note_rating", note);
     res.set("note_factor", factor);
+    if let (Some(press), Some(p)) = (res.get("press_overall").map(Val::f), press_note) {
+        let w = note_weight(prm, net.place(keys, press).unwrap_or(0.0));
+        res.set("press_overall", press * (w * net.over(keys, p, press, res.fget("notes", 0.0))).exp());
+    }
     if factor == 1.0 {
         return;
     }
     res.dict_mut("scores").unwrap().map_values(|v| v * factor);
-    if let Some(press) = res.get("press_overall").map(Val::f) {
+    if let Some(press) = res.get("press_overall").map(Val::f).filter(|_| press_note.is_none()) {
         res.set("press_overall", press * factor);
     }
     if let Some(Val::List(tl)) = res.get_mut("timeline") {

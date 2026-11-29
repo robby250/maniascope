@@ -24,6 +24,7 @@ pub struct Fitted {
     pub pp: Target,
     pub display: Option<Target>,
     pub shown: (f64, f64),
+    pub stable: bool, // fit for a stable client: its forecasts are judged as stable judges holds
 }
 
 /// {target: {played: share}} between warm-up families.
@@ -138,7 +139,7 @@ pub fn fit(db: &Db, public: &Arc<Public>, calc: &str, c: &Arc<Consts>) -> Result
     let judged = if stable { crate::evidence::STABLE_LN_Y } else { 0. };
     let pp = fit_target(c, public, &public.meta.pop, &historical, &rows.feats, &levels, false, month, shown, judged, &reads);
     let display = public.meta.pop_lazer.as_ref().map(|pop| fit_target(c, public, pop, &historical, &rows.feats, &levels, true, month, (0., 1.), judged, &reads));
-    Ok(Fitted { rows, levels, pp, display, shown })
+    Ok(Fitted { rows, levels, pp, display, shown, stable })
 }
 
 #[cfg(test)]

@@ -8,3 +8,6 @@ dist/
 
 # cargo build output
 target/
+
+# calibration caches, packs, nets (regenerable; backup skips .cache)
+.cache/

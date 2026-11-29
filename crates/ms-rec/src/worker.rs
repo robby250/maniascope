@@ -106,6 +106,9 @@ pub enum Task {
     Refit,
     RefitDone(Option<Box<Refit>>),
     ReplayDone { pending: bool, error: Option<String>, fresh: Vec<String> },
+    CleanupScan,
+    Cleanup { scan: Arc<crate::cleanup::Scan>, picked: Vec<usize>, keep_days: f64 },
+    CleanupCopies { scan: Arc<crate::cleanup::Scan>, rules: crate::cleanup::Rules, keep_days: f64 },
 }
 
 /// A navigation the UI already performed (the clicked moment's clipboard stays on its thread).
@@ -142,6 +145,16 @@ pub enum Out {
     Result(Box<Verdict>),
     History(String),
     Stats(Box<stats::Current>),
+    Cleanup(Cleanup),
+}
+
+/// The osu! folder cleanup's state (`cleanup`).
+pub enum Cleanup {
+    Scanning(usize, usize), // sets read, sets (0 before the count is known)
+    Scan(Arc<crate::cleanup::Scan>),
+    Progress(usize, usize),
+    Done(String),
+    Failed(String),
 }
 
 /// FIFO, except the selected map's card: it no longer waits behind post-play rebuilds (G835LX 2026-10-05: score, publish
@@ -459,6 +472,7 @@ impl Worker {
         match self.startup(public) {
             Ok(()) => self.stage(None, false),
             Err(e) => {
+                eprintln!("startup failed: {e}");
                 self.stage(Some(format!("Recommendations unavailable: {}", e.chars().take(240).collect::<String>())), true);
                 // the playlist window shows why; the main window drops the prediction line and keeps the map's own ratings
                 self.loading = None;
@@ -518,6 +532,7 @@ impl Worker {
         let mut laps: Vec<(&str, f64)> = Vec::new();
         let lap = |name, laps: &mut Vec<(&str, f64)>| laps.push((name, start.elapsed().as_secs_f64()));
         std::thread::spawn(crate::modcharts::remove_old_files);
+        crate::cleanup::expire(&self.db, now());
         let public = public(&self.h)?;
         lap("public", &mut laps);
         // the per-note abilities need only the plays and the net: solved beside the carry and the fit, done before any list
@@ -820,8 +835,61 @@ impl Worker {
             Task::History(outliers) => (self.h.emit)(Out::History(history_text(&play_history(&self.db, 100, outliers, None)?, &self.shown))),
             Task::RefitDone(r) => self.t_refit_done(r)?,
             Task::ReplayDone { pending, error, fresh } => self.t_replay_done(pending, error, fresh)?,
+            Task::CleanupScan => self.t_cleanup_scan()?,
+            Task::Cleanup { scan, picked, keep_days } => self.t_cleanup(scan, picked, keep_days),
+            Task::CleanupCopies { scan, rules, keep_days } => self.t_cleanup_copies(scan, rules, keep_days),
         }
         Ok(())
+    }
+
+    /// The library read for the cleanup panel, on a thread of its own: the realm copy and file sizes take seconds.
+    fn t_cleanup_scan(&mut self) -> Result<()> {
+        // without a fitted model (start failed) nothing counts as too easy, the rest still reads; a silent return left the
+        // panel "Reading your library…" for good (G835LX 2026-11-26)
+        let levels: std::collections::HashMap<i64, f64> = match self.rec.is_some().then(|| self.request_of("skills")).transpose() {
+            Ok(Some(r)) => SUPPORTED_KEYS.map(|k| (k, builder::level_rating(&r.model, k, r.target, &r.model.c))).collect(),
+            Ok(None) => Default::default(),
+            Err(e) => {
+                (self.h.emit)(Out::Cleanup(Cleanup::Failed(format!("Couldn't read your level: {e}"))));
+                return Ok(());
+            }
+        };
+        let max_rate = self.rate_range("nps").1.max(self.rate_range("skills").1);
+        let (emit, path, client) = (self.h.emit.clone(), self.db_path.clone(), self.shown.client.clone());
+        emit(Out::Cleanup(Cleanup::Scanning(0, 0)));
+        std::thread::spawn(move || {
+            let progress = |n, total| emit(Out::Cleanup(Cleanup::Scanning(n, total)));
+            let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connect(&path).map_err(|e| e.to_string()).and_then(|db| crate::cleanup::scan(&db, &client, &levels, max_rate, CALC_ID, &progress))))
+                .unwrap_or_else(|p| Err(format!("reading the library stopped: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
+            emit(Out::Cleanup(scanned.map_or_else(Cleanup::Failed, |s| Cleanup::Scan(Arc::new(s)))));
+        });
+        Ok(())
+    }
+
+    fn t_cleanup(&mut self, scan: Arc<crate::cleanup::Scan>, picked: Vec<usize>, keep_days: f64) {
+        let (emit, path) = (self.h.emit.clone(), self.db_path.clone());
+        std::thread::spawn(move || {
+            let progress = |n, total| emit(Out::Cleanup(Cleanup::Progress(n, total)));
+            let done = connect(&path).map_err(|e| e.to_string()).and_then(|db| crate::cleanup::run(&db, &scan, &picked, keep_days, now(), &progress));
+            emit(Out::Cleanup(match done {
+                Ok(d) => Cleanup::Done(format!("{} sets deleted, {:.1} GB freed{}. Backup in {} for {keep_days:.0} days",
+                                               d.sets, d.bytes as f64 / 1e9, if scan.client == "lazer" { " when osu! next starts" } else { "" }, d.backup.display())),
+                Err(e) => Cleanup::Failed(e),
+            }));
+        });
+    }
+
+    fn t_cleanup_copies(&mut self, scan: Arc<crate::cleanup::Scan>, rules: crate::cleanup::Rules, keep_days: f64) {
+        let (emit, path) = (self.h.emit.clone(), self.db_path.clone());
+        std::thread::spawn(move || {
+            let progress = |n, total| emit(Out::Cleanup(Cleanup::Progress(n, total)));
+            let done = connect(&path).map_err(|e| e.to_string()).and_then(|db| crate::cleanup::run_copies(&db, &scan, &rules, keep_days, now(), &progress));
+            emit(Out::Cleanup(match done {
+                Ok(d) => Cleanup::Done(format!("Rate copies removed from {} sets, {:.1} GB freed{}. Backup in {} for {keep_days:.0} days",
+                                               d.sets, d.bytes as f64 / 1e9, if scan.client == "lazer" { " when osu! next starts" } else { "" }, d.backup.display())),
+                Err(e) => Cleanup::Failed(e),
+            }));
+        });
     }
 
     fn target_of(&self, mode: &str) -> f64 {
@@ -997,7 +1065,7 @@ impl Worker {
             let skill_shares = (mode == "skills" && focus >= 0.).then(|| skills::sliders(&self.practice_skills, &self.skill_weights, self.skill_tuning.other)).flatten().map(|sl| {
                 let counts = self.skill_counts(mode);
                 let entries: Vec<(String, f64, usize)> = sl.into_iter().map(|(k, w)| { let n = counts.get(&k).copied().unwrap_or(0); (k, w, n) }).collect();
-                ms_model::choices::mix_shares(&entries, self.skill_tuning.by_count).into_iter().collect::<std::collections::HashMap<_, _>>()
+                skills::shares(&entries, &self.skill_tuning).into_iter().collect::<std::collections::HashMap<_, _>>()
             });
             let by_skill = skill_shares.is_some();
             let active: Vec<&Setting> = self.keys[mode].iter().filter_map(|k| self.converts[mode].get(k)).filter(|s| s.on && !s.sources.is_empty()).collect();
@@ -1093,7 +1161,7 @@ impl Worker {
                 c.pp_pred = Some(expected.pp.clone());
                 if local.is_none() && c.purpose != "warmup" {
                     if let Some(scale) = c.scale {
-                        let (lo, hi, best, gain, up) = pp::estimates_at(&expected.pp, scale, c.bid, &rec.r.ledger);
+                        let (lo, hi, best, gain, up) = pp::estimates_at(&expected.pp, scale, c.bid, &rec.r.ledger, rec.r.fitted.stable);
                         (c.pp_lo, c.pp_hi, c.best, c.gain, c.p_up) = (Some(lo), Some(hi), best, Some(gain), Some(up));
                     }
                 }
@@ -1287,7 +1355,8 @@ impl Worker {
             return Ok(());
         }
         let m = key_mode(mode);
-        let Some(saved) = kv_get(&self.db, &format!("playlist_cache:{mode}")).filter(|s| s["version"] == 1) else { return Ok(()) };
+        let Some(saved) = kv_get(&self.db, &format!("playlist_cache:{mode}")).filter(|s| s["version"] == 1)
+            .filter(|s| mode != "skills" || s["skills"] == json!(self.practice_skills)) else { return Ok(()) }; // another playlist's cache
         let refs: Vec<(String, f64)> = saved["choices"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(|x| Some((x[0].as_str()?.to_string(), x[1].as_f64()?))).collect());
         let installed: Vec<Arc<Inst>> = self.rec.as_ref().unwrap().r.installed.values().filter(|i| self.keys[m].contains(&i.keys)).cloned().collect();
         let request = self.request_of(mode)?;
@@ -1408,7 +1477,7 @@ impl Worker {
             p.candidates = Arc::new(p.candidates.patched(&refreshed));
         }
         let refs: Vec<Value> = p.candidates.restart_refs().into_iter().map(|(s, r)| json!([s, r])).collect();
-        kv_set(&self.db, &format!("playlist_cache:{mode}"), &json!({"version": 1, "calc": CALC_ID, "choices": refs, "analyzed": p.analyzed}))?;
+        kv_set(&self.db, &format!("playlist_cache:{mode}"), &json!({"version": 1, "calc": CALC_ID, "choices": refs, "analyzed": p.analyzed, "skills": p.selected_skills}))?;
         self.states.insert(mode, ListState { candidates: p.candidates, catalog: p.catalog, total: p.total, analyzed: p.analyzed, failed: p.failed, error: p.error, restored: false, build_failed: false });
         if mode == self.mode {
             self.publish(Some(mode.to_string()))?;
@@ -1430,6 +1499,12 @@ impl Worker {
             self.keys.insert(m, c.keys.get(m).map_or_else(|| if m == "pp" { SUPPORTED_KEYS.collect() } else { vec![7] }, |k| normalize_keys(k)));
         }
         self.practice_skills = skills::normalize(c.practice_skills.as_deref().unwrap_or(&[]));
+        if self.practice_skills != old.2 {
+            // another playlist or other skills: the held pool was built for the old ones, and the publish below would refill the
+            // list from it under the new skills' name (user 2026-11-29: 4K CJ showed NPS+VI's maps until the rebuild landed)
+            self.states.insert("skills", ListState::default());
+            self.playlists.insert("skills", Vec::new());
+        }
         if let Some(focus) = c.nps_focus.map(builder::normalize_focus).filter(|f| *f != self.nps_focus) {
             self.nps_focus = focus;
             self.playlists.insert("nps", Vec::new());

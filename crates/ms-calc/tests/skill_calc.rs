@@ -160,8 +160,12 @@ fn recovery_and_burst_vs_sustained() {
     let base = stream(1200, 100, 7);
     let (a, b) = (sc(&base, 7), sc(&shift(&base, 600), 7));
     // Accuracy averages notes: a minute's rest inside the stream leaves the notes as hard (fatigue is the endurance
-    // term's), and lowers the sustained demand.
-    assert!((b.f("overall") / a.f("overall") - 1.).abs() < 0.03, "{} {}", a.f("overall"), b.f("overall"));
+    // term's), and lowers the sustained demand. Read on the calc itself: the fitted correction prices bursty charts (low
+    // sustained demand for their rating) harder from data, +4.7 % here on c5bd's model (gate cand1, 2026-11-28).
+    let raw = empty_model();
+    let bare = |n: &[Note]| run_with(&file(n, 7), 1., &raw).dict("scores").unwrap().f("overall");
+    let (ra, rb) = (bare(&base), bare(&shift(&base, 600)));
+    assert!((rb / ra - 1.).abs() < 0.03, "{ra} {rb}");
     assert!(b.f("stamina") < a.f("stamina"));
     // A 3 s burst is as hard per note as a long run, but has almost no sustained demand.
     let mut burst = stream(30, 100, 7);

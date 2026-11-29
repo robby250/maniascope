@@ -351,8 +351,18 @@ pub fn star(level: f64, k: &Knobs) -> f64 {
 pub struct Judged {
     pub notes: Vec<f64>,
     pub fatigue: Vec<f64>,
+    /// Per bin, from `cbrush_exposure`: mean e^(−CB_K·gap/miss window) of its notes within CB_REACH windows of their column's
+    /// last note (how easily a slip takes the next note), and the share of its notes that close (whether a shifted column can
+    /// stay shifted). Empty = no cbrush.
+    pub close: Vec<f64>,
+    pub dense: Vec<f64>,
     /// (1 + w·fatigue)^p per bin, made once per chart: every skill's rating reads the same factor.
     factor: std::sync::OnceLock<Vec<f64>>,
+    /// `factor` × the play's state (place, cbrush) from the chart's first rating (`rating_fixing`): every later rating reads it
+    /// in one solve.
+    state: std::sync::OnceLock<Vec<f64>>,
+    /// The notes' mean chance of being played shifted under that state (cbrush; the replays' shifted share is its target).
+    shifted: std::sync::OnceLock<f64>,
 }
 
 impl Judged {
@@ -372,6 +382,22 @@ impl Judged {
 
     pub fn with(notes: Vec<f64>, fatigue: Vec<f64>) -> Judged {
         Judged { notes, fatigue, ..Default::default() }
+    }
+
+    /// The other judgement of the same play (the press rating's taps) reads this one's state.
+    pub fn shifted(&self) -> Option<f64> {
+        self.shifted.get().copied()
+    }
+
+    pub fn share_state(&self, other: &Judged) {
+        if let Some(st) = self.state.get() {
+            let _ = other.state.set(st.clone());
+        }
+    }
+
+    #[cfg(test)]
+    fn clone_for_test(&self) -> Judged {
+        Judged { notes: self.notes.clone(), fatigue: self.fatigue.clone(), close: self.close.clone(), dense: self.dense.clone(), ..Default::default() }
     }
 
     fn factor(&self, keys: usize, k: &Knobs) -> &[f64] {
@@ -402,18 +428,130 @@ pub fn local_levels(series: &[f64], window: f64, k: &Knobs) -> Vec<f64> {
 /// With any of the level curves on (ACC_POWER_LVL … FATIGUE_W_XL), a second pass reads the power, target, window and fatigue
 /// weight at the first pass's level (plan 2026-11-16 curves).
 pub fn rating(series: &[f64], judged: &Judged, keys: usize, k: &Knobs) -> f64 {
-    let first = search(&powered(series, k.LOCAL_WINDOW, judged, keys, k), &judged.notes, k);
-    let curves = [k.ACC_POWER_LVL, k.ACC_POWER_XL, k.ACC_TARGET_L, k.ACC_TARGET_XL, k.LOCAL_WINDOW_L, k.LOCAL_WINDOW_XL, k.FATIGUE_W_L, k.FATIGUE_W_XL];
-    if curves.iter().all(|&c| c == 0.0) || !(first > 0.0) {
-        return first;
+    rate(series, judged, keys, k).0
+}
+
+/// `rating`, and the play's state it found kept on `judged` for every later rating of the chart (plan 2026-11-28, R39):
+/// whether a bin is played shifted and where it sits in the play are the play's, not one skill's (the overall's series
+/// reads it; without the level curves only).
+pub fn rating_fixing(series: &[f64], judged: &Judged, keys: usize, k: &Knobs) -> f64 {
+    let (r, st) = rate(series, judged, keys, k);
+    if let Some((st, shifted)) = st.filter(|_| flat(k)) {
+        let _ = judged.state.set(st);
+        let _ = judged.shifted.set(shifted);
+    } else if k.MISS_SHARE != 0.0 && r > 0.0 {
+        // 3b attempt 3: the share alone (the rating has no state to keep), read on a copy of the factor
+        let _ = judged.shifted.set(miss_chain(series, k.LOCAL_WINDOW, judged, &mut judged.factor(keys, k).to_vec(), k.ACC_POWER, r, keys, k));
+    }
+    r
+}
+
+fn rate(series: &[f64], judged: &Judged, keys: usize, k: &Knobs) -> (f64, Option<(Vec<f64>, f64)>) {
+    let unit = pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), k.ACC_POWER);
+    let bins = Bins::of(series, k.LOCAL_WINDOW, &judged.notes, k.ACC_POWER, k);
+    if let Some(state) = judged.state.get() {
+        return (solve(&bins.scaled(unit, state), &judged.notes, k.ACC_POWER, k.ACC_TARGET.clamp(1e-3, 0.5), None), None);
+    }
+    let first = search(&bins.scaled(unit, judged.factor(keys, k)), &judged.notes, k);
+    if (flat(k) && k.MISS_W == 0.0 && k.POS_W == 0.0) || !(first > 0.0) {
+        return (first, None);
     }
     let (l, x) = ((first / k.LEVEL_REF).ln(), (keys as f64 / 7.0).ln());
     let at = |a: f64, b: f64| (a * l + b * x * l).exp();
     let p = k.ACC_POWER * at(k.ACC_POWER_LVL, k.ACC_POWER_XL);
     let fw = fatigue_weight(keys, k) * at(k.FATIGUE_W_L, k.FATIGUE_W_XL);
-    let factor: Vec<f64> = (0..judged.notes.len()).map(|i| pow(1.0 + fw * judged.fatigue.get(i).copied().unwrap_or(0.0), p)).collect();
-    let lp = powered_with(series, k.LOCAL_WINDOW * at(k.LOCAL_WINDOW_L, k.LOCAL_WINDOW_XL), &judged.notes, &factor, p, k);
-    solve(&lp, &judged.notes, p, (k.ACC_TARGET * at(k.ACC_TARGET_L, k.ACC_TARGET_XL)).clamp(1e-3, 0.5))
+    // without the level curves p and fw are the first pass's, so its cached factor is the same numbers
+    let factor: Vec<f64> = if p == k.ACC_POWER && fw == fatigue_weight(keys, k) { judged.factor(keys, k).to_vec() } else {
+        (0..judged.notes.len()).map(|i| pow(1.0 + fw * judged.fatigue.get(i).copied().unwrap_or(0.0), p)).collect()
+    };
+    let window = k.LOCAL_WINDOW * at(k.LOCAL_WINDOW_L, k.LOCAL_WINDOW_XL);
+    let (factor, shifted) = state_factor(series, judged, keys, k, first, p, window, factor);
+    // the second pass: the first's bins at the same window and power, re-scaled; Newton from the first rating
+    let lp = if window == k.LOCAL_WINDOW && p == k.ACC_POWER { bins.scaled(unit, &factor) } else { powered_with(series, window, &judged.notes, &factor, p, k) };
+    (solve(&lp, &judged.notes, p, (k.ACC_TARGET * at(k.ACC_TARGET_L, k.ACC_TARGET_XL)).clamp(1e-3, 0.5), Some(p * first.ln())), Some((factor, shifted)))
+}
+
+fn flat(k: &Knobs) -> bool {
+    [k.ACC_POWER_LVL, k.ACC_POWER_XL, k.ACC_TARGET_L, k.ACC_TARGET_XL, k.LOCAL_WINDOW_L, k.LOCAL_WINDOW_XL, k.FATIGUE_W_L, k.FATIGUE_W_XL].iter().all(|&c| c == 0.0)
+}
+
+/// The fatigue `factor` × place × the cbrush state read at rating `first`.
+#[allow(clippy::too_many_arguments)]
+fn state_factor(series: &[f64], judged: &Judged, keys: usize, k: &Knobs, first: f64, p: f64, window: f64, mut factor: Vec<f64>) -> (Vec<f64>, f64) {
+    if k.POS_W != 0.0 {
+        place(&judged.notes, &mut factor, k.POS_W * (keys as f64 / 7.0).powf(k.POS_X), k.POS_Q, p);
+    }
+    let shifted = if k.MISS_W != 0.0 {
+        miss_chain(series, window, judged, &mut factor, p, first, keys, k)
+    } else if k.MISS_SHARE != 0.0 {
+        miss_chain(series, window, judged, &mut factor.clone(), p, first, keys, k) // the share only, the factor unpriced
+    } else { 0.0 };
+    (factor, shifted)
+}
+
+/// The cbrush state (plan 2026-11-26 3b; user: a press counts for the first unjudged note of its column once inside that
+/// note's miss window, so where the column's next note is that close a slip takes it early and every later on-beat press
+/// lands one note ahead until the player skips one note on just those columns: easy on 4K, very hard on 10K, where it is
+/// hard even to tell which columns are off). Replays: a shifted note is followed by another in its column 50–84 % of the
+/// time against 1–4 % at random; the other columns lose 1.25–1.64× the calc's expectation meanwhile. At the first pass's
+/// rating a bin's notes lose `loss_b` each; the state is entered with h_b = 1 − e^(−n_b·MISS_ENTRY_P·loss_b·close_b), held
+/// with q_b = e^(−BIN/τ_b)·dense_b, τ_b = MISS_REC·(keys/7)^MISS_REC_X·(1 + MISS_REC_L·loss_b/ACC_TARGET), so D_b = D_{b−1}·q_b + (1 − D_{b−1}·q_b)·h_b is the chance
+/// a bin is played shifted, and its level^p is × (1 + m·D_b)·(1 + MISS_TIRE·T_b)^p, T_b = Σ D·BIN faded over MISS_TIRE_T s
+/// (stamina spent recovering); with MISS_FEED the entry reads loss_b under D_{b−1}.
+/// Returns the notes' mean D.
+fn miss_chain(series: &[f64], window: f64, judged: &Judged, factor: &mut [f64], p: f64, skill: f64, keys: usize, k: &Knobs) -> f64 {
+    let w = 1usize.max((window / k.BIN) as usize);
+    let unit = pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p) * skill.powf(-p);
+    let m = k.MISS_W * (skill / k.LEVEL_REF).powf(k.MISS_W_L) * (keys as f64 / 7.0).powf(k.MISS_W_X);
+    // MISS_ID (3b attempt 2, user: skipping back into sync is easy on 4K and very hard on 10K, where it is hard to tell which
+    // columns are off): the hold time grows with how many columns a hand has to check, (log2(1 + keys/2) / log2 4.5)^MISS_ID,
+    // never shorter on wide keys (a negative value is 0); cand1's free MISS_REC_X went the other way and stretched 4K's top ×1.9
+    let ident = ((1.0 + keys as f64 / 2.0).log2() / 4.5f64.log2()).powf(k.MISS_ID.max(0.0));
+    let tau = k.MISS_REC * (keys as f64 / 7.0).powf(k.MISS_REC_X) * ident;
+    // MISS_ENTRY_X (3b attempt 2): slips per close note over keys, set from the replays' shifted share (top 4K .46 %, 7K .80 %
+    // of notes): narrow-key players slip less on the same closeness
+    let entry = k.MISS_ENTRY_P * (keys as f64 / 7.0).powf(k.MISS_ENTRY_X);
+    let fade = if k.MISS_TIRE_T > 0.0 { (-k.BIN / k.MISS_TIRE_T).exp() } else { 0.0 };
+    let (mut acc, mut d, mut tire, mut nd, mut nn) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for i in 0..series.len().min(factor.len()) {
+        acc = 0f64.max(acc + series[i] - if i >= w { series[i - w] } else { 0.0 });
+        let n = judged.notes.get(i).copied().unwrap_or(0.0);
+        // MISS_FEED: the bin's loss under the state so far (user: fixing a cbrush is mental load that makes every column worse,
+        // so slips pile up: a domino), 0 = the clean loss
+        let loss = if acc > 0.0 { 1.0 - (-(acc / w as f64).powf(k.STAR_B * p / 2.0) * unit * factor[i] * (1.0 + k.MISS_FEED * m * d)).exp() } else { 0.0 };
+        // MISS_REC_L (user R21: recovering is easier at higher accuracy; top players' runs are no shorter at their own level):
+        // the hold time grows with the bin's loss over the target
+        let tau_b = tau * (1.0 + k.MISS_REC_L * loss / k.ACC_TARGET);
+        let q = if tau_b > 0.0 { (-k.BIN / tau_b).exp() } else { 0.0 } * judged.dense.get(i).copied().unwrap_or(0.0);
+        let h = 1.0 - (-n * entry * loss * judged.close.get(i).copied().unwrap_or(0.0)).exp();
+        d = d * q + (1.0 - d * q) * h;
+        // user: recovering from cbrushes drains stamina, so the seconds played shifted tire every later bin (fades over MISS_TIRE_T s)
+        tire = tire * fade + d * k.BIN;
+        factor[i] *= (1.0 + m * d) * pow(1.0 + k.MISS_TIRE * tire, p);
+        (nd, nn) = (nd + n * d, nn + n);
+    }
+    if nn > 0.0 { nd / nn } else { 0.0 }
+}
+
+/// Each bin's cbrush exposure (`Judged::close`, `Judged::dense`): a note's gap to its column's last note over the miss
+/// window `miss` (seconds), x; close = mean e^(−CB_K·x) over notes with x < CB_REACH, dense = their share.
+pub fn cbrush_exposure(times: &[f64], columns: &[u8], bins: usize, miss: f64, k: &Knobs) -> (Vec<f64>, Vec<f64>) {
+    let (mut close, mut dense, mut all) = (vec![0.0f64; bins], vec![0.0f64; bins], vec![0.0f64; bins]);
+    let mut last = [f64::NEG_INFINITY; 256];
+    if let (Some(&t0), Some(top)) = (times.first(), bins.checked_sub(1)) {
+        for (&t, &c) in times.iter().zip(columns) {
+            let b = (((t - t0) / k.BIN).max(0.0) as usize).min(top);
+            all[b] += 1.0;
+            let x = (t - last[c as usize]) / miss;
+            if x < k.CB_REACH {
+                close[b] += (-k.CB_K * x).exp();
+                dense[b] += 1.0;
+            }
+            last[c as usize] = t;
+        }
+    }
+    let per = |v: &[f64]| v.iter().zip(&all).map(|(h, a)| if *a > 0.0 { h / a } else { 0.0 }).collect();
+    (per(&close), per(&dense))
 }
 
 /// The stamina rating: the same accuracy level with the sustained demand (STAMINA_WINDOW) in place of the local one.
@@ -466,33 +604,58 @@ fn ln32(x: f32) -> f32 {
     2.0 * s * (1.0 + z * (1.0 / 3.0 + z * (1.0 / 5.0 + z * (1.0 / 7.0 + z * (1.0 / 9.0))))) + e * std::f32::consts::LN_2
 }
 
-/// x[i] = scale[i]·x[i]^q. Its own function over plain slices: inside `powered_with` the loop stayed scalar.
-#[inline(never)]
-fn raise(x: &mut [f32], scale: &[f32], q: f32) {
-    for i in 0..x.len().min(scale.len()) {
-        x[i] = scale[i] * exp32((q * ln32(x[i])).clamp(-87.0, 87.0));
+/// `powered` at power `p` with each bin's fatigue factor (1 + w·fatigue)^p given.
+fn powered_with(series: &[f64], window: f64, notes: &[f64], factor: &[f64], p: f64, k: &Knobs) -> Levels {
+    Bins::of(series, window, notes, p, k).scaled(pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p), factor)
+}
+
+/// The judged bins with a level (index, mean demand^(STAR_B·p/2), notes) before their scale: one pass of the rating's
+/// second solve re-scales them instead of reading the series again.
+struct Bins {
+    at: Vec<u32>,
+    e: Vec<f32>,
+    n: Vec<f32>,
+}
+
+impl Bins {
+    fn of(series: &[f64], window: f64, notes: &[f64], p: f64, k: &Knobs) -> Bins {
+        let w = 1usize.max((window / k.BIN) as usize);
+        let mut out = Bins { at: Vec::with_capacity(series.len()), e: Vec::with_capacity(series.len()), n: Vec::with_capacity(series.len()) };
+        let mut acc = 0.0f64;
+        for i in 0..series.len() {
+            acc = 0f64.max(acc + series[i] - if i >= w { series[i - w] } else { 0.0 });
+            let n = notes.get(i).copied().unwrap_or(0.0);
+            if acc > 0.0 && n > 0.0 {
+                out.at.push(i as u32);
+                out.e.push(((acc / w as f64) as f32).max(f32::MIN_POSITIVE));
+                out.n.push(n as f32);
+            }
+        }
+        let q = (k.STAR_B * p / 2.0) as f32;
+        out.e.iter_mut().for_each(|x| *x = exp32((q * ln32(*x)).clamp(-87.0, 87.0)));
+        out
+    }
+
+    /// level^p = (unit·factor)·e, as `raise` multiplies it
+    fn scaled(&self, unit: f64, factor: &[f64]) -> Levels {
+        Levels { x: self.at.iter().zip(&self.e).map(|(&i, &e)| (unit * factor[i as usize]) as f32 * e).collect(), n: self.n.clone() }
     }
 }
 
-/// `powered` at power `p` with each bin's fatigue factor (1 + w·fatigue)^p given.
-fn powered_with(series: &[f64], window: f64, notes: &[f64], factor: &[f64], p: f64, k: &Knobs) -> Levels {
-    let w = 1usize.max((window / k.BIN) as usize);
-    let unit = pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p);
-    let mut out = Levels { x: Vec::with_capacity(series.len()), n: Vec::with_capacity(series.len()) };
-    let mut scale = Vec::with_capacity(series.len());
-    let mut acc = 0.0f64;
-    for i in 0..series.len() {
-        acc = 0f64.max(acc + series[i] - if i >= w { series[i - w] } else { 0.0 });
-        let n = notes.get(i).copied().unwrap_or(0.0);
-        if acc > 0.0 && n > 0.0 {
-            out.x.push(((acc / w as f64) as f32).max(f32::MIN_POSITIVE));
-            out.n.push(n as f32);
-            scale.push((unit * factor[i]) as f32);
+/// Plan 2026-11-26 Stage 6 (`lossmap --lens endure`): within a play, loss beyond the demand doubles from the first fifth to the
+/// last on every keymode, own and top, while the demand's expected loss stays flat; it follows the play's fraction, not seconds
+/// (time on task and retries: a bad start is restarted, a bad end is kept). A bin's level × (1 + w·(2f − 1)), f its place
+/// between the chart's first and last judged bin.
+/// `q` shapes it: (q + 1)·f^q − 1 averages 0 over the chart; q = 1 is the linear ramp, a larger q weights only the end
+/// (map screen R29: maps whose demand sits in their last 40 % play harder, 4K +.074, 7K +.071).
+fn place(notes: &[f64], factor: &mut [f64], w: f64, q: f64, p: f64) {
+    let (Some(a), Some(b)) = (notes.iter().position(|n| *n > 0.0), notes.iter().rposition(|n| *n > 0.0)) else { return };
+    if b > a {
+        for i in a..=b {
+            let f = (i - a) as f64 / (b - a) as f64;
+            factor[i] *= pow((1.0 + w * ((q + 1.0) * f.powf(q) - 1.0)).max(0.0), p);
         }
     }
-    let q = (k.STAR_B * p / 2.0) as f32;
-    raise(&mut out.x, &scale, q);
-    out
 }
 
 /// w = FATIGUE_W·(keys/7)^FATIGUE_W_KEYS.
@@ -517,7 +680,7 @@ pub fn accuracy_rating(levels: &[f64], notes: &[f64], k: &Knobs) -> f64 {
 
 /// The search behind every rating, on (level^p, judgements) of the bins with notes; `notes` holds every bin's judgements.
 fn search(lp: &Levels, notes: &[f64], k: &Knobs) -> f64 {
-    solve(lp, notes, k.ACC_POWER, k.ACC_TARGET)
+    solve(lp, notes, k.ACC_POWER, k.ACC_TARGET, None)
 }
 
 /// Σ n·(1 − e^−x·scale) and Σ n·x·scale·e^−x·scale over the bins: the loss at a skill and its slope's size.
@@ -539,7 +702,8 @@ fn lost(lp: &Levels, scale: f32) -> (f64, f64) {
     (loss, slope)
 }
 
-fn solve(lp: &Levels, notes: &[f64], p: f64, target: f64) -> f64 {
+/// `start`: a ln(skill^p) to begin Newton from (the first pass's rating for the second), else the uniform-chart guess.
+fn solve(lp: &Levels, notes: &[f64], p: f64, target: f64, start: Option<f64>) -> f64 {
     let den: f64 = notes.iter().sum();
     let mean = lp.x.iter().zip(&lp.n).map(|(x, n)| *n as f64 * *x as f64).sum::<f64>() / den.max(1e-9);
     if den <= 0.0 || mean <= 0.0 {
@@ -558,7 +722,7 @@ fn solve(lp: &Levels, notes: &[f64], p: f64, target: f64) -> f64 {
     if at(lo).0 <= target {
         return (lo / p).exp(); // under the target even at the floor
     }
-    let mut v = mean.ln() - (-(1.0 - target).ln()).ln(); // exact when every note meets the same level
+    let mut v = start.filter(|v| *v > lo && *v < hi).unwrap_or_else(|| mean.ln() - (-(1.0 - target).ln()).ln()); // the guess is exact when every note meets the same level
     for _ in 0..100 {
         let (loss, slope) = at(v);
         if loss > target { lo = v } else { hi = v }
@@ -595,6 +759,60 @@ mod rating_tests {
     }
 
     #[test]
+    fn a_cbrush_holds_longer_on_wider_hands() {
+        // MISS_ID: the same slips cost less on 4K and more on 10K than at 7K's hold time; 7K itself is unchanged
+        let (on, off) = (Knobs { MISS_W: 2.0, MISS_ID: 2.0, ..Knobs::default() }, Knobs { MISS_W: 2.0, ..Knobs::default() });
+        let mut j = Judged::with(vec![1.0; 400], Vec::new());
+        (j.close, j.dense) = (vec![0.5; 400], vec![0.9; 400]);
+        let s = vec![6.0; 400];
+        let r = |keys: usize, k: &Knobs| rating(&s, &j.clone_for_test(), keys, k);
+        assert!(r(4, &on) < r(4, &off) && r(10, &on) > r(10, &off), "{} {} {} {}", r(4, &on), r(4, &off), r(10, &on), r(10, &off));
+        assert!((r(7, &on) / r(7, &off) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn later_ratings_read_the_play_state_the_first_found() {
+        // place only (the same factor for every series): the kept state rates a series as its own two passes do
+        let k = Knobs { POS_W: 0.2, ..Knobs::default() };
+        let mut ramp: Vec<f64> = (0..400).map(|i| 1.0 + i as f64 / 100.0).collect();
+        let (j, fresh) = (Judged::with(vec![1.0; 400], Vec::new()), Judged::with(vec![1.0; 400], Vec::new()));
+        let own = rating(&ramp, &fresh, 7, &k);
+        assert!((rating_fixing(&vec![3.0; 400], &j, 7, &k) - rating(&vec![3.0; 400], &fresh, 7, &k)).abs() < 1e-9);
+        assert!((rating(&ramp, &j, 7, &k) / own - 1.0).abs() < 1e-5, "{own}");
+        // cbrush: a skill's rating reads the overall's state, not one from its own losses
+        let k = Knobs { MISS_W: 2.0, ..Knobs::default() };
+        let mut j = Judged::with(vec![1.0; 400], Vec::new());
+        (j.close, j.dense) = (vec![1.0; 400], vec![1.0; 400]);
+        let overall = rating_fixing(&vec![9.0; 400], &j, 7, &k);
+        ramp.iter_mut().for_each(|x| *x *= 0.5);
+        assert!(overall > 0.0 && rating(&ramp, &j, 7, &k) != rating(&ramp, &j.clone_for_test(), 7, &k));
+    }
+
+    #[test]
+    fn the_share_alone_leaves_the_rating_as_it_was() {
+        // MISS_SHARE (3b attempt 3): the chart's cbrush share is read, the rating is the one without cbrush, bit for bit
+        let (on, off) = (Knobs { MISS_SHARE: 1.0, ..Knobs::default() }, Knobs::default());
+        let s: Vec<f64> = (0..400).map(|i| 4.0 + (i % 7) as f64).collect();
+        let mut j = Judged::with(vec![1.0; 400], Vec::new());
+        (j.close, j.dense) = (vec![0.5; 400], vec![0.9; 400]);
+        let (fresh, plain) = (j.clone_for_test(), j.clone_for_test());
+        assert_eq!(rating_fixing(&s, &fresh, 7, &on).to_bits(), rating_fixing(&s, &plain, 7, &off).to_bits());
+        assert!(fresh.shifted().is_some_and(|d| d > 0.0) && plain.shifted().is_none());
+    }
+
+    #[test]
+    fn a_hard_end_costs_more_than_a_hard_start() {
+        let j = Judged::with(vec![1.0; 400], Vec::new());
+        let mut start = vec![1.0; 400];
+        start[..40].iter_mut().for_each(|x| *x = 9.0);
+        let end: Vec<f64> = start.iter().rev().copied().collect();
+        let ratio = |k: &Knobs| rating(&end, &j, 7, k) / rating(&start, &j, 7, k);
+        assert!(ratio(&Knobs { POS_W: 0.2, ..Knobs::default() }) > 1.05 * ratio(&Knobs::default()));
+        // the hard tenth is the last one: a steeper shape weights it more
+        assert!(ratio(&Knobs { POS_W: 0.2, POS_Q: 3.0, ..Knobs::default() }) > ratio(&Knobs { POS_W: 0.2, ..Knobs::default() }));
+    }
+
+    #[test]
     fn an_empty_window_sums_to_exactly_zero() {
         let w = win(&[0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 0.0], 1);
         assert_eq!(&w[5..], &[0.0, 0.0]); // the running sum left 1.1e-16 here
@@ -624,5 +842,38 @@ mod rating_tests {
         let fresh = Judged::with(vec![1.0; 100], vec![0.0; 100]);
         let tired = Judged::with(vec![1.0; 100], vec![1.0; 100]);
         assert!(rating(&series, &tired, 7, &k) > 1.15 * rating(&series, &fresh, 7, &k));
+    }
+
+    #[test]
+    fn the_miss_state_lifts_a_uniform_chart_by_its_steady_state() {
+        let mut k = Knobs::default();
+        let (series, mut j) = (vec![4.0; 2000], Judged::with(vec![6.0; 2000], vec![0.0; 2000]));
+        (j.close, j.dense) = (vec![1.0; 2000], vec![1.0; 2000]);
+        let off = rating(&series, &j, 7, &k);
+        k.MISS_W = 0.0;
+        assert_eq!(off.to_bits(), rating(&series, &j, 7, &Knobs::default()).to_bits());
+        (k.MISS_W, k.MISS_ENTRY_P, k.MISS_REC) = (2.0, 0.5, 0.5);
+        // closed form: every bin's loss at the first rating is the target, the state sits at D* = h/(1 − q + q·h), so the
+        // rating rises by (1 + m·D*)^(1/p)
+        let (h, q) = (1.0 - (-6.0 * 0.5 * k.ACC_TARGET).exp(), (-k.BIN / 0.5f64).exp());
+        let lift = (1.0 + 2.0 * h / (1.0 - q + q * h)).powf(1.0 / k.ACC_POWER);
+        let on = rating(&series, &j, 7, &k);
+        assert!((on / off / lift - 1.0).abs() < 0.01, "{} vs {lift}", on / off);
+        // MISS_REC_L 1: the loss is the target, so the hold time doubles
+        k.MISS_REC_L = 1.0;
+        let q = (-k.BIN / 1.0f64).exp();
+        let lift = (1.0 + 2.0 * h / (1.0 - q + q * h)).powf(1.0 / k.ACC_POWER);
+        let on = rating(&series, &j, 7, &k);
+        assert!((on / off / lift - 1.0).abs() < 0.01, "{} vs {lift}", on / off);
+    }
+
+    #[test]
+    fn cbrush_exposure_counts_notes_inside_the_window_of_their_columns_last() {
+        let mut k = Knobs::default();
+        (k.CB_K, k.CB_REACH) = (1.0, 1.0);
+        // miss window .1 s: column 0 re-hit after .05 s (x .5) and .45 s (x 4.5, too far); bins of .5 s
+        let (close, dense) = cbrush_exposure(&[0.0, 0.05, 0.1, 0.55, 0.7], &[0, 0, 1, 0, 2], 2, 0.1, &k);
+        assert!((close[0] - (-0.5f64).exp() / 3.0).abs() < 1e-12 && (dense[0] - 1.0 / 3.0).abs() < 1e-12, "{close:?} {dense:?}");
+        assert_eq!((close[1], dense[1]), (0.0, 0.0));
     }
 }

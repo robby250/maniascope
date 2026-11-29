@@ -129,6 +129,25 @@ impl<'a> Node<'a> {
         Ok(text(b))
     }
 
+    /// The number of strings in a string leaf.
+    fn string_count(&self) -> R<usize> {
+        Ok(if self.has_refs() && !self.context() { self.need(0)?.size } else { self.size })
+    }
+
+    /// The strings of a list of strings (BPlusTree of string leaves), in order.
+    fn string_tree(&self, out: &mut Vec<Option<String>>) -> R<()> {
+        if self.inner() {
+            for i in 1..self.size.saturating_sub(1) {
+                self.need(i)?.string_tree(out)?;
+            }
+        } else {
+            for i in 0..self.string_count()? {
+                out.push(self.string(i)?);
+            }
+        }
+        Ok(())
+    }
+
     /// The values of a list (BPlusTree), in order.
     fn tree(&self, out: &mut Vec<i64>) -> R<()> {
         if self.inner() {
@@ -247,6 +266,21 @@ impl<'a> Table<'a> {
     pub fn strings(&self, name: &str) -> R<Vec<Option<String>>> {
         let c = self.column(name, &[2])?.clone();
         self.cells(&c, |leaf, i| leaf.string(i))
+    }
+
+    /// A list-of-strings column.
+    pub fn string_lists(&self, name: &str) -> R<Vec<Vec<Option<String>>>> {
+        let c = self.column(name, &[2])?.clone();
+        if !c.list {
+            return Err(format!("{name} is not a list"));
+        }
+        self.cells(&c, |leaf, i| {
+            let mut out = Vec::new();
+            if let Some(tree) = leaf.child(i)? {
+                tree.string_tree(&mut out)?;
+            }
+            Ok(out)
+        })
     }
 
     fn floats(&self, name: &str) -> R<Vec<f64>> {
@@ -393,6 +427,74 @@ pub fn backgrounds(path: &Path) -> R<HashMap<String, String>> {
     }).collect())
 }
 
+/// One difficulty of a set, any ruleset.
+pub struct SetMap {
+    pub hash: String,
+    pub md5: Option<String>,
+    pub mode: u8, // 0 osu!, 1 taiko, 2 catch, 3 mania, 255 another ruleset
+    pub keys: f64,
+    pub status: i64,
+    pub played: bool, // scored or last-played in lazer
+    pub name: String,
+}
+
+/// A beatmap set of the library, as the cleanup reads it.
+pub struct Set {
+    pub key: i64,
+    pub online_id: Option<i64>,
+    pub status: i64,
+    pub title: String,
+    pub files: Vec<(String, String)>, // (name in the set, content hash)
+    pub maps: Vec<SetMap>,
+}
+
+/// lazer's BeatmapOnlineStatus: Graveyard, WIP and Pending are unranked; None is a map never looked up (unsubmitted when it
+/// has no online id); LocallyModified, Ranked, Approved, Qualified and Loved are kept.
+pub const UNRANKED: [i64; 3] = [-2, -1, 0];
+pub const STATUS_NONE: i64 = -3;
+
+/// Every set not already pending deletion, with its difficulties and files, and the MD5s of every map in a collection.
+pub fn sets(path: &Path) -> R<(Vec<Set>, std::collections::HashSet<String>)> {
+    let realm = Realm::open(path)?;
+    let (rules, beatmap, sets, meta, score) = (realm.table("Ruleset")?, realm.table("Beatmap")?, realm.table("BeatmapSet")?, realm.table("BeatmapMetadata")?, realm.table("Score")?);
+    let (usage, files, diff) = (realm.table("RealmNamedFileUsage")?, realm.table("File")?, realm.table("BeatmapDifficulty")?);
+    let names = rules.strings("ShortName")?;
+    let mode_of = |k: Option<i64>| k.and_then(|k| rules.row(k)).and_then(|r| ["osu", "taiko", "fruits", "mania"].iter().position(|n| names[r].as_deref() == Some(*n))).map_or(255, |m| m as u8);
+    let mut scored = std::collections::HashSet::new();
+    for ((link, gone), _) in score.links("BeatmapInfo")?.into_iter().zip(score.bools("DeletePending")?).zip(0..) {
+        if let (Some(k), false) = (link, gone) {
+            scored.insert(k);
+        }
+    }
+    let (usage_name, usage_file, file_hash) = (usage.strings("Filename")?, usage.links("File")?, files.strings("Hash")?);
+    let (s_gone, s_online, s_status, s_files) = (sets.bools("DeletePending")?, sets.ints("OnlineID")?, sets.ints("Status")?, sets.lists("Files")?);
+    let mut out: Vec<Set> = (0..sets.len()).map(|i| Set {
+        key: sets.keys[i], online_id: s_online[i].filter(|&o| o > 0), status: s_status[i].unwrap_or(STATUS_NONE), title: String::new(), maps: Vec::new(),
+        files: s_files[i].iter().filter_map(|&k| usage.row(k)).filter_map(|u| Some((usage_name[u].clone()?, file_hash[usage_file[u].and_then(|k| files.row(k))?].clone()?))).collect(),
+    }).collect();
+    let (b_set, b_rule, b_hash, b_md5, b_status, b_last) = (beatmap.links("BeatmapSet")?, beatmap.links("Ruleset")?, beatmap.strings("Hash")?, beatmap.strings("MD5Hash")?, beatmap.ints("Status")?, beatmap.times("LastPlayed")?);
+    let (b_name, b_meta, b_diff) = (beatmap.strings("DifficultyName")?, beatmap.links("Metadata")?, beatmap.links("Difficulty")?);
+    let (m_title, m_artist, d_cs) = (meta.strings("Title")?, meta.strings("Artist")?, diff.floats("CircleSize")?);
+    for i in 0..beatmap.len() {
+        let Some(set) = b_set[i].and_then(|k| sets.row(k)) else { continue };
+        let m = b_meta[i].and_then(|k| meta.row(k));
+        if out[set].title.is_empty() {
+            if let Some(m) = m {
+                out[set].title = format!("{} - {}", m_artist[m].as_deref().unwrap_or(""), m_title[m].as_deref().unwrap_or(""));
+            }
+        }
+        out[set].maps.push(SetMap {
+            hash: b_hash[i].clone().unwrap_or_default(), md5: b_md5[i].clone(), mode: mode_of(b_rule[i]), keys: b_diff[i].and_then(|k| diff.row(k)).map_or(0., |d| d_cs[d]),
+            status: b_status[i].unwrap_or(STATUS_NONE), played: b_last[i].is_some() || scored.contains(&beatmap.keys[i]), name: b_name[i].clone().unwrap_or_default(),
+        });
+    }
+    let collected = match realm.table("BeatmapCollection") {
+        Ok(c) => c.string_lists("BeatmapMD5Hashes")?.into_iter().flatten().flatten().collect(),
+        Err(_) => Default::default(),
+    };
+    Ok((out.into_iter().zip(s_gone).filter(|(_, gone)| !gone).map(|x| x.0).collect(), collected))
+}
+
 pub fn dump(path: &Path, maps: bool, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
     dump_realm(&Realm::open(path)?, maps, recent)
 }
@@ -464,4 +566,185 @@ pub fn dump_realm(realm: &Realm, maps: bool, recent: Option<(i64, i64)>) -> R<Ve
         }));
     }
     Ok(out)
+}
+
+/// Writing: Realm's own copy-on-write commit, for one change, `DeletePending` on whole beatmap sets (lazer removes such
+/// sets and then their unused files on its next start, scores kept unlinked: `RealmAccess.cleanupPendingDeletions`). Every node on
+/// the path from the top down to the changed bool leaf is written anew past the file's end, then the header's other top
+/// slot is pointed at the new top and selected, so a reader sees the old file or the new one, never half of either.
+/// The replaced nodes are left unused (lazer's next compaction reclaims them); version and history stay as they were.
+struct Writer {
+    base: u64,     // the file's length: new nodes go from here
+    out: Vec<u8>,  // the new nodes
+}
+
+impl Writer {
+    /// An integer array of `values` with `template`'s flags (inner, refs, context), at the narrowest width ≥ its own that
+    /// holds them all: sub-byte widths are unsigned, the rest signed (`Node::int`).
+    fn ints(&mut self, template: &Node<'_>, values: &[i64]) -> R<u64> {
+        if (template.flags >> 3) & 3 != 0 {
+            return Err("not an integer array".to_string());
+        }
+        let fits = |w: usize, v: i64| match w {
+            0 => v == 0,
+            1 | 2 | 4 => v >= 0 && v < 1 << w,
+            64 => true,
+            _ => v >= -(1i64 << (w - 1)) && v < 1i64 << (w - 1),
+        };
+        let width = [0usize, 1, 2, 4, 8, 16, 32, 64].into_iter().find(|&w| w >= template.width && values.iter().all(|&v| fits(w, v))).unwrap_or(64);
+        let mut data = vec![0u8; (values.len() * width).div_ceil(8)];
+        for (i, &v) in values.iter().enumerate() {
+            match width {
+                0 => {}
+                1 | 2 | 4 => data[i * width / 8] |= (v as u8) << (i * width % 8),
+                _ => data[i * width / 8..(i + 1) * width / 8].copy_from_slice(&v.to_le_bytes()[..width / 8]),
+            }
+        }
+        let code = (width.max(1) as u32).trailing_zeros() as u8 + u8::from(width > 0); // 0 → 0, 1 → 1, 2 → 2, 4 → 3 … 64 → 7
+        Ok(self.node(template.flags & !7 | code, values.len(), &data))
+    }
+
+    fn node(&mut self, flags: u8, size: usize, data: &[u8]) -> u64 {
+        let at = self.base + self.out.len() as u64;
+        self.out.extend_from_slice(b"AAAA");
+        self.out.extend_from_slice(&[flags, (size >> 16) as u8, (size >> 8) as u8, size as u8]);
+        self.out.extend_from_slice(data);
+        self.out.resize(self.out.len().next_multiple_of(8), 0);
+        at
+    }
+
+    /// `node` with element `i` set to `v`, written anew.
+    fn with(&mut self, node: &Node<'_>, i: usize, v: i64) -> R<u64> {
+        let mut values: Vec<i64> = (0..node.size).map(|j| node.int(j)).collect();
+        *values.get_mut(i).ok_or("element out of range")? = v;
+        self.ints(node, &values)
+    }
+
+    /// The cluster subtree `node` (keys from `offset`) with `keys` set in bool column `col`; None when none of them is in it.
+    fn set_bools(&mut self, node: Node<'_>, offset: i64, col: usize, keys: &[i64], done: &mut usize) -> R<Option<u64>> {
+        if node.inner() {
+            let index = node.child(0)?;
+            let shift = (node.int(1) >> 1) as u32 * SHIFT;
+            let starts: Vec<i64> = (INNER_FIRST..node.size).map(|c| offset + index.map_or(((c - INNER_FIRST) as i64) << shift, |k| k.unsigned(c - INNER_FIRST))).collect();
+            let mut values: Vec<i64> = (0..node.size).map(|j| node.int(j)).collect();
+            let mut changed = false;
+            for (n, &start) in starts.iter().enumerate() {
+                let end = starts.get(n + 1).copied().unwrap_or(i64::MAX);
+                let mine: Vec<i64> = keys.iter().copied().filter(|&k| k >= start && k < end).collect();
+                if !mine.is_empty() {
+                    if let Some(r) = self.set_bools(node.need(INNER_FIRST + n)?, start, col, &mine, done)? {
+                        values[INNER_FIRST + n] = r as i64;
+                        changed = true;
+                    }
+                }
+            }
+            return if changed { self.ints(&node, &values).map(Some) } else { Ok(None) };
+        }
+        let first = node.int(0);
+        let index = if first & 1 == 1 { None } else { Some(node.need(0)?) };
+        let rows = index.map_or((first >> 1) as usize, |k| k.size);
+        let leaf = node.need(col + FIRST_COL)?;
+        let mut flags: Vec<i64> = (0..rows).map(|i| leaf.int(i)).collect();
+        let mut changed = false;
+        for i in 0..rows {
+            if keys.contains(&(offset + index.map_or(i as i64, |k| k.unsigned(i)))) && flags[i] == 0 {
+                flags[i] = 1;
+                changed = true;
+                *done += 1;
+            }
+        }
+        if !changed {
+            return Ok(None);
+        }
+        let new_leaf = self.ints(&leaf, &flags)?;
+        self.with(&node, col + FIRST_COL, new_leaf as i64).map(Some)
+    }
+}
+
+/// Marks the beatmap sets holding any of these beatmap hashes (`Beatmap.Hash`, the .osu's sha256) as `DeletePending`, in
+/// the live client.realm at `path`; the number of sets newly marked. lazer must be closed: its lock file is held for the
+/// whole write, and a held lock fails it.
+pub fn mark_sets_deleted(path: &Path, hashes: &std::collections::HashSet<String>) -> R<usize> {
+    use std::io::{Seek, SeekFrom, Write};
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.with_extension("realm.lock")).map_err(|e| e.to_string())?;
+    lock.try_lock().map_err(|_| "osu! is running: close it first".to_string())?;
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let realm = Realm::open(path)?;
+    let map = (*realm.map).as_ref();
+    let beatmap = realm.table("Beatmap")?;
+    let (hash, set_of) = (beatmap.strings("Hash")?, beatmap.links("BeatmapSet")?);
+    let mut keys: Vec<i64> = hash.iter().zip(&set_of).filter(|(h, _)| h.as_ref().is_some_and(|h| hashes.contains(h))).filter_map(|x| *x.1).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    let top = realm.top()?;
+    let (names, tables) = (top.need(0)?, top.need(1)?);
+    let t = (0..names.size).find(|&i| names.string(i).ok().flatten().as_deref() == Some("class_BeatmapSet")).ok_or("no table BeatmapSet")?;
+    let table_top = tables.need(t)?;
+    let col = Table::open(table_top)?.column("DeletePending", &[1])?.clone();
+    if col.nullable {
+        return Err("nullable DeletePending".to_string());
+    }
+    let base = map.len() as u64;
+    let mut w = Writer { base, out: Vec::new() };
+    let mut done = 0;
+    let Some(root) = w.set_bools(table_top.need(2)?, 0, col.index, &keys, &mut done)? else { return Ok(0) };
+    let table_top = w.with(&table_top, 2, root as i64)?;
+    let tables = w.with(&tables, t, table_top as i64)?;
+    // the top is the last node: its logical file size covers it, rounded up the way lazer's file grows
+    let top_bytes = 8 + top.size as u64 * 8; // at most 64 bits an element
+    let end = (base + w.out.len() as u64 + top_bytes).next_multiple_of(1 << 16);
+    let mut values: Vec<i64> = (0..top.size).map(|j| top.int(j)).collect();
+    values[1] = tables as i64;
+    values[2] = (end as i64) << 1 | 1;
+    let new_top = w.ints(&top, &values)?;
+    if base + w.out.len() as u64 > end {
+        return Err("the new top outgrew its room".to_string());
+    }
+    let select = (map[23] & 1) as usize;
+    let other = 1 - select;
+    let flags = map[23];
+    drop(realm);
+    let io = |e: std::io::Error| e.to_string();
+    file.set_len(end).map_err(io)?;
+    file.seek(SeekFrom::Start(base)).map_err(io)?;
+    file.write_all(&w.out).map_err(io)?;
+    file.sync_all().map_err(io)?;
+    file.seek(SeekFrom::Start(other as u64 * 8)).map_err(io)?;
+    file.write_all(&new_top.to_le_bytes()).map_err(io)?;
+    file.seek(SeekFrom::Start(20 + other as u64)).map_err(io)?;
+    file.write_all(&[FORMAT]).map_err(io)?;
+    file.sync_all().map_err(io)?;
+    file.seek(SeekFrom::Start(23)).map_err(io)?;
+    file.write_all(&[flags & !1 | other as u8]).map_err(io)?;
+    file.sync_all().map_err(io)?;
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every width the writer picks reads back the same through the reader, flags kept.
+    #[test]
+    fn written_arrays_read_back() {
+        let cases: [&[i64]; 6] = [&[0, 0, 0], &[1, 0, 1, 1, 0, 0, 0, 1, 1], &[3, 2, 1], &[15, 0, 7], &[-5, 100, 0], &[1 << 40, -(1 << 33), 7]];
+        let file = [b"AAAA".as_slice(), &[0x40, 0, 0, 0]].concat(); // an empty refs array: the template
+        let template = Node::at(&file, 0).unwrap();
+        for values in cases {
+            let mut w = Writer { base: 0, out: Vec::new() };
+            let at = w.ints(&template, values).unwrap();
+            let node = Node::at(&w.out, at).unwrap();
+            assert_eq!((0..node.size).map(|i| node.int(i)).collect::<Vec<_>>(), values);
+            assert!(node.has_refs() && w.out.len() % 8 == 0);
+        }
+        let mut w = Writer { base: 0, out: Vec::new() };
+        let at = w.ints(&template, &[0, 0]).unwrap();
+        let zeros = w.out.clone();
+        let narrow = Node::at(&zeros, at).unwrap();
+        let again = w.with(&narrow, 1, 1).unwrap();
+        assert_eq!((narrow.width, Node::at(&w.out, again).unwrap().int(1)), (0, 1), "a bool leaf of zeros widens to hold a 1");
+    }
 }

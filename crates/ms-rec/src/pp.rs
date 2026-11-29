@@ -104,9 +104,16 @@ fn p_beat(mu: f64, sd: f64, needed: f64) -> f64 {
     0.5 * (1. + libm::erf(z / std::f64::consts::SQRT_2))
 }
 
+/// The pp forecast's log(1 − acc320) as the client scores it. The model works in lazer units; stable judges each hold once
+/// from head + release (`evidence::STABLE_LN_Y320`), so a stable play's acc320 and pp sit lower on LN charts (a player
+/// 2026-11-25: ~492pp expected at 97.4 %, 473pp at 97.51 % on an LN chart).
+pub fn pp_mu(p: &Prediction, stable: bool) -> f64 {
+    p.mu + if stable { crate::evidence::STABLE_LN_Y320 * p.ln } else { 0. }
+}
+
 /// The chance a play now ends above `acc` (acc320), as the PP rows count theirs.
-pub fn beat_chance(p: &Prediction, acc: f64) -> f64 {
-    p_beat(p.mu + PESSIMISM * p.sdm, p.sda, acc)
+pub fn beat_chance(p: &Prediction, acc: f64, stable: bool) -> f64 {
+    p_beat(pp_mu(p, stable) + PESSIMISM * p.sdm, p.sda, acc)
 }
 
 /// Best counted pp per beatmap → total, and the exact change of replacing or adding one map's best.
@@ -424,6 +431,7 @@ pub struct Scoring<'a> {
     pub installed: &'a HashMap<String, Arc<Inst>>,
     pub public: &'a Public,
     pub now: f64,
+    pub stable: bool, // the client scores as stable: `pp_mu`
 }
 
 /// {keys: recent typical y}: the median of the last ~60 days of attempts, else all.
@@ -497,15 +505,16 @@ pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize) -> Vec<Pick>
         let (k, ranked) = (f.keys, RANKED_STATUS.contains(&v.approved));
         let p = s.pp_model.predict(f, &v.md5, Some(v.bid), v.rate, s.pp_tables)?;
         let (mu, sdm, sda) = (p.mu, p.sdm, p.sda);
+        let scored_mu = pp_mu(&p, s.stable);
         let mut pp = [0.; 21];
         for (out, z) in pp.iter_mut().zip(Z_Q) {
-            let y = mu + PESSIMISM * sdm + sda * z;
+            let y = scored_mu + PESSIMISM * sdm + sda * z;
             *out = if ranked { v.scale * (5. * (1. - y.exp()) - 4.).max(0.) } else { 0. };
         }
         let best = s.ledger.best_of(v.bid);
         let gain = pp.iter().map(|&x| s.ledger.delta(best, x)).sum::<f64>() / 21.;
         let need = (best / v.scale.max(1e-9) + 4.) / 5.; // acc320 that would beat the counted best
-        let p_up = if ranked { p_beat(mu + PESSIMISM * sdm, sda, need) } else { 0. };
+        let p_up = if ranked { p_beat(scored_mu + PESSIMISM * sdm, sda, need) } else { 0. };
         let chal: f64 = s.typical.get(&k).map_or(0., |t| { let c: f64 = (mu - t) / sda; if c.is_nan() { 0. } else { c } });
         let normal = chal <= NORMAL_CHALLENGE;
         let (ready, state) = states[&(k, v.skill.clone())];
@@ -521,7 +530,7 @@ pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize) -> Vec<Pick>
         // hides its safer NM/HT option.
         let reference = s.references.get(&k);
         let acc_target = acc_target(reference, state);
-        let central = v.scale * (1. - 5. * mu.min(20.).exp()).max(0.);
+        let central = v.scale * (1. - 5. * scored_mu.min(20.).exp()).max(0.);
         let pp_target = reference.map_or(central, |r| { let t = (1. - state) * r.safe_pp + state * r.peak_pp; if t != 0. { t } else { central } });
         Ok(Row { shown, lo: (1. - (dmu + BAND_Z * dsd).min(20.).exp()).max(0.), hi: (1. - (dmu - BAND_Z * dsd).min(20.).exp()).max(0.), pp, gain, p_up, best, chal, normal, credible,
                    value: worth(acc_target, shown, central, pp_target, gain) * p_up, central, p, display })
@@ -619,19 +628,20 @@ pub fn prepare(candidates: &[Pick], session: &Session, ledger: &Ledger, referenc
 }
 
 /// (lo, hi, best, gain, chance) of a chart at a predicted result: the card's PP line.
-pub fn estimates(p: &Prediction, stars: f64, hits: f64, bid: Option<i64>, ledger: &Ledger) -> (f64, f64, Option<f64>, f64, f64) {
-    estimates_at(p, pp_scale(stars, hits), bid, ledger)
+pub fn estimates(p: &Prediction, stars: f64, hits: f64, bid: Option<i64>, ledger: &Ledger, stable: bool) -> (f64, f64, Option<f64>, f64, f64) {
+    estimates_at(p, pp_scale(stars, hits), bid, ledger, stable)
 }
 
 /// pp of the expected accuracy, ranked or not: what the play gives if the map counts (a player 2026-11-08: "a pp counter").
-pub fn expected(p: &Prediction, stars: f64, hits: f64) -> f64 {
-    pp_scale(stars, hits) * (5. * (1. - p.mu.exp()) - 4.).max(0.)
+pub fn expected(p: &Prediction, stars: f64, hits: f64, stable: bool) -> f64 {
+    pp_scale(stars, hits) * (5. * (1. - pp_mu(p, stable).exp()) - 4.).max(0.)
 }
 
-pub fn estimates_at(p: &Prediction, scale: f64, bid: Option<i64>, ledger: &Ledger) -> (f64, f64, Option<f64>, f64, f64) {
-    let pp: Vec<f64> = Z_Q.iter().map(|z| scale * (5. * (1. - (p.mu + PESSIMISM * p.sdm + p.sda * z).exp()) - 4.).max(0.)).collect();
+pub fn estimates_at(p: &Prediction, scale: f64, bid: Option<i64>, ledger: &Ledger, stable: bool) -> (f64, f64, Option<f64>, f64, f64) {
+    let mu = pp_mu(p, stable);
+    let pp: Vec<f64> = Z_Q.iter().map(|z| scale * (5. * (1. - (mu + PESSIMISM * p.sdm + p.sda * z).exp()) - 4.).max(0.)).collect();
     let best = bid.map_or(0., |b| ledger.best_of(b));
-    (pp[16], pp[4], (best != 0.).then_some(best), pp.iter().map(|&x| ledger.delta(best, x)).sum::<f64>() / 21., p_beat(p.mu + PESSIMISM * p.sdm, p.sda, (best / scale.max(1e-9) + 4.) / 5.))
+    (pp[16], pp[4], (best != 0.).then_some(best), pp.iter().map(|&x| ledger.delta(best, x)).sum::<f64>() / 21., p_beat(mu + PESSIMISM * p.sdm, p.sda, (best / scale.max(1e-9) + 4.) / 5.))
 }
 
 /// The keymode contributing most account pp, else the most played lately.
@@ -710,6 +720,15 @@ mod tests {
         let s = top100_stars(&ledger(150));
         assert!((pp_scale(s, 1500.) - 401.).abs() < 1e-6, "the 100th best is 401 pp: {}", pp_scale(s, 1500.));
     }
+    #[test]
+    fn a_stable_player_is_promised_the_pp_stable_scores_on_holds() {
+        // the forecast is in lazer units; stable judges each hold once, harsher: less pp on LN, none lost on rice
+        let at = |ln: f64, stable: bool| expected(&Prediction { mu: (0.04f64).ln(), ln, ..Prediction::default() }, 6., 1500., stable);
+        assert_eq!(at(0., true), at(0., false));
+        let (lazer, stable) = (at(0.5, false), at(0.5, true));
+        assert!(stable < lazer && (lazer - stable) / lazer > 0.03, "{lazer:.0} → {stable:.0}");
+    }
+
     use ms_model::predict::{Consts, Prediction, Slopes};
     use ms_model::warmup::{FormPrior, Model};
     use serde_json::{json, Value};

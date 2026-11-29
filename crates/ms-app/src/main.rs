@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
 mod backdrop;
+mod cleanup;
 mod fmt;
 mod mainview;
 mod playlist;
@@ -20,6 +21,7 @@ use ms_data::paths::cache;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 /// A second launch raises the first instance's window. With MANIASCOPE_REC set (another data folder: two versions side by side,
 /// tools/side-by-side.sh) the port follows that folder, so each folder has its own single instance.
@@ -127,8 +129,23 @@ fn webmaps(args: &[String]) -> i32 {
 }
 
 struct Shell {
-    app: Option<App>,
+    app: Option<Arc<Mutex<App>>>, // shared with the windows that draw on their own frames (`windows::deferred`)
     error: Option<String>,
+}
+
+/// One frame of the playlist window.
+fn playlist_window(app: &mut App, ui: &mut egui::Ui) {
+    theme::dark_frame(ui.ctx());
+    // width sets the scale, height only shows more or fewer rows (user 2026-11-22)
+    let width = ui.ctx().input(|i| i.content_rect().width());
+    theme::scaled(ui, theme::fit(width / settings::LIST.0));
+    egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(theme::px(12.) as i8)).show(ui, |ui| app.playlist_ui(ui));
+    let c = ui.ctx().clone();
+    app.track_playlist(&c);
+    if c.input(|i| i.viewport().close_requested()) {
+        app.s.recs_open = false;
+        app.request_save();
+    }
 }
 
 impl eframe::App for Shell {
@@ -139,19 +156,24 @@ impl eframe::App for Shell {
                 Ok(app) => {
                     lifecycle("opened");
                     listen(app.mail.clone());
-                    self.app = Some(app);
+                    self.app = Some(Arc::new(Mutex::new(app)));
                 }
                 Err(e) => self.error = Some(e), // otherwise the process lingers with no window (Windows friends, v0.3.8)
             }
         }
-        if let Some(app) = &mut self.app {
-            app.pump(ctx);
+        if let Some(app) = &self.app {
+            let mut app = app.lock().unwrap_or_else(|e| e.into_inner());
+            if app.pump(ctx) {
+                for id in app.open_windows() {
+                    ctx.request_repaint_of(id); // their messages arrive here, in the main window's frames
+                }
+            }
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let Some(app) = &mut self.app else {
+        let Some(shared) = &self.app else {
             theme::scaled(ui, 1.);
             theme::backdrop(ui, &[], false);
             egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(12)).show(ui, |ui| {
@@ -160,52 +182,52 @@ impl eframe::App for Shell {
             });
             return;
         };
-        let size = ctx.input(|i| i.content_rect().size());
-        theme::scaled(ui, app.main_scale(size));
-        theme::backdrop(ui, &app.backdrop.layers(&ctx), app.s.black_bg);
-        let m = |v: f32| theme::px(v) as i8;
-        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: m(10.), right: m(10.), top: m(8.), bottom: m(2.) })).show(ui, |ui| app.main_ui(ui));
-        app.track_window(&ctx);
-        if app.list_open.swap(app.s.recs_open, Ordering::Relaxed) != app.s.recs_open && app.s.recs_open {
-            app.q.put(ms_rec::worker::Task::Refresh); // closed, nothing was built: catch up now
+        let (playlist, sides) = {
+            let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let app = &mut *guard;
+            let size = ctx.input(|i| i.content_rect().size());
+            theme::scaled(ui, app.main_scale(size));
+            theme::backdrop(ui, &app.backdrop.layers(&ctx), app.s.black_bg);
+            let m = |v: f32| theme::px(v) as i8;
+            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: m(10.), right: m(10.), top: m(8.), bottom: m(2.) })).show(ui, |ui| app.main_ui(ui));
+            app.track_window(&ctx);
+            if app.list_open.swap(app.s.recs_open, Ordering::Relaxed) != app.s.recs_open && app.s.recs_open {
+                app.q.put(ms_rec::worker::Task::Refresh); // closed, nothing was built: catch up now
+            }
+            let playlist = if !app.s.recs_open {
+                app.recs_opened = None;
+                None
+            } else {
+                // Kept from opening: fed the tracked values, egui re-sends every change as a resize or move on each repaint, and
+                // repaints run constantly in game (a player: only this window, only in game, only once moved and resized).
+                let ((w, h), at) = *app.recs_opened.get_or_insert((app.s.recs_win, app.s.recs_pos));
+                let mut b = ViewportBuilder::default().with_title("ManiaScope · Playlist").with_inner_size(theme::window_in(&ctx, [w, h])).with_app_id("maniascope");
+                if let Some(p) = at {
+                    b = b.with_position(p); // Windows/X11 only: Wayland ignores it (a compositor window rule places them there)
+                }
+                if app.s.keep_above {
+                    b = b.with_always_on_top();
+                }
+                Some(b)
+            };
+            let sides = app.side_windows(&ctx);
+            app.after_frame(&ctx);
+            (playlist, sides)
+        };
+        if let Some(b) = playlist {
+            windows::deferred(&ctx, shared, windows::playlist_id(), b, playlist_window);
         }
-        if !app.s.recs_open {
-            app.recs_opened = None;
-        } else {
-            // Kept from opening: fed the tracked values, egui re-sends every change as a resize or move on each repaint, and
-            // repaints run constantly in game (a player: only this window, only in game, only once moved and resized).
-            let ((w, h), at) = *app.recs_opened.get_or_insert((app.s.recs_win, app.s.recs_pos));
-            let mut b = ViewportBuilder::default().with_title("ManiaScope · Playlist").with_inner_size(theme::window_in(&ctx, [w, h])).with_app_id("maniascope");
-            if let Some(p) = at {
-                b = b.with_position(p); // Windows/X11 only: Wayland ignores it (a compositor window rule places them there)
-            }
-            if app.s.keep_above {
-                b = b.with_always_on_top();
-            }
-            let closed = ctx.show_viewport_immediate(windows::playlist_id(), b, |ui, _| {
-                theme::dark_frame(ui.ctx());
-                // width sets the scale, height only shows more or fewer rows (user 2026-11-22)
-                let width = ui.ctx().input(|i| i.content_rect().width());
-                theme::scaled(ui, theme::fit(width / settings::LIST.0));
-                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(theme::px(12.) as i8)).show(ui, |ui| app.playlist_ui(ui));
-                let c = ui.ctx().clone();
-                app.track_playlist(&c);
-                c.input(|i| i.viewport().close_requested())
-            });
-            if closed {
-                app.s.recs_open = false;
-                app.request_save();
-            }
+        for (id, b, draw) in sides {
+            windows::deferred(&ctx, shared, id, b, draw);
         }
-        app.side_windows(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             lifecycle("close requested");
         }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(app) = &mut self.app {
-            app.shutdown();
+        if let Some(app) = &self.app {
+            app.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
         }
         lifecycle("destroy");
     }

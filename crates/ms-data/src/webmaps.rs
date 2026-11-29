@@ -1,7 +1,7 @@
 //! Website charts for the NPS and Skills lists: every status, analysed like installed maps. osu.direct metadata →
 //! chart text (.osu only, no audio) for charts whose density can reach the NPS range at 0.70–1.50× → features on a
-//! rate grid → WEB_DIR/web.msp, the fields the lists read, one blob per rate. Treated as not installed: Next sends
-//! osu://b/<id> so the client offers the download. A calculator change needs another crawl (only analysis reruns;
+//! rate grid → WEB_DIR/web.msp, the fields the lists read, one blob per rate. Treated as not installed: Next downloads
+//! the set from a mirror (catboy.best, then osu.direct; ms-rec converts.rs) into the client. A calculator change needs another crawl (only analysis reruns;
 //! files and metadata are cached). `stop` in WEB_DIR pauses a crawl, the next one resumes from state.db.
 use crate::blobs::{self, Blobs};
 use crate::codec;

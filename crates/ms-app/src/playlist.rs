@@ -520,7 +520,7 @@ impl App {
             let counts = self.views.get("skills").map(|v| v.skill_counts.clone()).unwrap_or_default();
             let entries: Vec<(String, f64, usize)> = skills::sliders(&self.s.practice, &self.s.skill_weights, self.s.skill_other)
                 .unwrap_or_default().into_iter().map(|(k, w)| { let n = counts.get(&k).copied().unwrap_or(0); (k, w, n) }).collect();
-            let shares = if on && counts.is_empty() { Default::default() } else { ms_model::choices::mix_shares(&entries, on) };
+            let shares = if on && counts.is_empty() { Default::default() } else { ms_model::skills::shares(&entries, &self.s.skill_tuning()) };
             for key in included {
                 let mut v = self.s.skill_weights.get(&key).copied().unwrap_or(1.);
                 let share = shares.get(&key).copied();
@@ -528,6 +528,11 @@ impl App {
                     self.s.skill_weights.insert(key, v);
                     self.sync_rec();
                 }
+            }
+            let mut top = self.s.skill_on_top;
+            if switch(ui, "On top of other maps", &mut top, Some("On: each skill's share comes on top of its maps among the other maps. Off: its maps come only at its share. The Inverse mod is never counted.")) {
+                self.s.skill_on_top = top;
+                self.sync_rec();
             }
             let mut v = self.s.skill_other;
             let share = shares.get("").copied();
@@ -681,6 +686,9 @@ impl App {
             let tip = [v.target_tip.clone(), (!off.is_empty()).then(|| format!("Not set yet: {}.", off.join("; "))), (!v.phase.is_empty()).then(|| v.phase.clone()),
                        fmt::pick_note(c, &self.obs, self.card.as_deref()).map(|n| format!("{n}%: you haven't learned to read this map's SV yet")), fmt::learning_note(c)]
                 .into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
+            // the current pick answers clicks like the rows under it (user 2026-11-26: no menu on it)
+            let card = ui.scope_builder(UiBuilder::new().id_salt("target").sense(Sense::click()), |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             theme::card_in(ui, theme::card_frame(theme::ROW_CURRENT).stroke(Stroke::new(1., CHIP_ON.gamma_multiply(0.7))), |ui| {
                 ui.set_width(ui.available_width());
                 // the number and the badges under it: a long skill name widens the column (≈5.5 px a character at 9.5 pt)
@@ -688,7 +696,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.scope(|ui| {
                         ui.set_max_width((ui.available_width() - if number.is_some() || marks > 0. { marks.max(theme::px(104.)) } else { 0. }).max(theme::px(60.)));
-                        theme::block(ui, &[(lines[0].clone(), 1), (lines[1].clone(), 2)], tip.as_deref());
+                        theme::block(ui, &[(lines[0].clone(), 1), (lines[1].clone(), 2)], None);
                     });
                     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                         if let Some(n) = &number {
@@ -706,12 +714,39 @@ impl App {
                     }
                 }
             });
-        } else if !v.target_msg.is_empty() {
-            theme::card(ui, |ui| { ui.set_width(ui.available_width()); theme::block(ui, &[(vec![fmt::plain(v.target_msg.clone())], 1)], v.target_tip.as_deref()) });
+            });
+            let mut r = card.response;
+            if let Some(t) = &tip {
+                r = r.on_hover_text(t);
+            }
+            let (target, bid) = (c.clone(), c.bid);
+            let (mut copy, mut snooze) = (r.middle_clicked() || (r.clicked() && ui.input(|i| i.modifiers.command)), false);
+            r.context_menu(|ui| {
+                if ui.button("Skip for 12 h").on_hover_text("Out of every list until then; the next pick comes").clicked() {
+                    snooze = true;
+                    ui.close();
+                }
+                if ui.button("Copy its search").clicked() {
+                    copy = true;
+                    ui.close();
+                }
+                if ui.add_enabled(bid.is_some(), egui::Button::new("Open on osu.ppy.sh")).clicked() {
+                    crate::app::open_external(&format!("https://osu.ppy.sh/b/{}", bid.unwrap_or(0)));
+                    ui.close();
+                }
+            });
+            if copy {
+                self.copy(ms_rec::navigation::song_search(&target, &self.units.client));
+            }
+            if snooze {
+                self.snooze(target, mode);
+            }
+        } else if !self.views[mode].target_msg.is_empty() {
+            theme::card(ui, |ui| { ui.set_width(ui.available_width()); theme::block(ui, &[(vec![fmt::plain(self.views[mode].target_msg.clone())], 1)], self.views[mode].target_tip.as_deref()) });
         }
         let (mut clicked, mut copied, mut snoozed) = (None, None, None);
         let height = ui.available_height().max(40.);
-        let (shown, loaded, status) = (v.shown.clone(), v.loaded, self.status_text.clone());
+        let (shown, loaded, status) = (self.views[mode].shown.clone(), self.views[mode].loaded, self.status_text.clone());
         let units = (self.units.client.clone(), self.units.miss_ratio);
         let area = ScrollArea::vertical().id_salt(mode).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             if shown.is_empty() {

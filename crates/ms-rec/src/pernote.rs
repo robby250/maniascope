@@ -31,6 +31,7 @@ struct Past {
     keys: i64,
     sha: String,
     theta: Option<f64>,
+    spread: f64, // the chart's `predict::spread_factor`: a play on an unstable chart moves the ability less (plan 2026-11-26)
 }
 
 fn days(played: &str) -> Option<f64> {
@@ -64,11 +65,11 @@ impl PerNote {
 
     /// Every own play from `from` to `to` (days), by time, its θ when solved under these weights.
     fn history(&self, db: &Db, from: f64, to: f64) -> Result<Vec<Past>> {
-        let mut q = db.prepare_cached("SELECT s.played, s.sha256, p.keys, p.theta FROM scores s LEFT JOIN play_theta p ON p.key=s.key AND p.net=?
+        let mut q = db.prepare_cached("SELECT s.played, s.sha256, p.keys, p.theta, p.spread FROM scores s LEFT JOIN play_theta p ON p.key=s.key AND p.net=?
                                        WHERE s.src!='public' AND s.played>=?")?;
         let mut out: Vec<Past> = q.query_map(rusqlite::params![self.id, iso(from - 1.)], |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<f64>>(3)?))
-        })?.flatten().filter_map(|(played, sha, keys, theta)| Some(Past { t: days(played.as_deref()?)?, keys: keys.unwrap_or(0), sha: sha.unwrap_or_default(), theta }))
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<f64>>(3)?, r.get::<_, Option<f64>>(4)?))
+        })?.flatten().filter_map(|(played, sha, keys, theta, spread)| Some(Past { t: days(played.as_deref()?)?, keys: keys.unwrap_or(0), sha: sha.unwrap_or_default(), theta, spread: spread.unwrap_or(1.) }))
             .filter(|p| p.t >= from && p.t <= to).collect();
         out.sort_by(|a, b| a.t.total_cmp(&b.t));
         Ok(out)
@@ -77,11 +78,15 @@ impl PerNote {
     /// Solves θ for the own plays from `from` (days) on that lack one (background: a chart parse and a net pass per play). A
     /// play's θ reads only its own result and its place in its session, so solving later plays never leaks into earlier ones.
     pub fn fill(&self, db: &Db, from: f64) -> Result<usize> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS play_theta(key TEXT, net TEXT, keys INTEGER, theta REAL, PRIMARY KEY(key, net))")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS play_theta(key TEXT, net TEXT, keys INTEGER, theta REAL, spread REAL, PRIMARY KEY(key, net))")?;
+        // tables from before the spread column: add it, and the rows without it are solved again below
+        if db.prepare("SELECT spread FROM play_theta LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE play_theta ADD COLUMN spread REAL")?;
+        }
         type Row = (String, Option<String>, Option<String>, Option<f64>, Option<String>, Option<String>, Option<String>, Option<i64>);
         let todo: Vec<Row> = db.prepare("SELECT s.key,s.played,s.sha256,s.rate,s.stats,s.mods,s.client,s.n FROM scores s
                                          WHERE s.src!='public' AND s.played>=?
-                                         AND NOT EXISTS (SELECT 1 FROM play_theta p WHERE p.key=s.key AND p.net=?)")?
+                                         AND NOT EXISTS (SELECT 1 FROM play_theta p WHERE p.key=s.key AND p.net=? AND p.spread IS NOT NULL)")?
             .query_map(rusqlite::params![iso(from - 1.), self.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
             .collect::<Result<_>>()?;
         // rows of other nets are never read again (a calculator update re-stamps the net)
@@ -106,13 +111,15 @@ impl PerNote {
                 let d = self.net.difficulties(&chart_records(&c, rate).ok()?, place(&past, t), !client.as_deref().unwrap_or("").starts_with("stable"));
                 // the net reads the chart's own windows: a play under moved ones (Hard Rock, Easy, Difficulty Adjust) counts as the
                 // loss the window law gives it there
-                Some((c.keys as i64, theta_of(&d, (1. - acc) * (-ms_calc::mods::window_law(c.window_shift)).exp())))
+                let spread = 1. + ms_model::predict::UNSTABLE_SD * ms_model::predict::unstable_of(ms_calc::features::hand_repeat(&c));
+                Some((c.keys as i64, theta_of(&d, (1. - acc) * (-ms_calc::mods::window_law(c.window_shift)).exp()), spread))
             })())
         });
         let tx = db.unchecked_transaction()?;
         for ((key, ..), solved) in todo.iter().zip(solved) {
             let solved = solved.ok().flatten();
-            tx.execute("INSERT OR REPLACE INTO play_theta VALUES (?,?,?,?)", rusqlite::params![key, self.id, solved.map(|s| s.0), solved.map(|s| s.1)])?;
+            // a play that can't be solved keeps spread 1, so it isn't looked at again
+            tx.execute("INSERT OR REPLACE INTO play_theta VALUES (?,?,?,?,?)", rusqlite::params![key, self.id, solved.map(|s| s.0), solved.map(|s| s.1), solved.map_or(1., |s| s.2)])?;
         }
         tx.commit()?;
         Ok(todo.len())
@@ -170,13 +177,13 @@ impl PerNote {
     }
 }
 
-/// A keymode's ability just before `now`: EWMA over its solved plays of the window (3-day decay, same session ×4); None under
-/// three plays.
+/// A keymode's ability just before `now`: EWMA over its solved plays of the window (3-day decay, same session ×4, a play on
+/// an unstable chart by its precision 1/spread²); None under three plays.
 fn ewma(past: &[Past], now: f64, k: i64) -> Option<f64> {
     let (mut sw, mut sm, mut n) = (0., 0., 0);
     for (p, th) in past.iter().filter_map(|p| Some((p, p.theta?))).filter(|(p, _)| p.keys == k && p.t < now && now - p.t <= WINDOW) {
         let dt = now - p.t;
-        let w = (-dt / 3.).exp() * if dt < 0.125 { 4. } else { 1. };
+        let w = (-dt / 3.).exp() * if dt < 0.125 { 4. } else { 1. } / (p.spread * p.spread);
         (sw, sm, n) = (sw + w, sm + w * th, n + 1);
     }
     (n >= 3).then(|| sm / sw)
@@ -215,13 +222,25 @@ mod tests {
     }
 
     fn p(min: f64, keys: i64, sha: &str, theta: f64) -> Past {
-        Past { t: 100. + min / 1440., keys, sha: sha.into(), theta: Some(theta) }
+        Past { t: 100. + min / 1440., keys, sha: sha.into(), theta: Some(theta), spread: 1. }
+    }
+
+    /// A play on an unstable chart (spread 2) moves the ability a quarter as much as a usual one.
+    #[test]
+    fn a_play_on_an_unstable_chart_moves_the_ability_less() {
+        let mut past: Vec<Past> = (0..3).map(|i| p(f64::from(i), 7, "x", 1.)).collect();
+        past.push(p(3., 7, "y", 3.));
+        let usual = ewma(&past, 100.1, 7).unwrap();
+        past[3].spread = 2.;
+        let unstable = ewma(&past, 100.1, 7).unwrap();
+        let w = |s: f64| { let a: f64 = (0..3).map(|i| (-(0.1 - f64::from(i) / 1440.) / 3f64).exp()).sum(); let b = (-(0.1 - 3. / 1440.) / 3f64).exp() / (s * s); (a + 3. * b) / (a + b) };
+        assert!((usual - w(1.)).abs() < 1e-9 && (unstable - w(2.)).abs() < 1e-9 && unstable < usual);
     }
 
     #[test]
     fn sessions_break_on_the_app_gap_and_the_forecast_reads_this_one() {
         // three days-old 7K plays at θ 1 set the ewma; tonight's session: 4K, then 7K at θ 2 on chart "a" 20 min later
-        let mut past: Vec<Past> = (0..3).map(|i| Past { t: 98. + f64::from(i) * 0.01, keys: 7, sha: "x".into(), theta: Some(1.) }).collect();
+        let mut past: Vec<Past> = (0..3).map(|i| Past { t: 98. + f64::from(i) * 0.01, keys: 7, sha: "x".into(), theta: Some(1.), spread: 1. }).collect();
         past.extend([p(0., 4, "y", 0.), p(20., 7, "a", 2.)]);
         let now = 100. + 25. / 1440.;
         let (minutes, before) = place(&past, now);

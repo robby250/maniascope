@@ -80,6 +80,11 @@ impl<const N: usize> Scalar for [(f64, f64); N] {
     }
 }
 
+/// Mechanisms new since the sweep registry (`calib/sweeps.tsv`, user 2026-11-26): their strength knob and a tag for the
+/// form. A sweep of a knob already in the registry is refused unless one of these is on that wasn't on in every earlier
+/// sweep of it (the refit a new mechanism needs). A new mechanism appends itself here; a rebuilt form gets a new tag.
+pub const TERMS: [(&str, &str); 24] = [("MISS_W", "cbrush"), ("W_ALTJ", "altj"), ("MISS_REC_L", "recload"), ("REL_HOLD", "relhold"), ("REL_ISO", "reliso"), ("REL_NEXT", "relnext"), ("FING_MR", "fingmr"), ("W_LEFT", "left"), ("REL_OPP", "relopp"), ("REENTRY", "reentry"), ("LN_HEAD", "lnhead"), ("W_FLAMT", "flamt"), ("POS_W", "pos"), ("SURP_W", "surp"), ("GAP_W", "gaptime"), ("FING_BURST", "fingburst"), ("POS_Q", "posq"), ("SURP_MEM", "surpshape"), ("SURP_HAND", "surphand"), ("HROW_W", "handrow"), ("MISS_ID", "cbident"), ("W_ALTJ1", "altj1"), ("ALTJ_N", "altjn"), ("ALTJ_LW", "altjlevel")];
+
 macro_rules! knobs {
     ($($name:ident : $ty:ty = $val:expr),* $(,)?) => {
         #[allow(non_snake_case)]
@@ -141,6 +146,16 @@ knobs! {
     JACK_ARM_Q: f64 = 0.0,   // arm effort ∝ speed^this, floored at 0: the search asks for a falling cost, flat costs 0.02 %
     JACK_ARM_RUN_P: f64 = 0.054, // arm: × ((1 + re-hits before) / JACK_RUN_REF)^this (it lasts longer than the finger)
     W_IJACK: f64 = 0.4,
+    JF_M: f64 = 1.0,      // a partly jacked row's other notes go to chordjack by JF_M·(keys/7)^JF_MX·jacked/size (4K × JF_4); Stage 4
+    JF_MX: f64 = 0.0,
+    JF_4: f64 = 2.0,
+    W_ALTJ: f64 = 0.0,    // an alternating re-strike (the other hand between) costs × (1 + this·(keys/7)^ALTJ_KEYS·smooth(jack Hz, ALTJ_V ± 1)) (plan 2026-11-26 3c)
+    ALTJ_V: f64 = 8.0,
+    W_ALTJ1: f64 = 0.0,   // 3c attempt 2: a single-note alternating re-strike's weight; W_ALTJ then prices chords × (chord − 1)^ALTJ_N
+    ALTJ_N: f64 = 0.0,
+    ALTJ_LW: f64 = 0.45,   // 3c attempt 3: a bin × (1 + this·e^(ALTJ_L·L)·share of its rows that are fast alternating re-strikes) (compute.rs level_terms)
+    ALTJ_L: f64 = 0.14948957083343942,
+    ALTJ_KEYS: f64 = 0.0,
     JACK_SHARE: f64 = 1.4,
     MIRROR: f64 = 0.25,
     W_SPLIT: f64 = 1.5,
@@ -149,10 +164,23 @@ knobs! {
     W_CROSS_WIDE: f64 = 0.05,
     W_TECH: f64 = 0.3,
     W_SV: f64 = 2.8,
+    SV_X: f64 = 0.0, // W_SV × (keys/7)^SV_X (plan 2026-11-26 Stage 6)
     W_REL: f64 = 0.50,
+    // release weight × (keys/7)^W_REL_X: attempts 1 and 3 on releases both moved 10K against 7K (2026-11-27). 0 = flat.
+    W_REL_X: f64 = 0.0,
     W_HOLD_SAME: f64 = 0.30,
     W_HOLD_OTHER: f64 = 0.08,
     W_REPRESS: f64 = 0.30,
+    // Release timing over an interval (plan 2026-11-26 Stage 5, `calib lossmap --lens release`): a release loses more the
+    // longer its hold (7K O/E .85 under .1 s → 2.7 over 1.6 s with other actions within 50 ms; 10K .9 → 2.5) and the
+    // farther the nearest other action (7K 1.0 → 2.6–3.7 past .1 s), where the calc's release demand stops at .25 s.
+    // × (1 + REL_HOLD·(keys/7)^REL_HOLD_X·ln(max(1, hold/.25 s)))·(1 + REL_ISO·ln(max(1, nearest/.05 s))). 0 = off.
+    REL_HOLD: f64 = 0.0,
+    REL_HOLD_X: f64 = 0.0,
+    REL_ISO: f64 = 0.0,
+    // × (1 + REL_NEXT·(keys/7)^REL_NEXT_X·ln(clamp(column's next head after the release / .2 s, 1, 10))). 0 = off.
+    REL_NEXT: f64 = 0.0,
+    REL_NEXT_X: f64 = 0.0,
     LN_BASE: f64 = 30.0,    // own replays: LN sections played harder than charged on every keymode (open loop p9/p13; 10 before)
     ROW_SHARE: f64 = 0.3,
     ROW_FAST: f64 = 0.0,   // fast chords merge into one gesture: a row's share exponent + this·(1 − smooth(gap, ROW_FAST_LO, ROW_FAST_HI)) (top-50 panels: big chords play easier at the top, r −.55 4K / −.31 7K)
@@ -197,6 +225,37 @@ knobs! {
     LOCAL_TOL: f64 = 1.75,   // the star scale of that level (it was the 2 s horizon's tolerance)
     BIN: f64 = 0.5,
     PHASES: usize = 8,
+    FING_MR: f64 = 0.0,     // middle and ring finger columns × (1 + this·(keys/7)^FING_MR_X) (demand::finger_factor; 0 = off)
+    FING_MR_X: f64 = 0.0,
+    W_LEFT: f64 = 0.0,      // left-hand columns × (1 + this·(keys/7)^W_LEFT_X) (most players are right-handed; 0 = off)
+    W_LEFT_X: f64 = 0.0,
+    REL_OPP: f64 = 0.0,     // a press within REL_OPP_W s of another same-hand finger's release × (1 + this·(keys/7)^REL_OPP_X·closeness); 0 = off
+    REL_OPP_X: f64 = 0.0,
+    REL_OPP_W: f64 = 0.04,
+    REENTRY: f64 = 0.0,     // rows after a rest of REENTRY_GAP s × (1 + this·(keys/7)^REENTRY_X·e^(−(row − 1)/REENTRY_N)); 0 = off
+    REENTRY_X: f64 = 0.0,
+    REENTRY_N: f64 = 2.0,
+    REENTRY_GAP: f64 = 1.0,
+    LN_HEAD: f64 = 0.0,     // a hold's head × (1 + this·(keys/7)^LN_HEAD_X·ln(max(1, hold / .25 s))); 0 = off
+    LN_HEAD_X: f64 = 0.0,
+    W_FLAMT: f64 = 0.0,     // heads within FLAM of another row × (1 + this·(keys/7)^W_FLAMT_X·gap / Great window); 0 = off
+    W_FLAMT_X: f64 = 0.0,
+    POS_W: f64 = 0.0,       // a bin's level × (1 + this·(keys/7)^POS_X·(2·f − 1)), f = its place between the first and last note (skills::rating); 0 = off
+    POS_X: f64 = 0.0,
+    SURP_W: f64 = 0.0,      // a bin's demand × e^(this·(keys/7)^SURP_X·(its rows' mean surprise bits/keys − .5)) (demand::base); 0 = off
+    SURP_X: f64 = 0.0,
+    SURP_MEM: f64 = 128.0,  // rows the surprise chain remembers (demand::base; PATTERN_INFO keeps 128)
+    SURP_NORM: f64 = 1.0,   // a row's surprise bits on the 7K scale × (7/keys)^this (1 = bits ÷ keys)
+    SURP_FLOOR: f64 = 0.0,  // a bin's mean surprise counts from this up (predictable rows get no discount below it); 0 = the plain form
+    HROW_W: f64 = 0.0,      // a hand's row × (1 + this·ln(keys/HROW_K)·max(0, the hand's rows in the last 1 s / HROW_R − 1)) (demand_with); 0 = off
+    HROW_K: f64 = 7.0,
+    HROW_R: f64 = 6.0,
+    SURP_HAND: f64 = 0.0,   // a row's surprise: (1 − this)·whole-row chain + this·each hand's half-row under its own chain; 0 = whole row
+    GAP_W: f64 = 0.0,       // a row's cost × (1 + this·(keys/7)^GAP_W_X·ln(1 + gap from the last row / .25 s)) (demand_with); 0 = off
+    GAP_W_X: f64 = 0.0,
+    FING_BURST: f64 = 0.0,  // a middle/ring press × (1 + this·(keys/7)^FING_BURST_X·its hand's middle/ring presses in the last 1 s / 4); 0 = off
+    FING_BURST_X: f64 = 0.0,
+    POS_Q: f64 = 1.0,       // POS_W's shape: × (1 + w·((q+1)·f^q − 1)), mean 1 over the chart; 1 = the linear ramp (R29: the end matters)
     W_CENTRE: f64 = 0.3,    // an odd keymode's middle column (the thumb) costs × (1 + this): round 18 residual mining, centre share
     ACC_TARGET: f64 = 0.10, // the rating is the skill whose average note loses this much (skills::accuracy_rating)
     SUSTAIN_W: f64 = 0.15,     // sustained load: every bin × (1 + this·(keys/7)^SUSTAIN_X·e^(SUSTAIN_L·L)·max(0, long-window rating / overall − SUSTAIN_R)) (0 = off)
@@ -219,6 +278,26 @@ knobs! {
     FATIGUE_W_L: f64 = 0.0,    // the fatigue weight over level
     FATIGUE_W_XL: f64 = 0.0,
     LEVEL_REF: f64 = 12.0,     // the pivot: raw 12, ~8★
+    // The cbrush state (plan 2026-11-26 3b, skills::miss_chain): after the first solve, D_b = D_{b-1}·q_b + (1 - D_{b-1}·q_b)·h_b,
+    // h_b = 1 - e^(-n_b·MISS_ENTRY_P·loss_b·close_b), q_b = e^(-BIN/τ_b)·dense_b, τ_b = MISS_REC·(keys/7)^MISS_REC_X·(1 + MISS_REC_L·loss_b/ACC_TARGET); close/dense
+    // from each note's gap to its column's last over the miss window, x: e^(-CB_K·x) and share, both for x < CB_REACH
+    // (skills::cbrush_exposure); every bin's level^p × (1 + MISS_W·(rating/LEVEL_REF)^MISS_W_L·(keys/7)^MISS_W_X·D_b),
+    // solved again. MISS_W 0 = off.
+    MISS_W: f64 = 0.0,
+    MISS_W_L: f64 = 0.0488420000403647,
+    MISS_W_X: f64 = 0.0, // × (keys/7)^this
+    MISS_ENTRY_P: f64 = 0.16,
+    MISS_REC: f64 = 0.4467320032162416,
+    MISS_REC_X: f64 = 0.0, // × (keys/7)^this: recovery slower on wide keys
+    MISS_REC_L: f64 = 0.19815473523119218, // × (1 + this·loss_b/ACC_TARGET): recovery slower where the bin is hard for the player (R21)
+    MISS_ID: f64 = 1.25,    // × (log2(1 + keys/2) / log2 4.5)^max(0, this): finding the off columns takes longer on wider hands (3b attempt 2)
+    MISS_ENTRY_X: f64 = 1.73, // entry × (keys/7)^this, from the replays' shifted share per keymode (3b attempt 2)
+    CB_K: f64 = 2.349385909219072,       // replays: shifted share falls ~e^(-2x) on 4K
+    CB_REACH: f64 = 1.35,   // replays: shifted notes still cascade at x 1–1.5
+    MISS_TIRE: f64 = 0.0247669087885125,   // × (1 + this·T)^p, T = seconds played shifted, faded: recovering drains stamina (user)
+    MISS_TIRE_T: f64 = 19.4758943104742,
+    MISS_SHARE: f64 = 1.0, // 1: the chart's cbrush share (cbrush_share) is read with the rating unpriced, for the predictor's gap term (3b attempt 3)
+    MISS_FEED: f64 = 0.9671418402396207,  // entry loss × (1 + this·m·D_{b-1}): the state's load raises the next slip's odds
     // Pattern strength surfaces (plan 2026-11-16 curves): demand part p × e^(Σ_j SURF[5p+j]·basis_j), basis = (x, x², L, x·L, L²),
     // x = ln(keys/7), L = ln(first-pass overall / SURF_REF); parts in demand::P order. Zero = off.
     SURF: [f64; 200] = [0.0; 200],
@@ -267,6 +346,8 @@ knobs! {
     STAMINA_WINDOW: f64 = 60.0, // seconds of demand the stamina rating averages (skills::local_levels)
     BURST_TAG: f64 = 1.5,   // card tag "short burst": the 2 s timeline peaks this far above the overall
     SV_STUTTER: f64 = 0.5,  // scale on the fitted stutter weight of the scroll reading (scroll::reading)
+    SV_PREVIEW: f64 = 1.0,  // scale on the fitted preview (slow-scroll) weight; 4K mapset replays: preview-led SV charts overrated (r −.44)
+    SV_ACCEL: f64 = 1.0,    // scale on the motion weight where the scroll speeds up (decel keeps 1); 4K: accel-led SV underrated (r +.29)
     PATTERN_INFO: f64 = 0.2, // demand: a bin's total × e^(PATTERN_INFO · max(0, chord-sequence surprise bits/keys in the bin − PATTERN_INFO_B))
     PATTERN_INFO_B: f64 = 10.0, // surprise (rows' −log2 ÷ keys) per 0.5 s bin before it counts (~20 novel rows/s)
     PATTERN_INFO_X: f64 = 3.0, // PATTERN_INFO × (keys/7)^this (plan 2026-11-18 H7: one curve over keymodes)

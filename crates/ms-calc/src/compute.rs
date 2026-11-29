@@ -9,6 +9,9 @@ use crate::params::Params;
 use crate::pattern;
 use crate::scroll;
 use crate::skills::{self, Series, Sk};
+
+/// The miss window past the great window (lazer: 188 − 3·OD vs 64 − 3·OD ms).
+const MISS_MINUS_GREAT: f64 = 0.124;
 use crate::structure;
 use crate::val::{Dict, Key, Val};
 
@@ -221,10 +224,20 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
 
     let tracing = shared.trace.is_some();
     let g = shared.geometry.as_ref().unwrap();
-    let judged = skills::Judged::new(&g.times, if chart.no_release { &g.times } else { &g.ends }, total.len(), shared.endurance.as_ref().unwrap().1.clone(), k);
-    if k.SURF.iter().any(|&c| c != 0.0) || [k.OD_POW, k.OD_POW_L, k.SWITCH_W, k.SWITCH_L, k.VIB_L, k.OD_LN, k.OD_LN_L, k.LN_TOP, k.LN_TOP_MIX, k.SUSTAIN_W].iter().any(|&c| c != 0.0) {
-        let first = skills::rating(&total, &judged, keys, k);
-        let sustain = if k.SUSTAIN_W != 0.0 && first > 0.0 { skills::window_rating(&total, &judged, keys, k.SUSTAIN_WINDOW, k) / first } else { 0.0 };
+    let mut judged = skills::Judged::new(&g.times, if chart.no_release { &g.times } else { &g.ends }, total.len(), shared.endurance.as_ref().unwrap().1.clone(), k);
+    if k.MISS_W != 0.0 || k.MISS_SHARE != 0.0 {
+        (judged.close, judged.dense) = skills::cbrush_exposure(&g.times, &g.columns, total.len(), chart.great_window() + MISS_MINUS_GREAT, k);
+    }
+    // The play's state (place, cbrush) is read once, at the chart's first rating without its scroll reading: a scroll change
+    // moves the sv rating, never another skill's state (rhythm_tech; read with SV in, the tech rating moved with the SV).
+    let unread: Option<Vec<f64>> = (parts.keys.contains(&P::sv_raw) && parts.get(P::sv_raw).iter().any(|&v| v != 0.0))
+        .then(|| total.iter().zip(parts.get(P::sv_raw)).map(|(t, s)| (t - s / k.BIN).max(0.0)).collect());
+    let fixed = skills::rating_fixing(unread.as_deref().unwrap_or(&total), &judged, keys, k);
+    let leveled = k.SURF.iter().any(|&c| c != 0.0) || [k.OD_POW, k.OD_POW_L, k.SWITCH_W, k.SWITCH_L, k.VIB_L, k.OD_LN, k.OD_LN_L, k.LN_TOP, k.LN_TOP_MIX, k.SUSTAIN_W, k.ALTJ_LW].iter().any(|&c| c != 0.0);
+    if leveled {
+        // the level the terms read is the same SV-free first pass (gate altj3: read with SV in, ALTJ_L moved Tech with the scroll)
+        let first = fixed;
+        let sustain = if k.SUSTAIN_W != 0.0 && first > 0.0 { skills::window_rating(unread.as_deref().unwrap_or(&total), &judged, keys, k.SUSTAIN_WINDOW, k) / first } else { 0.0 };
         surfaces(&mut total, &mut parts, first, keys, k);
         // share of the chart's notes inside vibro runs: top players' vibro surplus grows with it (panel 2026-11-17: run share
         // < .1 −.26, .25–.5 −.84, ≥ .5 −1.64), so speed charts with short bursts (REFORM Kappa/Iota Speed, .14/.09) keep theirs
@@ -233,20 +246,26 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     }
     crate::tick::lap("first+surfaces+level_terms");
 
-    let overall = skills::rating(&total, &judged, keys, k);
+    let overall = if leveled || unread.is_some() { skills::rating(&total, &judged, keys, k) } else { fixed }; // every rating reads that state
     sc.set("overall", overall);
+    if let Some(d) = judged.shifted() {
+        res.set("cbrush_share", d); // the notes' mean chance of being played shifted (replays: 1–4 %)
+    }
     // The press rating: the chart with its holds as taps (releases not judged, each bin without its hold term but for what
     // pressing costs more while the same hand holds: `P::ln_same`). The regular dans read it: an LN chart's regular dan is
     // what hitting its notes asks, not its hold control (user 2026-11-19: the LN Stellium course read "Reg Stellium+"; 2026-11-22:
     // "ignore the release part of the LN, but … holding a LN makes pressing other notes with the same hand physically harder",
     // no second analysis). One more rating of the series; `model::apply` gives it the correction of the chart as taps.
     let lean = shared.lean;
-    let press = if !lean && !shared.stored && parts.keys.contains(&P::ln) && parts.get(P::ln).iter().any(|&v| v != 0.0) {
+    let (press, press_total) = if !lean && !shared.stored && parts.keys.contains(&P::ln) && parts.get(P::ln).iter().any(|&v| v != 0.0) {
         let same = parts.get(P::ln_same);
         let rice: Vec<f64> = total.iter().zip(parts.get(P::ln)).enumerate().map(|(b, (t, l))| (t - l * (1.0 - demand::PRESS_SAME * same[b])).max(0.0)).collect();
-        skills::rating(&rice, &skills::Judged::new(&g.times, &g.times, total.len(), judged.fatigue.clone(), k), keys, k)
+        let mut taps = skills::Judged::new(&g.times, &g.times, total.len(), judged.fatigue.clone(), k);
+        (taps.close, taps.dense) = (judged.close.clone(), judged.dense.clone());
+        judged.share_state(&taps);
+        (skills::rating(&rice, &taps, keys, k), Some(rice))
     } else {
-        overall
+        (overall, None)
     };
     res.set("press_overall", press);
     crate::tick::lap("overall+press");
@@ -337,6 +356,7 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
         res.set("presence", Val::Dict(card::presence(&series)));
     }
     res.set("shapes", Val::floats(&crate::features::shapes(chart)));
+    res.set("hand_repeat", crate::features::hand_repeat(chart));
     if !lean && !shared.stored {
         res.set("timeline", Val::floats(&skills::local_levels(&total, k.LOCAL_WINDOW, k)));
     }
@@ -408,7 +428,15 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
             let records = crate::notefeat::records_of(written, rate, &total, named("chordjack"), k.BIN, net.need());
             crate::tick::lap("note records");
             let (note, far) = net.rating(&records, shipped, chart.keys, &total, &named, k.BIN);
-            model::note_correction(prm, &mut res, net, note);
+            // the press rating takes the net's reading of the chart as taps, as `model::apply` gives it that chart's own
+            // correction: the held chart's factor moved it off the Hold Off chart's rating (4K stairs −1.4 %, 2026-11-25)
+            let press_note = press_total.as_ref().map(|rice| {
+                let mut taps = written.clone();
+                taps.end.clone_from(&taps.t);
+                let records = crate::notefeat::records_of(&taps, rate, rice, named("chordjack"), k.BIN, net.need());
+                net.rating(&records, res.fget("press_overall", shipped), chart.keys, rice, &named, k.BIN).0
+            });
+            model::note_correction(prm, &mut res, net, note, press_note);
             res.set("note_far", far); // the chart's curve over ability: the forecast's "shape" part (ms-model gap_parts)
         }
     }
@@ -548,8 +576,16 @@ fn level_terms(total: &mut [f64], parts: &mut Parts, first: f64, window: f64, ru
         let vib = &parts.data[P::vib as usize * nb..(P::vib as usize + 1) * nb];
         m.iter_mut().zip(vib).for_each(|(v, s)| *v *= (k.VIB_L * l * run_share * s.clamp(0.0, 1.0)).exp());
     }
+    // 3c attempt 3 (gates altj/altj2 lost 4K rows at all levels while the hard-play loop saw none; 3c's replays: 4K single
+    // trills lose more on own mid-level plays, not on top ones): every bin × (1 + ALTJ_LW·e^(ALTJ_L·L)·its share of rows that
+    // are fast alternating re-strikes)
+    if k.ALTJ_LW != 0.0 && parts.keys.contains(&P::altj) {
+        let w = k.ALTJ_LW * (k.ALTJ_L * l).exp();
+        let (alt, rows) = (parts.get(P::altj), parts.get(P::rows));
+        m.iter_mut().enumerate().for_each(|(b, v)| if rows[b] > 0.0 { *v *= 1.0 + w * alt[b] / rows[b] });
+    }
     let (before, mut after) = (parts_sum(parts), vec![0.0f64; nb]);
-    let ln_m = if k.OD_LN != 0.0 || k.OD_LN_L != 0.0 {
+    let ln_m =if k.OD_LN != 0.0 || k.OD_LN_L != 0.0 {
         window.powf(-(k.OD_LN + k.OD_LN_L * l))
     } else { 1.0 };
     // LN ease at the top only (zero below the hinge), strongest in LN-heavy stretches: top players and the per-note net agree
@@ -582,7 +618,19 @@ fn level_terms(total: &mut [f64], parts: &mut Parts, first: f64, window: f64, ru
         parts.data[p as usize * nb..(p as usize + 1) * nb].iter_mut().zip(&m).enumerate().for_each(|(b, (v, f))| { *v *= f * if is_ln { ln_f[b] } else { 1.0 }; after[b] += *v; });
     }
     // the total follows its demand parts (an LN-only factor moves only their share of it)
-    total.iter_mut().enumerate().for_each(|(b, t)| if before[b] > 0.0 { *t *= after[b] / before[b] } else { *t *= m[b] });
+    follow(total, parts, |b| if before[b] > 0.0 { after[b] / before[b] } else { m[b] });
+}
+
+/// Scales the total per bin and its scroll reading with it, so `total − sv_raw/BIN` (the SV-free total skills and execution
+/// read) stays the notes' own (gate altj3: a bin-varying factor left sv_raw behind and moved Tech with the scroll).
+fn follow(total: &mut [f64], parts: &mut Parts, f: impl Fn(usize) -> f64) {
+    let nb = parts.nbins;
+    let sv = if parts.keys.contains(&P::sv_raw) { Some(P::sv_raw as usize * nb) } else { None };
+    for (b, t) in total.iter_mut().enumerate() {
+        let g = f(b);
+        *t *= g;
+        if let Some(o) = sv { parts.data[o + b] *= g }
+    }
 }
 
 fn parts_sum(parts: &Parts) -> Vec<f64> {
@@ -609,9 +657,5 @@ fn surfaces(total: &mut [f64], parts: &mut Parts, first: f64, keys: usize, k: &c
             after[b] += *v;
         }
     }
-    for (b, t) in total.iter_mut().enumerate() {
-        if before[b] > 0.0 {
-            *t *= after[b] / before[b];
-        }
-    }
+    follow(total, parts, |b| if before[b] > 0.0 { after[b] / before[b] } else { 1.0 });
 }

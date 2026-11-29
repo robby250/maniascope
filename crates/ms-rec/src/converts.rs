@@ -389,7 +389,7 @@ fn local_set(source: &str) -> std::result::Result<Vec<(String, PathBuf)>, String
     Ok(files?.into_iter().filter(|(name, _)| !is_chart(name)).filter_map(|(name, hash)| Some((name, paths::local_file(&hash, &root)?))).collect())
 }
 
-fn import_dir(client: &str) -> std::result::Result<PathBuf, String> {
+pub(crate) fn import_dir(client: &str) -> std::result::Result<PathBuf, String> {
     // Inside lazer's own folder: its Flatpak sandbox can't read anywhere else.
     let dir = if client == "stable" { ms_data::imports::stable_songs(&paths::stable_data()) } else { paths::lazer_data().join("maniascope") };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

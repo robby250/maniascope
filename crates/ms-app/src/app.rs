@@ -44,7 +44,7 @@ pub struct Mail {
 impl Mail {
     pub fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT); // its frames take the messages (`pump`)
     }
 }
 
@@ -97,6 +97,7 @@ pub struct Open {
     pub history_only: bool,
     pub history_text: String,
     pub web: bool,
+    pub cleanup: bool,
     pub rename: Option<(usize, String)>, // a playlist being renamed: (index, text)
     pub delete: Option<usize>,           // a playlist whose Delete waits for a second click
     pub drag: Option<(usize, f32)>,      // a tab being dragged: its strip place and where the pointer holds it
@@ -127,6 +128,7 @@ pub struct App {
     pub card_note: Option<String>,
     pub views: HashMap<&'static str, View>,
     pub stats: Option<Box<Current>>,
+    pub cleanup: crate::cleanup::CleanupView,
     pub stats_open: bool,
     pub stats_wait: Option<(String, usize, usize)>,
     pub chips_open: HashSet<(i64, String)>,
@@ -193,7 +195,7 @@ impl App {
         let mut app = App {
             s, rx, list_open, mail, q, halt, play, busy, game, client_name: Arc::new(Mutex::new(client.clone())), viewer: Arc::default(), backdrop, db,
             obs: Obs { note: "starting…".into(), ..Obs::default() }, shown: None, pending: None, generation: 0, requested: None, live: None, card: None, card_note: None,
-            views: MODES.into_iter().map(|m| (m, view())).collect(), stats: None, stats_open: false, stats_wait: None, chips_open: HashSet::new(), revision: 0, selection_id: 0,
+            views: MODES.into_iter().map(|m| (m, view())).collect(), stats: None, cleanup: Default::default(), stats_open: false, stats_wait: None, chips_open: HashSet::new(), revision: 0, selection_id: 0,
             units: Shown { client, miss_ratio }, result: None, status_text: String::new(), delivery: None, bg_progress: None, bg_main: false, blocker: None, foot: String::new(), recs_opened: None, open: Open::default(), save_at: None, page: None, tracking, debug,
             web: Default::default(), resized: None, extra: 0., extra_scale: 1., clipboard: arboard::Clipboard::new().ok(), flash: None, profile_asked: false, keys_checked: None,
         };
@@ -284,6 +286,15 @@ impl App {
     pub fn set_keys(&mut self, mode: &str, keys: Vec<i64>) {
         self.s.keys.insert(mode.to_string(), keys.clone());
         self.s.keys_auto.remove(mode);
+        // a skill tree whose keymodes are all off keeps no picks (user 2026-11-28: Invert picked for 5K–10K kept its slider
+        // after 5K–10K were taken off); no keymode at all is a pass-through state and keeps them
+        if mode == "skills" && !keys.is_empty() {
+            for t in 0..2 {
+                if !keys.iter().any(|&k| ms_model::skills::tree_index(k) == t) {
+                    self.s.practice = ms_model::skills::with_tree(&self.s.practice, t, Vec::new());
+                }
+            }
+        }
         let v = self.views.get_mut(mode).expect("a tab");
         v.shown.clear();
         (v.ready, v.pending) = (false, None);
@@ -415,6 +426,7 @@ impl App {
                 }
             }
             Out::Stats(data) => self.stats = Some(data),
+            Out::Cleanup(state) => self.cleanup.state = Some(state),
             Out::Delivery { identity, text, progress, failed } => self.delivery = (!text.is_empty()).then_some((identity, text, progress, failed)),
             Out::Status { text, progress, blocking, learning } => {
                 if blocking {
@@ -680,8 +692,11 @@ impl App {
         self.mode() == "pp" || matches!((&self.card, pick), (Some(c), Some(p)) if p.purpose == "nps_mix" && same_map(p, None, Some(&c.md5), c.bid))
     }
 
-    pub fn pump(&mut self, ctx: &egui::Context) {
+    /// The messages that arrived, and the timers; true if there were messages.
+    pub fn pump(&mut self, ctx: &egui::Context) -> bool {
+        let mut got = false;
         while let Ok(m) = self.rx.try_recv() {
+            got = true;
             match m {
                 Msg::Rec(o) => self.on_rec(o),
                 Msg::Analysed(d) => self.on_analysed(d),
@@ -709,6 +724,7 @@ impl App {
             }
         }
         self.web_tick(ctx);
+        got
     }
 
     pub fn shutdown(&mut self) {

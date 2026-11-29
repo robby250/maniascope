@@ -77,6 +77,7 @@ pub struct Chart {
     pub beatmap_id: i32,
     pub set_id: i32,
     pub mode: u8,
+    pub played: bool,
 }
 
 /// (player name, mania and convertible charts).
@@ -127,12 +128,27 @@ pub fn library(b: &[u8]) -> Result<(String, Vec<Chart>), String> {
         r.string()?; // tags
         r.i16()?; // online offset
         r.string()?; // title font
-        r.take(1 + 8 + 1)?; // unplayed, last played, osz2
+        let played = r.u8()? == 0; // unplayed
+        r.take(8 + 1)?; // last played, osz2
         let folder = r.string()?;
         r.take(8 + 5 + 4 + 1)?; // last checked, 5 flags, modification, scroll speed
-        out.push(Chart { artist, title, creator, version: version_name, audio, md5, file, folder, status, cs, od, total_ms, beatmap_id, set_id, mode });
+        out.push(Chart { artist, title, creator, version: version_name, audio, md5, file, folder, status, cs, od, total_ms, beatmap_id, set_id, mode, played });
     }
     Ok((player, out))
+}
+
+/// collection.db: the MD5s of every map in a collection.
+pub fn collections(b: &[u8]) -> Result<std::collections::HashSet<String>, String> {
+    let mut r = Reader { b, at: 0 };
+    r.i32()?; // version
+    let mut out = std::collections::HashSet::new();
+    for _ in 0..r.count()? {
+        r.string()?; // name
+        for _ in 0..r.count()? {
+            out.insert(r.string()?);
+        }
+    }
+    Ok(out)
 }
 
 pub struct Score {

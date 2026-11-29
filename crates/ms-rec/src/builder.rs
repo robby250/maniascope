@@ -380,7 +380,7 @@ impl Builder {
         let library: HashSet<String> = db.prepare("SELECT sha256 FROM installed")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for row in crate::converts::rows(db)? {
             let present = row.source_web || row.convert_of.as_ref().is_some_and(|s| library.contains(s));
-            let enabled = present && enabled.iter().any(|(t, s)| *t == row.keys && s.contains(&row.source_keys));
+            let enabled = present && !row.sound_diff() && enabled.iter().any(|(t, s)| *t == row.keys && s.contains(&row.source_keys));
             let sha = row.sha256.clone();
             match self.catalog.get_mut(&sha) {
                 Some(_) if !enabled => {

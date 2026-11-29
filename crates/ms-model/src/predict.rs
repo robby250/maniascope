@@ -317,8 +317,8 @@ pub struct PredModel {
 /// A vibro offer's speed as shares of the player's vibro speed: slowest, fastest.
 pub const VIBRO_PACE: (f64, f64) = (0.96, 1.04);
 
-/// Accuracy a vibro chart's offer aims at, at most (target_for).
-pub const VIBRO_TARGET: f64 = 0.93;
+/// A vibro chart's offer allows this many times the target's misses (target_for).
+pub const VIBRO_MISSES: f64 = 1.75;
 
 /// The player's vibro speed: median same-column hits/s of their last 30 vibro plays (5 at least), at the played rate.
 pub fn vibro_pace(plays: &[(f64, f64)]) -> Option<f64> {
@@ -371,7 +371,9 @@ impl PredModel {
     pub fn score_into(&self, choices: &mut Choices, session: &PredSession, store: &FeatStore, jobs: &[ScoreJob],
                       selected: &[String], tuning: &crate::skills::Tuning, target: f64, rates: (f64, f64), skills: bool, preference: bool, nps_weight: f64, now: f64) -> Res<()> {
         let wants_special = [0, 1].map(|t| crate::skills::wants_special(selected, t));
-        let ctx = Ctx { target, rates, warm: session.warm, skills, wants_special, preference, version: store.version, nps_weight };
+        // SV (or one of its kinds) picked in a tree's Skills playlist: the tree's dimension it names
+        let sv = [0, 1].map(|t| if skills { crate::skills::for_tree(selected, t).iter().find(|k| k.split('/').next() == Some("sv")).and_then(|k| store.trees[t].dims.iter().position(|d| d == k)) } else { None });
+        let ctx = Ctx { target, rates, warm: session.warm, skills, wants_special, sv, learned: false, preference, version: store.version, nps_weight };
         // each tree reads its own choices (`skills::SCOPES`)
         let views: Vec<Vec<String>> = (0..store.trees.len()).map(|t| crate::skills::for_tree(selected, t)).collect();
         let sel: Vec<Selection> = store.trees.iter().enumerate().map(|(i, t)| t.select_tree(selected, i, tuning)).collect();
@@ -433,28 +435,28 @@ impl PredModel {
         }
     }
 
-    /// The tab's accuracy target for this chart: a vibro chart aims at VIBRO_TARGET at most (user 2026-11-17: "put it at like
-    /// 93%"; the level-gap target read 96 % for every keymode: the vibro fit sat 0.064 above the rest).
+    /// The tab's accuracy target for this chart: a vibro chart allows VIBRO_MISSES × the target's misses (user 2026-11-27:
+    /// 96 % → 93 %, following the target; it was 93 % at most, 2026-11-17).
     pub fn target_for(&self, f: &Feats, target: f64) -> f64 {
-        if self.c.vibro_chart(f) { target.min(VIBRO_TARGET) } else { target }
+        if self.c.vibro_chart(f) { 1. - VIBRO_MISSES * (1. - target) } else { target }
     }
 
     /// nps.central_target.
     pub fn central_target(&self, target: f64, warm: bool) -> f64 {
-        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], preference: false, version: 0, nps_weight: 0. };
+        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
         ctx.central()
     }
 
     /// nps.eligible: a prediction inside the tab's accuracy band.
     pub fn eligible(&self, p: &Prediction, target: f64, warm: bool) -> bool {
-        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], preference: false, version: 0, nps_weight: 0. };
+        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
         ctx.eligible(p)
     }
 
     /// nps.Builder.initial_value: a known chart's density at the rate that meets the target, for analysis order.
     pub fn initial_value(&self, store: &FeatStore, job: &ScoreJob, rate: f64, session: &PredSession, target: f64) -> Res<f64> {
         let (Some(f), Some((notes, length))) = (store.feats(&job.sha, rate), store.size(&job.sha, rate)) else { return Ok(0.) };
-        let ctx = Ctx { target: self.target_for(f, target), rates: (MIN_RATE, MAX_RATE), warm: session.warm, skills: false, wants_special: [[false; 2]; 2], preference: false, version: store.version, nps_weight: 0. };
+        let ctx = Ctx { target: self.target_for(f, target), rates: (MIN_RATE, MAX_RATE), warm: session.warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: store.version, nps_weight: 0. };
         let p = self.predict(f, &job.key, job.bid, rate, session)?;
         let need = rate * (ctx.rate_shift(&p, ctx.central()) / p.slope).exp();
         Ok(notes / length.max(1000.) * need.min(MAX_RATE) * if need < MIN_RATE * 0.85 { 0.05 } else { 1. })
@@ -466,17 +468,36 @@ impl PredModel {
     }
 }
 
-/// A chart is shapeless from this fill (mean notes a row over the keys)…
-const SHAPELESS_FILL: f64 = 0.5;
-/// …under this variety of its rows' key sets (`ms_calc::features::shapes`). User 2026-11-25: 10K "mashing all keys", "0 real
-/// patterns". Of 6,072 local 9K+ charts 8 are under it (MikuaBot's anemone .007, a "blingo" guitar 10K .015, Muscle Pack
-/// converts .09/.14), the next real chordjack .285; of 24,520 public top-play charts in every keymode none. Fill alone or
-/// variety alone takes real maps (low variety under .5 fill: finger-training and Fool Moon CRASH 10K).
-const SHAPELESS_VARIETY: f64 = 0.2;
+/// A chart is shapeless when its rows fill much of the keys (fill = mean notes a row / keys) yet strike few key sets (variety =
+/// distinct row key sets / min(rows, 2^k − 1), `ms_calc::features::shapes`). User 2026-11-25: 10K "mashing all keys", "0 real
+/// patterns". Two bands: fill ≥ .37 with variety < .2 (Sink to the Deep Sea World .441/.03, Dance with the devil .394/.131;
+/// .37 sits in the convert cache's .360–.379 gap), and fill ≥ .29 with variety < .15 (user 2026-11-26: Fool Moon CRASH 10K
+/// .34/.086 "isn't a real map either"). Public top-play charts: none in either band; the next real chordjack .56/.285.
+const SHAPELESS: [(f64, f64); 2] = [(0.37, 0.2), (0.29, 0.15)];
+
+/// Results on a chart whose hands keep re-striking their last chord swing wider than its demand says (plan 2026-11-26 3a: one
+/// slip on a whole-hand jumptrill or a chord re-struck for minutes is hard to recover from, and the runs land either side).
+/// u = max(0, hand_repeat − UNSTABLE_FROM) / (1 − UNSTABLE_FROM), the forecast's whole spread × (1 + UNSTABLE_SD · u). Fitted by
+/// likelihood on the own walk-forward forecasts (1,938 plays to 2026-11-25, held out by song +11.8 / +17.3 log-lik; vertex
+/// .45 / 4, flat over .40–.55 × 2.5–8); band coverage of the charts above the cut .25 → .88 on the widest third.
+const UNSTABLE_FROM: f64 = 0.45;
+pub const UNSTABLE_SD: f64 = 4.;
+/// The card calls a chart unstable from this range multiplier (user 2026-11-26: clear cases only, about 1.5× a usual map's).
+pub const UNSTABLE_SHOWN: f64 = 1.5;
+
+/// u of a chart's `features::hand_repeat` (0 when unknown: rows analysed before it existed and not yet backfilled).
+pub fn unstable_of(hand_repeat: f64) -> f64 {
+    ((hand_repeat - UNSTABLE_FROM) / (1. - UNSTABLE_FROM)).max(0.)
+}
+
+/// How much wider than a usual chart's this chart's results swing (1 = usual).
+pub fn spread_factor(f: &Feats) -> f64 {
+    1. + UNSTABLE_SD * f.unstable
+}
 
 /// Charts analysed before `shapes` existed are patterned.
 fn shapeless(f: &Dict) -> bool {
-    f.get("shapes").map(Val::list_f).is_some_and(|s| s.len() == 2 && s[0] >= SHAPELESS_FILL && s[1] < SHAPELESS_VARIETY)
+    f.get("shapes").map(Val::list_f).is_some_and(|s| s.len() == 2 && SHAPELESS.iter().any(|&(fill, variety)| s[0] >= fill && s[1] < variety))
 }
 
 /// What nps.candidates_from reads of one analysed chart-rate besides the prediction.
@@ -793,6 +814,8 @@ struct Ctx {
     warm: bool,
     skills: bool,
     wants_special: [[bool; 2]; 2], // per tree: [Vibro, Mash] picked in a Skills playlist
+    sv: [Option<usize>; 2],        // per tree: the SV dimension picked in a Skills playlist
+    learned: bool,                 // this chart is judged learned, in the wide SV band (`score_chart`)
     preference: bool,
     version: i64,
     nps_weight: f64, // a custom playlist's variety ↔ NPS slider: how much a map's NPS adds to its skill value
@@ -809,6 +832,10 @@ impl Ctx {
     }
     fn band(&self) -> (f64, f64) {
         let t = self.central();
+        // SV practice on a learned map: half to twice the target's misses (96 % → 92–98 %, user 2026-11-27)
+        if self.learned {
+            return (1. - 2. * self.err(), MAX_HIGH.min(1. - 0.5 * self.err()));
+        }
         (t - 0.25 * self.err(), MAX_HIGH.min(t + 0.25 * self.err()))
     }
     fn opening_floor(&self, p: &Prediction) -> f64 {
@@ -878,6 +905,8 @@ pub struct Feats {
     pub vibro_speed: f64,  // median same-column hits/s inside the vibro runs at this rate; 0 = none or not analysed yet
     pub unhittable: f64,   // share of judgements stacked notes lose (structure v6): the shown accuracy's ceiling is 1 − this
     pub shape: f64,        // the note model's curve over ability (`note_far`: the share of the 10 % loss left 2 abilities higher); NaN without one
+    pub cbrush: f64,       // `cbrush_share`: the notes' mean chance of being played shifted (the gap part "cbrush"); 0 unread
+    pub unstable: f64,     // `unstable_of`: how much wider than a usual chart its results swing, 0 = usual
 }
 
 impl Feats {
@@ -901,7 +930,7 @@ impl Feats {
 
     /// A chart known by its rating alone (nps.reach's search).
     pub fn bare(keys: i64, overall: f64, od: f64, c: &Consts) -> Feats {
-        Feats { keys, overall, od, window: 0., length: 0., sk: vec![0.; c.names.len()], dom: c.family("rice"), z_tail: [0.; 5], width: 0., geometry: None, vibro: (0., 0.), vibro_speed: 0., unhittable: 0., shape: f64::NAN }
+        Feats { keys, overall, od, window: 0., length: 0., sk: vec![0.; c.names.len()], dom: c.family("rice"), z_tail: [0.; 5], width: 0., geometry: None, vibro: (0., 0.), vibro_speed: 0., unhittable: 0., shape: f64::NAN, cbrush: 0., unstable: 0. }
     }
 
     pub fn of(f: &Dict, c: &Consts) -> Res<Feats> {
@@ -949,6 +978,8 @@ impl Feats {
             vibro_speed: sub("nps", "vibro_speed", 0.),
             unhittable: sub("nps", "unhittable", 0.),
             shape: f.get("note_far").map_or(f64::NAN, Val::f),
+            cbrush: f.get("cbrush_share").map_or(0., Val::f),
+            unstable: unstable_of(f.get("hand_repeat").map_or(0., Val::f)),
         })
     }
 }
@@ -1082,6 +1113,7 @@ impl PredModel {
         let paced = Ctx { rates: self.vibro_rates(entries, ctx.rates), ..*ctx };
         let ctx = &paced;
         let mut rated: Vec<(&Offer, &Feats, Prediction, Option<f64>)> = Vec::new();
+        let mut learned = false;
         for e in entries {
             let (Some(feats), Some(skill)) = (&e.feats, &e.skill) else { continue };
             if !e.offer.static_ok(ctx.version) || !(ctx.rates.0 - 1e-6..=ctx.rates.1 + 1e-6).contains(&e.offer.rate) {
@@ -1092,12 +1124,22 @@ impl PredModel {
                 continue;
             }
             let p = self.predict(feats, key, bid, e.offer.rate, session)?;
+            learned |= ctx.sv[crate::skills::tree_index(feats.keys)].is_some_and(|i| skill.counts(i, crate::skills::cut()));
             rated.push((&e.offer, feats, p, s));
         }
         if rated.is_empty() {
             return Ok(None);
         }
-        let own = Ctx { target: self.target_for(rated[0].1, ctx.target), ..*ctx };
+        // An SV map in an SV Skills playlist is judged as learned (user 2026-11-27: "count your acc AFTER learning the SV not
+        // sightread"): its reading deficit leaves the accuracy the rate is solved on; the offer keeps the first-read forecast.
+        let firsts: Vec<Prediction> = if learned { rated.iter().map(|r| r.2.clone()).collect() } else { Vec::new() };
+        if learned {
+            for r in &mut rated {
+                let p = &mut r.2;
+                (p.acc_mid, p.opening_acc) = ((p.acc_mid + p.read_cost).min(MAX_HIGH), (p.opening_acc + p.read_cost).min(MAX_HIGH));
+            }
+        }
+        let own = Ctx { target: self.target_for(rated[0].1, ctx.target), learned, ..*ctx };
         let ctx = &own;
         let target = ctx.central();
         // Rates whose last finish (14 days) missed the target by more than MISS_TOL: not offered again, the next rate
@@ -1194,7 +1236,8 @@ impl PredModel {
             let (o, e, s) = (rated[i].0, &rated[i].2, rated[i].3);
             ctx.value(o, s, o.nps, e, e.acc_mid, o.rate, ctx.central()).map(|v| (o.rate, v))
         });
-        Ok(Some((best_out, prop, best.map(|(i, _)| rated.swap_remove(i).2), learning)))
+        let mut firsts = firsts;
+        Ok(Some((best_out, prop, best.map(|(i, _)| if learned { firsts.swap_remove(i) } else { rated.swap_remove(i).2 }), learning)))
     }
     /// nps._group: the chart's leading pattern family (GROUPS index): the strongest of each fit family's members.
     pub fn group(&self, f: &Feats) -> usize {
@@ -1251,7 +1294,7 @@ impl PredModel {
             // "shape": the chart's own curve over ability from the note model, nothing on a chart it did not rate
             // (a keymode borrowing the curves reads it against its own charts' mean)
             let shape = self.c.gap_part_names[*p] == "shape";
-            let share = if shape { f.shape } else if members.is_empty() { 1. } else { members.iter().map(|&x| f.sk[x]).fold(0., f64::max).min(1.) };
+            let share = if shape { f.shape } else if self.c.gap_part_names[*p] == "cbrush" { f.cbrush } else if members.is_empty() { 1. } else { members.iter().map(|&x| f.sk[x]).fold(0., f64::max).min(1.) };
             if share.is_nan() {
                 continue;
             }
@@ -1415,7 +1458,8 @@ impl PredModel {
         let mut correction = 0.;
         if variance > 0. {
             let bandwidth = *self.rate_bandwidth.get(f.keys).or(self.rate_bandwidth.get(0)).unwrap_or(&1.);
-            let noise = self.sd_att.get(&f.keys).copied().unwrap_or(self.sd_all).powi(2).max(1e-4);
+            // a play on an unstable chart says less about it, both ways (user 2026-11-26)
+            let noise = (self.sd_att.get(&f.keys).copied().unwrap_or(self.sd_all) * spread_factor(f)).powi(2).max(1e-4);
             let (mut precision, mut numerator) = (1. / variance.max(1e-6), 0.);
             for (at, age, error, loading) in &cs.attempts {
                 let transfer = (-0.5 * ((rate / at).ln() / bandwidth).powi(2)).exp();
@@ -1433,6 +1477,9 @@ impl PredModel {
         let weights = self.family_weights(f);
         let slope = self.rate_response(f, chart, b, rate, &weights);
         let (mut mu, sdm, sda) = self.personal(f, chart, b, rate);
+        // the measured factor is on the whole spread (`hypot(sda, sdm)`); the chart's own swing is the attempt part, so sda takes it
+        let x = spread_factor(f);
+        let sda = ((x * x - 1.) * (sda * sda + sdm * sdm) + sda * sda).sqrt();
         let unread = self.unread_deficit(f, chart, s);
         let base_mu = mu;
         let mode = self.mode(k);
@@ -1595,8 +1642,8 @@ mod model_tests {
         assert_eq!(m.personal(&plain, "known", None, 1.).0, model(Pop::default()).personal(&plain, "known", None, 1.).0);
         assert_eq!(m.personal(&vibro, "known", None, 1.), own.personal(&vibro, "known", None, 1.));
         assert!(m.personal(&vibro, "known", None, 1.).0 < m.personal(&plain, "known", None, 1.).0 - 1.);
-        // vibro charts aim at 93 % at most
-        assert!(m.target_for(&vibro, 0.96) == VIBRO_TARGET && m.target_for(&vibro, 0.9) == 0.9 && m.target_for(&plain, 0.96) == 0.96);
+        // vibro charts allow 1.75× the target's misses: 96 % → 93 %, 90 % → 82.5 %
+        assert!((m.target_for(&vibro, 0.96) - 0.93).abs() < 1e-12 && (m.target_for(&vibro, 0.9) - 0.825).abs() < 1e-12 && m.target_for(&plain, 0.96) == 0.96);
         // the per-note forecast leaves a vibro chart alone
         let mut p = Prediction { acc_mid: 0.96, ..Prediction::default() };
         m.blend(&mut p, &vibro, 0.7);
@@ -1734,6 +1781,22 @@ mod model_tests {
         assert!(p.acc_lo < p.acc_mid && p.acc_mid < p.acc_hi);
     }
 
+    /// Dance with the devil 10K (hand_repeat .62) swings wider than a usual chart; the centre doesn't move; a usual chart (.30)
+    /// is unchanged.
+    #[test]
+    fn an_unstable_chart_widens_the_range_and_keeps_the_centre() {
+        let mut m = model(Pop::default());
+        m.aff.clear();
+        let n = m.c.families.len();
+        let state = KeyState { form: vec![0.; n + 1], penalty: vec![0.; n], session: 0., session_tau: 8., fatigue: 0., activation: vec![0.; n], warmth: 0., rust: 0. };
+        let s = PredSession { warm: true, by_keys: [(7, state)].into_iter().collect(), charts: HashMap::default() };
+        let at = |hr: f64| m.predict(&Feats { unstable: unstable_of(hr), ..plain(&m) }, "m", None, 1., &s).unwrap();
+        let (usual, devil) = (at(0.30), at(0.62));
+        assert_eq!(usual.sda, at(0.).sda);
+        assert!(devil.mu == usual.mu && (devil.sd / usual.sd - spread_factor(&Feats { unstable: unstable_of(0.62), ..plain(&m) })).abs() < 1e-12);
+        assert!(spread_factor(&Feats { unstable: unstable_of(0.62), ..plain(&m) }) >= UNSTABLE_SHOWN && devil.acc_lo < usual.acc_lo && devil.acc_hi > usual.acc_hi);
+    }
+
     #[test]
     fn a_stable_player_is_shown_what_stable_judges_on_holds() {
         let mut m = model(Pop::default());
@@ -1849,6 +1912,13 @@ mod model_tests {
         assert!((of(7, -0.9) - 0.09).abs() < 1e-12 && (of(7, -1.5) + 0.09).abs() < 1e-12 && of(7, -1.2) == 0., "a flat curve costs a player over the chart more");
         assert!(of(7, f64::NAN) == 0. && of(6, -0.9) == 0. && (of(6, -0.6) - 0.09).abs() < 1e-12 && (of(5, -0.9) - 0.09).abs() < 1e-12, "6K: its own mean; 5K: none stored, 7K's");
         // the player's own answer to the curve (`Fit::far`): slope × (the chart's curve − their plays' centre) on their forecast
+        // "cbrush" reads the chart's shifted-play share (`cbrush_share`), centred on the keymode's mean (3b attempt 3)
+        let cb = part(&c, "cbrush");
+        let mut means = vec![0.; c.gap_part_names.len()];
+        means[cb] = 0.01;
+        let brushed = with(vec![(7, vec![(cb, vec![-2.; 5])])], vec![(7, means)]);
+        let of = |share: f64| shift(&brushed, &Feats { cbrush: share, ..feats(7, 5., serde_json::json!({"stream": 1.}), &brushed.c) }, at);
+        assert!(of(0.01) == 0. && of(0.03) < 0. && of(0.) > 0.);
         let mut own = shaped;
         let mu = |m: &PredModel, far: f64| m.personal(&Feats { shape: far, ..feats(7, 5., serde_json::json!({"stream": 1.}), &m.c) }, "x", None, 1.).0;
         let (plain, none) = (mu(&own, -0.9), mu(&own, f64::NAN));
@@ -2058,7 +2128,17 @@ mod target_tests {
     use super::*;
 
     fn ctx(target: f64, warm: bool) -> Ctx {
-        Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], preference: false, version: 1, nps_weight: 0. }
+        Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 1, nps_weight: 0. }
+    }
+
+    /// SV practice on a learned map: half to twice the target's misses (96 % → 92–98 %); others keep the narrow band.
+    #[test]
+    fn a_learned_sv_map_takes_half_to_twice_the_targets_misses() {
+        let narrow = ctx(0.96, true);
+        let wide = Ctx { learned: true, ..ctx(0.96, true) };
+        let (lo, hi) = wide.band();
+        assert!((lo - 0.92).abs() < 1e-12 && (hi - 0.98).abs() < 1e-12, "{lo} {hi}");
+        assert!((narrow.band().0 - 0.95).abs() < 1e-12 && (narrow.band().1 - 0.97).abs() < 1e-12);
     }
 
     fn prediction(acc: f64, opening: f64) -> Prediction {
@@ -2123,8 +2203,10 @@ mod target_tests {
             f.set("shapes", Val::floats(&s));
             shapeless(&f)
         };
-        // MikuaBot's anemone 10K; a real 10K chordjack convert; Fool Moon CRASH 10K (few shapes, small chords)
-        assert!(shapes([0.61, 0.007]) && !shapes([0.56, 0.285]) && !shapes([0.34, 0.086]) && !shapeless(&Dict::new()));
+        // MikuaBot's anemone 10K; Sink to the Deep Sea World and Dance with the devil 10K; Fool Moon CRASH 10K (lower band); a
+        // real 10K chordjack convert; a low-fill varied chart
+        assert!(shapes([0.61, 0.007]) && shapes([0.441, 0.03]) && shapes([0.394, 0.131]) && shapes([0.34, 0.086]));
+        assert!(!shapes([0.56, 0.285]) && !shapes([0.34, 0.17]) && !shapes([0.28, 0.05]) && !shapeless(&Dict::new()));
     }
 
     #[test]

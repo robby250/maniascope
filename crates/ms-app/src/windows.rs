@@ -32,28 +32,40 @@ fn stepper(ui: &mut Ui, v: &mut f64, range: std::ops::RangeInclusive<f64>, tip: 
     *v != before
 }
 
-fn window(ctx: &egui::Context, id: &str, title: &str, size: [f32; 2], above: bool, mut add: impl FnMut(&mut Ui)) -> bool {
-    let mut builder = ViewportBuilder::default().with_title(title).with_inner_size(theme::window_in(ctx, size)).with_app_id("maniascope");
-    if above {
-        builder = builder.with_always_on_top();
+/// A window with its own frame loop (user 2026-11-25: drawn inside the main window's frame, the playlist scrolled in stalls of
+/// 35–435 ms on KDE Wayland, since Wayland lets a window draw only when the compositor asks that window for a frame).
+/// `draw` gets the app for one of this window's frames; the main window calls this on each of its frames while it is open.
+pub fn deferred(ctx: &egui::Context, app: &std::sync::Arc<std::sync::Mutex<App>>, id: ViewportId, builder: ViewportBuilder, draw: fn(&mut App, &mut Ui)) {
+    let app = app.clone();
+    ctx.show_viewport_deferred(id, builder, move |ui, _| {
+        let mut a = app.lock().unwrap_or_else(|e| e.into_inner());
+        draw(&mut a, ui);
+        a.after_frame(ui.ctx());
+    });
+}
+
+fn builder(ctx: &egui::Context, title: &str, size: [f32; 2], above: bool) -> ViewportBuilder {
+    let builder = ViewportBuilder::default().with_title(title).with_inner_size(theme::window_in(ctx, size)).with_app_id("maniascope");
+    if above { builder.with_always_on_top() } else { builder }
+}
+
+/// One frame of a small window; true once it is asked to close.
+fn side(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
+    crate::theme::dark_frame(ui.ctx());
+    theme::scaled(ui, 1.); // settings and dialogs keep their size
+    theme::backdrop(ui, &[], false); // the fixed one (user 2026-11-21: settings don't follow the map)
+    let used = egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(10)).show(ui, |ui| {
+        add(ui);
+        ui.min_rect().max + egui::vec2(10., 10.) // + the panel margin
+    }).inner;
+    // Grows to what it shows, up to the screen: a fixed size cut off the buttons (user 2026-11-13).
+    // content_rect, not viewport().inner_rect: Wayland gives windows no position, so inner_rect is always None there.
+    let (r, monitor) = ui.ctx().input(|i| (i.content_rect(), i.viewport().monitor_size));
+    let want = used.to_vec2().max(r.size()).min(monitor.unwrap_or(egui::vec2(f32::MAX, f32::MAX)) * 0.9);
+    if want.x > r.width() + 1. || want.y > r.height() + 1. {
+        crate::resize::inner(ui.ctx(), title, want);
     }
-    ctx.show_viewport_immediate(ViewportId::from_hash_of(id), builder, |ui, _| {
-        crate::theme::dark_frame(ui.ctx());
-        theme::scaled(ui, 1.); // settings and dialogs keep their size
-        theme::backdrop(ui, &[], false); // the fixed one (user 2026-11-21: settings don't follow the map)
-        let used = egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(10)).show(ui, |ui| {
-            add(ui);
-            ui.min_rect().max + egui::vec2(10., 10.) // + the panel margin
-        }).inner;
-        // Grows to what it shows, up to the screen: a fixed size cut off the buttons (user 2026-11-13).
-        // content_rect, not viewport().inner_rect: Wayland gives windows no position, so inner_rect is always None there.
-        let (r, monitor) = ui.ctx().input(|i| (i.content_rect(), i.viewport().monitor_size));
-        let want = used.to_vec2().max(r.size()).min(monitor.unwrap_or(egui::vec2(f32::MAX, f32::MAX)) * 0.9);
-        if want.x > r.width() + 1. || want.y > r.height() + 1. {
-            crate::resize::inner(ui.ctx(), title, want);
-        }
-        ui.ctx().input(|i| i.viewport().close_requested())
-    })
+    ui.ctx().input(|i| i.viewport().close_requested())
 }
 
 #[derive(Default)]
@@ -450,17 +462,27 @@ impl App {
     /// The Settings window: General, and the website charts (one window, user 2026-11-21).
     pub fn menu_ui(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.add(theme::Btn::new("General").selected(!self.open.web)).clicked() {
-                (self.open.web, self.web.saved, self.web.loaded) = (false, false, false);
+            if ui.add(theme::Btn::new("General").selected(!self.open.web && !self.open.cleanup)).clicked() {
+                (self.open.web, self.web.saved, self.web.loaded, self.open.cleanup) = (false, false, false, false);
             }
             if ui.add(theme::Btn::new(self.web_label().replace('…', "")).selected(self.open.web)).on_hover_text("Maps you don't have, from the osu! website, for the NPS and Skills playlists").clicked() {
-                self.open.web = true;
+                (self.open.web, self.open.cleanup) = (true, false);
+            }
+            // lazer only: the stable paths were never tried on a real stable install (user 2026-11-26)
+            if self.units.client == "lazer" && ui.add(theme::Btn::new("Clean up").selected(self.open.cleanup)).on_hover_text("Free disk space: rate copies of difficulties, and whole sets you can't use").clicked() && !self.open.cleanup {
+                (self.open.web, self.web.saved, self.web.loaded, self.open.cleanup) = (false, false, false, true);
+                self.cleanup = Default::default();
             }
         });
         ui.add_space(4.);
         ui.spacing_mut().item_spacing.y = 5.;
         if self.open.web {
             theme::card(ui, |ui| { ui.set_width(ui.available_width()); self.web_ui(ui) });
+            return;
+        }
+        if self.open.cleanup {
+            // scrolls inside the window's first size: it grew when the library had been read (user 2026-11-26)
+            ScrollArea::vertical().show(ui, |ui| theme::card(ui, |ui| { ui.set_width(ui.available_width()); self.cleanup_ui(ui) }));
             return;
         }
         let mut close = false;
@@ -585,32 +607,71 @@ impl App {
         }
     }
 
-    pub fn side_windows(&mut self, ctx: &egui::Context) {
+    /// The small windows open now, for the main window to keep: (id, how it opens, one frame of it).
+    pub fn side_windows(&mut self, ctx: &egui::Context) -> Vec<(ViewportId, ViewportBuilder, fn(&mut App, &mut Ui))> {
         let above = self.s.keep_above;
-        if self.open.profile == Some(true) && window(ctx, "profile", "Welcome to ManiaScope", [380., 150.], above, |ui| self.profile_ui(ui)) {
-            self.open.profile = None;
-        }
         if !self.open.menu && self.open.web {
             (self.open.web, self.web.saved, self.web.loaded) = (false, false, false); // closed by its button
         }
+        let mut open: Vec<(ViewportId, ViewportBuilder, fn(&mut App, &mut Ui))> = Vec::new();
+        if self.open.profile == Some(true) {
+            open.push((side_id("profile"), builder(ctx, "Welcome to ManiaScope", [380., 150.], above), |a, ui| {
+                if side(ui, "Welcome to ManiaScope", |ui| a.profile_ui(ui)) {
+                    a.open.profile = None;
+                }
+            }));
+        }
         if self.open.menu {
             // as big as its wider tab needs, Website charts, from the start (user 2026-11-22: it grew on the click)
-            self.open.menu &= !window(ctx, "menu", "ManiaScope · Settings", [584., 560.], above, |ui| self.menu_ui(ui));
-            if !self.open.menu {
-                self.open.profile = self.open.profile.filter(|first| *first);
-                (self.open.web, self.web.saved, self.web.loaded) = (false, false, false);
-            }
+            open.push((side_id("menu"), builder(ctx, "ManiaScope · Settings", [584., 560.], above), |a, ui| {
+                if side(ui, "ManiaScope · Settings", |ui| a.menu_ui(ui)) {
+                    a.open.menu = false;
+                    a.open.profile = a.open.profile.filter(|first| *first);
+                    (a.open.web, a.web.saved, a.web.loaded, a.open.cleanup) = (false, false, false, false);
+                }
+            }));
         }
         if self.open.history {
-            self.open.history = !window(ctx, "history", "Play & prediction history", [760., 520.], above, |ui| {
-                if theme::checkbox(ui, &mut self.open.history_only, "Only unusually high or low results (±1.5σ)").changed() {
-                    self.q.put(Task::History(self.open.history_only));
+            open.push((side_id("history"), builder(ctx, "Play & prediction history", [760., 520.], above), |a, ui| {
+                let closed = side(ui, "Play & prediction history", |ui| {
+                    if theme::checkbox(ui, &mut a.open.history_only, "Only unusually high or low results (±1.5σ)").changed() {
+                        a.q.put(Task::History(a.open.history_only));
+                    }
+                    ui.label(RichText::new("Latest 100 plays; unusual results sorted by prediction error. Accuracy is lazer accuracy.").color(DIM));
+                    ScrollArea::vertical().show(ui, |ui| ui.label(&a.open.history_text));
+                });
+                if closed {
+                    a.open.history = false;
                 }
-                ui.label(RichText::new("Latest 100 plays; unusual results sorted by prediction error. Accuracy is lazer accuracy.").color(DIM));
-                ScrollArea::vertical().show(ui, |ui| ui.label(&self.open.history_text));
-            });
+            }));
+        }
+        open
+    }
+
+    /// The windows open now, besides the main one.
+    pub fn open_windows(&self) -> Vec<ViewportId> {
+        let flags = [(self.s.recs_open, playlist_id()), (self.open.profile == Some(true), side_id("profile")), (self.open.menu, side_id("menu")), (self.open.history, side_id("history"))];
+        flags.into_iter().filter(|f| f.0).map(|f| f.1).collect()
+    }
+
+    /// After one window's frame: a click or key there may change what the others show, so they draw again; a window asked to
+    /// close and a pending settings save need the main window, which keeps the windows and saves.
+    pub fn after_frame(&self, ctx: &egui::Context) {
+        let acted = ctx.input(|i| i.viewport().close_requested() || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. } | egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_))));
+        let here = ctx.viewport_id();
+        if acted {
+            for id in std::iter::once(ViewportId::ROOT).chain(self.open_windows()).filter(|id| *id != here) {
+                ctx.request_repaint_of(id);
+            }
+        }
+        if let Some(at) = self.save_at {
+            ctx.request_repaint_after_for(at.saturating_duration_since(Instant::now()), ViewportId::ROOT);
         }
     }
+}
+
+fn side_id(name: &str) -> ViewportId {
+    ViewportId::from_hash_of(name)
 }
 
 pub fn level(above: bool) -> egui::WindowLevel {

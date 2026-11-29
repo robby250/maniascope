@@ -708,3 +708,18 @@ fn inverse_mod_rates_your_maps_under_invert_while_picked_on_lazer() {
     let (b, _) = built(&mut l, "skills", |_| {});
     assert!(b.catalog.values().all(|i| i.invert_of.is_none()));
 }
+
+#[test]
+fn another_playlists_skills_drop_the_held_pool() {
+    // user 2026-11-29: switching playlists showed the other playlist's maps, refilled from its pool under the new name
+    let mut l = live("switch", 240, busy(false));
+    let row = Pick { sha: Some("a".repeat(64)), keys: 7, rate: 1., mode: "skills".into(), ..Pick::default() };
+    let skills = |s: &str| Some(vec![s.to_string()]);
+    l.w.t_configure(Config { practice_skills: skills("chordjack"), ..configure("skills", 1) }).unwrap();
+    l.w.states.insert("skills", ListState { total: 5, ..ListState::default() });
+    l.w.playlists.insert("skills", vec![row.clone()]);
+    l.w.t_configure(Config { practice_skills: skills("chordjack"), ..configure("skills", 2) }).unwrap();
+    assert_eq!(l.w.states["skills"].total, 5, "the same skills keep their pool");
+    l.w.t_configure(Config { practice_skills: skills("stream"), ..configure("skills", 3) }).unwrap();
+    assert!(l.w.states["skills"].total == 0 && l.w.playlists["skills"].is_empty());
+}

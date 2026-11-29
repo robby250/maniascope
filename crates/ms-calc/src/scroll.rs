@@ -229,14 +229,15 @@ pub fn reading(chart: &Chart, rate: f64, prm: &Params) -> Result<(Vec<f64>, Vec<
             }
             // stutter SV read too hard on public scores (its share of the SV cost against the residual: 4K r −.20, 7K −.32)
             // SV-heavy public maps play easier than rated (2026-11-16, 8b4e dev: 4K SV share ≥ .4 bias −.155, 89 maps): SV_READ scales the whole cost
-            [ws[0] * prm.k.SV_READ, ws[1] * prm.k.SV_READ, ws[2] * prm.k.SV_READ, ws[3] * prm.k.SV_STUTTER * prm.k.SV_READ]
+            [ws[0] * prm.k.SV_PREVIEW * prm.k.SV_READ, ws[1] * prm.k.SV_READ, ws[2] * prm.k.SV_READ, ws[3] * prm.k.SV_STUTTER * prm.k.SV_READ]
         }
     };
     let n = info.vectors.len();
     let mut out = Vec::with_capacity(n);
     let mut kinds = Vec::with_capacity(n);
     for (vector, kind) in info.vectors.iter().zip(&info.kinds) {
-        let values: [f64; 4] = std::array::from_fn(|j| vector[j] * weights[j]);
+        let accel = if kind[2] != 0.0 { prm.k.SV_ACCEL } else { 1.0 };
+        let values: [f64; 4] = std::array::from_fn(|j| vector[j] * weights[j] * if j == 2 { accel } else { 1.0 });
         let total = py::sum(values);
         out.push(if prm.k.SV_Q == 1.0 || total <= 0.0 { total } else { total.powf(prm.k.SV_Q) });
         let ks = [values[0], values[1], if kind[2] != 0.0 { values[2] } else { 0.0 }, values[3], if kind[4] != 0.0 { values[2] } else { 0.0 }];

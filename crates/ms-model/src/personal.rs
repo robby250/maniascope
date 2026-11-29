@@ -1249,7 +1249,8 @@ pub fn personal_fit(c: &Consts, mut rows: Vec<Row>, feats: &[Feats], now: f64, l
     // character: its broad ability evidence keeps a reduced weight, never exact-chart familiarity or retry.
     let w: Vec<f64> = (0..n).map(|i| {
         let r = &rows[i];
-        (if r.public { 0.5 } else { 1. }) / (by[chart[i]].len() as f64).sqrt() * if r.rd { 0.35 } else { 1. }
+        // a play on an unstable chart counts less toward the level and skills, both ways (user 2026-11-26): its precision
+        (if r.public { 0.5 } else { 1. }) / (by[chart[i]].len() as f64).sqrt() * if r.rd { 0.35 } else { 1. } / crate::predict::spread_factor(fe(i)).powi(2)
     }).collect();
     let mut keys: Vec<i64> = rows.iter().map(|r| r.keys).collect();
     keys.sort_unstable();

@@ -1,6 +1,7 @@
 //! The recommender: evidence from the player's scores, the fitted models, lists.
 pub mod builder;
 pub mod catalog;
+pub mod cleanup;
 pub mod converts;
 pub mod dans;
 pub mod o2jam;

@@ -393,12 +393,32 @@ pub struct Tuning {
     pub avoid: HashMap<String, f64>, // avoided skill: see AVOID
     pub other: f64,                  // slider of maps with no included skill; 0 keeps only included skills
     pub by_count: bool,              // shares follow each skill's map counts (`choices::mix_shares`), as keymodes can
+    pub on_top: bool,                // a skill's share comes on top of its maps' place among the other maps (not Invert)
 }
 
 impl Tuning {
     pub fn hold(&self, key: &str) -> f64 {
         self.avoid.get(key).copied().unwrap_or(0.6)
     }
+}
+
+/// Each slot's share of the list: [(skill or "" for other maps, slider, its maps here)] mixed by `choices::mix_shares`. On top
+/// (user 2026-11-28: chordjack at 5 % gave fewer chordjack maps than none ticked, its maps leaving the other maps): the other
+/// maps' share is dealt over every map, so each ticked skill also keeps its maps' part of it. The Inverse mod is a way to play
+/// any chart, not a kind of map: it gets no part.
+pub fn shares(entries: &[(String, f64, usize)], t: &Tuning) -> std::collections::BTreeMap<String, f64> {
+    let mut out = crate::choices::mix_shares(entries, t.by_count);
+    let Some(rest) = out.get("").copied().filter(|_| t.on_top) else { return out };
+    let counted = |k: &str| k != INVERT_MOD;
+    let maps: usize = entries.iter().filter(|e| counted(&e.0)).map(|e| e.2).sum();
+    if maps == 0 {
+        return out;
+    }
+    for e in entries.iter().filter(|e| counted(&e.0)) {
+        let part = rest * e.2 as f64 / maps as f64;
+        *out.get_mut(&e.0).unwrap() += if e.0.is_empty() { part - rest } else { part };
+    }
+    out
 }
 
 /// {included skill: slider, "": other maps' slider} (the share inputs of `choices::mix_shares`); None for Any.
@@ -419,6 +439,18 @@ pub fn wants_special(selected: &[String], t: usize) -> [bool; 2] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn on_top_a_skill_keeps_its_part_of_the_other_maps() {
+        let e = |k: &str, w: f64, n: usize| (k.to_string(), w, n);
+        let entries = [e("chordjack", 0.05, 100), e(INVERT_MOD, 0.05, 50), e("", 0.9, 900)];
+        let off = shares(&entries, &Tuning::default());
+        let on = shares(&entries, &Tuning { on_top: true, ..Tuning::default() });
+        assert!((off["chordjack"] - 0.05).abs() < 1e-12 && (off[""] - 0.9).abs() < 1e-12);
+        assert!((on["chordjack"] - (0.05 + 0.9 * 0.1)).abs() < 1e-12, "{on:?}");
+        assert!((on[""] - 0.9 * 0.9).abs() < 1e-12 && on[INVERT_MOD] == off[INVERT_MOD]);
+        assert!((on.values().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
     use super::*;
 
     fn v(x: &[&str]) -> Vec<String> {

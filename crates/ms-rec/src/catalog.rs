@@ -40,6 +40,20 @@ impl Inst {
         format!("{} - {} [{}]", self.artist, self.title, self.version)
     }
 
+    /// A difficulty its mapper made to carry the set's hitsounds, not to be played (user 2026-11-26: offered "Cres. - End Time
+    /// [HS (9K to 10K)]"). Content can't tell them apart (the library's ~100 range from two columns to all keys, fill .11–.33), the
+    /// name does: hitsound / keysound / hit sound / drum track anywhere, or a name that is only "HS" ("Ysg's HS", "HS DIFF");
+    /// "HS Lv.10" and MSD strings ("HS:19.4") are real maps. A convert is judged by its source's name.
+    pub fn sound_diff(&self) -> bool {
+        let v = self.version.to_lowercase();
+        let v = v.rfind(" (").filter(|&i| v.ends_with("k)") && v[i..].contains("k to ")).map_or(v.as_str(), |i| &v[..i]).trim();
+        if ["hitsound", "keysound", "hit sound", "drumtrack", "drum track"].iter().any(|w| v.contains(w)) {
+            return true;
+        }
+        let words: Vec<&str> = v.strip_suffix(" diff").unwrap_or(v).split_whitespace().collect();
+        matches!(words.as_slice(), ["hs"]) || matches!(words.as_slice(), [who, "hs"] if who.ends_with("'s") || *who == "plain")
+    }
+
     /// recommend.event_key
     pub fn identity(&self) -> String {
         self.md5.as_ref().filter(|m| !m.is_empty()).map_or_else(|| format!("sha:{}", self.sha256), |m| format!("md5:{m}"))
@@ -97,7 +111,7 @@ pub fn library(db: &Db, client: &str) -> Result<(Vec<Inst>, String)> {
     let all = select(db, "", &[])?;
     let out = all.into_iter().filter(|d| {
         let file = paths::local_file(&d.sha256, &root);
-        if !SUPPORTED_KEYS.contains(&d.keys) || !file.is_some_and(|p| p.is_file()) {
+        if !SUPPORTED_KEYS.contains(&d.keys) || d.sound_diff() || !file.is_some_and(|p| p.is_file()) {
             return false;
         }
         let audio = d.audio_sha.as_deref().and_then(|a| paths::local_file(a, &root));
@@ -231,7 +245,18 @@ pub fn num(v: &Value, k: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::Pick;
+    use super::{Inst, Pick};
+
+    #[test]
+    fn hitsound_diffs_are_named_so_and_hs_inside_a_longer_name_is_a_map() {
+        let named = |v: &str| Inst { version: v.into(), ..Inst::default() }.sound_diff();
+        for v in ["HS (9K to 10K)", "HS", "Ysg's HS", "plain HS", "HS DIFF", "Drums.Hitsounds", "PUNISHMENT.HITSOUNDS (7K to 10K)", "Classical's Hit Sounds", "HITSOUND/KEYSOUND", "Drum Track", "Drumtrack"] {
+            assert!(named(v), "{v}");
+        }
+        for v in ["HS Lv.10", "Camellia feat. Nanahira - Force! [Lv.14 HS]", "Hard 1.0x - 27.1 MSD (Str:22.4|JS:25.2|HS:19.4)", "HS Weeb", "Drum", "[7K] Another", "hs (u can still play this map lol)"] {
+            assert!(!named(v), "{v}");
+        }
+    }
 
     #[test]
     fn only_a_website_map_itself_becomes_web_when_imported() {

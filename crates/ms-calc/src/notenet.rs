@@ -136,6 +136,17 @@ fn run(l1: &Layer, l2: &Layer, l3: &Layer, x: &[f32], block: usize) -> Vec<f32> 
 /// Its rating of a chart-rate = e^(θ/3) of the ability θ at which the bins, weighted by their notes, lose 10 %; `curves` =
 /// each keymode's usual rating (ln) over the calculator's (ln), which `model::note_correction` reads the net's disagreement
 /// against.
+/// `Pop::bins`: per bin holding notes, its difficulty (`d`), its difficulty for a player FAR abilities higher (`far`), its
+/// notes (`w`), and which of the net's own bins it is (`of`, `bin` s wide from the first record's `first` s).
+pub struct Bins {
+    pub d: Vec<f32>,
+    pub far: Vec<f32>,
+    pub w: Vec<f32>,
+    pub of: Vec<usize>,
+    pub first: f64,
+    pub bin: f64,
+}
+
 pub struct Pop {
     shares: Vec<String>, // the calculator's skill series of the bin, as shares of its strain
     mean: Vec<usize>,    // note columns averaged over the bin's notes
@@ -259,10 +270,21 @@ impl Pop {
     /// `series` (by skill name) = the pass's strain per `bin` seconds. A note's bin counts from the first record, as the
     /// trainer's (`popfit --bins`): every number here is made the way it makes its inputs.
     pub fn rating<'a>(&self, records: &[[f32; W]], overall: f64, keys: usize, total: &[f64], series: &dyn Fn(&str) -> &'a [f64], bin: f64) -> (f64, f64) {
+        let Some(b) = self.bins(records, overall, keys, total, series, bin) else { return (0., f64::NAN) };
+        let theta = theta_weighted(&b.d, Some(&b.w), 0.1);
+        // the chart's curve over ability: ln of the share of that 10 % a player FAR abilities higher still loses, from each bin's
+        // second output (its difficulty for that player: the notes of a bin do not fade together)
+        let (left, all) = b.far.iter().zip(&b.w).fold((0., 0.), |a, (v, n)| (a.0 + f64::from(*n) / (1. + (theta + FAR - f64::from(*v)).exp()), a.1 + f64::from(*n)));
+        ((theta / 3.).exp(), (left / all / 0.1).max(1e-12).ln())
+    }
+
+    /// The net's two outputs for each bin holding notes, as `rating` reads them (`calib lossmap`: where the population's
+    /// student prices a note apart from the calculator).
+    pub fn bins<'a>(&self, records: &[[f32; W]], overall: f64, keys: usize, total: &[f64], series: &dyn Fn(&str) -> &'a [f64], bin: f64) -> Option<Bins> {
         // its own bins: `split` to one of the calculator's, whose series a bin reads where it falls
         let (nb, bin) = (total.len() * self.split, bin / self.split as f64);
         if records.is_empty() || nb == 0 {
-            return (0., f64::NAN);
+            return None;
         }
         let col = |n: &str| COLUMNS.iter().position(|c| *c == n).unwrap_or(0);
         let (t, od) = (col("t"), col("od"));
@@ -318,12 +340,7 @@ impl Pop {
         // 32,768 on): the bulk rating already runs a chart a core, and its threads inside each cost 10 % CPU
         let both = run(&self.l1, &self.l2, &self.l3, &x, (30_000 / self.l1.i.max(1)).saturating_sub(self.l1.o).clamp(16, 1024));
         crate::tick::lap("note net");
-        let d: Vec<f32> = both.iter().step_by(2).map(|v| v + self.bias).collect();
-        let theta = theta_weighted(&d, Some(&w), 0.1);
-        // the chart's curve over ability: ln of the share of that 10 % a player FAR abilities higher still loses, from each bin's
-        // second output (its difficulty for that player: the notes of a bin do not fade together)
-        let (left, all) = both.iter().skip(1).step_by(2).zip(&w).fold((0., 0.), |a, (v, n)| (a.0 + f64::from(*n) / (1. + (theta + FAR - f64::from(v + self.bias2)).exp()), a.1 + f64::from(*n)));
-        ((theta / 3.).exp(), (left / all / 0.1).max(1e-12).ln())
+        Some(Bins { d: both.iter().step_by(2).map(|v| v + self.bias).collect(), far: both.iter().skip(1).step_by(2).map(|v| v + self.bias2).collect(), w, of: (0..nb).filter(|&b| n[b] > 0.).collect(), first, bin })
     }
 
     /// Whether its rating can move a chart-rate of this keymode with `notes` notes at the calculator's `overall`: `over` is 0

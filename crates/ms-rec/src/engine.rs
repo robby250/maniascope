@@ -24,14 +24,14 @@ use std::sync::{Arc, Mutex};
 /// recommend.predictor_id of the model the Rust port reproduces: forecasts stay comparable across the port. A change to
 /// the prediction model takes a new id, so old forecasts are not read as this model's.
 pub const PREDICTOR_ID: &str = "ccd235ed0c07"; // population link fitted with the drift, blend stretched (2026-11-23); was 532ce129f6fa
-pub const CALC_ID: &str = "c5bd17fecc20";
+pub const CALC_ID: &str = "5922bc9312a2";
 /// Differ from CALC_ID in calibration only (calib/carry.json), newest first: a crawl still running holds the website rows back a whole
 /// calculator, so those can start older than the library's. Each carry keeps its source row.
 // Every shipped calculator, newest last: a ship that leaves its predecessor out drops the scores whose chart file is gone
 // (1.10.0: 7K evidence 8718 → 3959 plays on a copy without the files).
-pub const CARRIED_CALCS: [&str; 38] = ["2f01eca5e738", "7cee1dfdba7f", "a88aea03e865", "f9622a2b09c8", "65c0a4cb63d6", "9148bd02bce2", "7a35f25f603a", "faff7ab286c4", "a4e17d09c2b6", "3c695ee7a23f",
+pub const CARRIED_CALCS: [&str; 39] = ["2f01eca5e738", "7cee1dfdba7f", "a88aea03e865", "f9622a2b09c8", "65c0a4cb63d6", "9148bd02bce2", "7a35f25f603a", "faff7ab286c4", "a4e17d09c2b6", "3c695ee7a23f",
                                        "4ccede2d49cf", "09639faa6673", "d3a86f7b014f", "f92680b7b136", "0f9f7da275f1", "a386c60fbb06", "a990d0ea0ada", "2789b337ae54", "bc901ee5b05a", "4c42635f416e", "5f0c6b2fdd16",
-                                       "29a02d72f4a7", "eea12425de4c", "6f3c526261aa", "83c4b154d906", "8b4eb56bb201", "c4681b3a3229", "da01b4c516f3", "0c5d5c8a61e7", "fc49ee7e2b64", "635154fd6f71", "009e2b28af08", "ea60729870d6", "14be0f41537b", "cc36b2f14526", "de3508de0955", "cbaeacb93fe7", "feea592c863e"];
+                                       "29a02d72f4a7", "eea12425de4c", "6f3c526261aa", "83c4b154d906", "8b4eb56bb201", "c4681b3a3229", "da01b4c516f3", "0c5d5c8a61e7", "fc49ee7e2b64", "635154fd6f71", "009e2b28af08", "ea60729870d6", "14be0f41537b", "cc36b2f14526", "de3508de0955", "cbaeacb93fe7", "feea592c863e", "c5bd17fecc20"];
 const SURE_PLAYS: usize = 50; // of the player's own, on a keymode: fewer and the model is mostly the population's guess
 pub const ACTIVE_KEYS: std::ops::RangeInclusive<i64> = 4..=10;
 
@@ -180,6 +180,8 @@ pub struct Card {
     pub plays_like: Option<(f64, i64)>,
     pub unread: Option<String>, // `Prediction::read_note`, tooltip only: acc_mid/lo/hi carry the deficit
     pub random: bool, // Random before its seed: the mean over three shuffles (worker::mean_card)
+    /// How much wider than a usual map's this map's results swing, when it passes `predict::UNSTABLE_SHOWN` (plan 2026-11-26)
+    pub unstable: Option<f64>,
 }
 
 /// recommend.top_skill
@@ -327,7 +329,7 @@ impl Engine {
         let threads = std::thread::available_parallelism().map_or(1, |x| x.get()).saturating_sub(2).max(1);
         let f = &self.r.fitted;
         let s = Scoring { pp_model: &f.pp.model, pp_tables: &n.tables, display: f.display.as_ref().map(|d| (&*d.model, &n.view_tables)), shown: f.shown, session: &n.session, ledger: &self.r.ledger,
-                          ranks: &self.r.ranks, references: &self.r.references, settings: &self.settings, typical: &typ, installed: &self.r.installed, public: &self.public, now: n.session.now };
+                          ranks: &self.r.ranks, references: &self.r.references, settings: &self.settings, typical: &typ, installed: &self.r.installed, public: &self.public, now: n.session.now, stable: f.stable };
         Ok(score(&variants, &s, threads))
     }
 
@@ -412,7 +414,7 @@ impl Engine {
         } else {
             sha.clone() // a store file is named by its sha
         };
-        let pp = ranked.then(|| estimates(&e.pp, stars.unwrap(), hits, bid, &self.r.ledger));
+        let pp = ranked.then(|| estimates(&e.pp, stars.unwrap(), hits, bid, &self.r.ledger, self.r.fitted.stable));
         // The score on top of osu!'s local list, whatever its rate and mods, and the chance this play's score passes it
         // (user 2026-11-22). osu!mania scores a play by its mods (`score_multiplier`: 0.92× at 94.7 % = 408k where 1× gives
         // ~830k), so a play that scores less against a top that scored more has to do that much better: the accuracy
@@ -426,12 +428,13 @@ impl Engine {
             let (now, then) = (multiplier, score_multiplier(list.as_array().map_or(&[][..], Vec::as_slice), top_rate.unwrap_or(1.), mods.is_i64()));
             let share = total.map_or(0., |t| t as f64 / 1e6 / then); // of a full score at its multiplier
             let needed = if now == then || !(0.01..0.999).contains(&share) || !(0.01..0.9999).contains(&acc) { if now >= then { acc } else { 1. } } else { (share * then / now).powf(acc.ln() / share.ln()).min(1.) };
-            Some(Beat { stats: ms_data::store::parse_stats(&stats)?, score: total, rate: top_rate.unwrap_or(1.), chance: crate::pp::beat_chance(&e.pp, needed), multipliers: (now, then) })
+            Some(Beat { stats: ms_data::store::parse_stats(&stats)?, score: total, rate: top_rate.unwrap_or(1.), chance: crate::pp::beat_chance(&e.pp, needed, self.r.fitted.stable), multipliers: (now, then) })
         });
         let plays_like = self.plays_like(&f, b, rate);
         let nps = f.dict("nps").and_then(|d| d.get("nps")).filter(|v| !v.is_none()).map(Val::f); // None under two notes (structure.rs)
         Ok(Some(Card { mods: Vec::new(), without: Vec::new(), bid, md5, keys: feats.keys, title, var: rate_label_pp(rate), rate, ranked, artist, song, version, acc_mid: e.shown.acc_mid, acc_lo: e.shown.acc_lo, acc_hi: e.shown.acc_hi, unread: e.shown.read_note(crate::evidence::now_months()), random: false, sure: self.own_plays(feats.keys) >= SURE_PLAYS,
-                       form: n.session.form_state(feats.keys), length: f.f("length") / 1000. / rate, skill: top_skill(&f), nps, pp, beat, pp_expected: stars.map(|s| crate::pp::expected(&e.pp, s, hits)), plays_like }))
+                       form: n.session.form_state(feats.keys), length: f.f("length") / 1000. / rate, skill: top_skill(&f), nps, pp, beat, pp_expected: stars.map(|s| crate::pp::expected(&e.pp, s, hits, self.r.fitted.stable)), plays_like,
+                       unstable: Some(ms_model::predict::spread_factor(&feats)).filter(|&x| x >= ms_model::predict::UNSTABLE_SHOWN) }))
     }
 
     /// (stars, scores) the public scores say a chart plays like at this rate, its stars moved by its map effect; None
@@ -522,17 +525,26 @@ pub fn played_names(db: &ms_data::store::Db) -> rusqlite::Result<std::collection
         .map(|x| x.map(|(sha, rate)| format!("{sha}@{:.3}", ms_calc::py::round_digits(rate.max(0.) + f64::from(u8::from(rate == 0.)), 3)))).collect()
 }
 
-/// Once: the stored rows of this calculator get their chart's `shapes` (`ms_calc::features::shapes`, added after it shipped),
-/// so a shapeless chart is offered as Mash only (user 2026-11-25) from this launch, not from the next calculator change.
-/// true: rows were looked at (the list is built again).
+/// Once each: the stored rows of this calculator get chart features added after it shipped: `shapes` (a shapeless chart is
+/// offered as Mash only, user 2026-11-25) and `hand_repeat` (its forecast range, plan 2026-11-26), from this launch, not from
+/// the next calculator change. true: rows were looked at (the list is built again).
 pub fn add_shapes(db: &ms_data::store::Db) -> std::result::Result<bool, String> {
-    const DONE: &str = "shapes_added";
-    if ms_data::store::kv_get(db, DONE).is_some() {
-        return Ok(false);
+    type Add = fn(&ms_calc::chart::Chart) -> ms_calc::val::Val;
+    let features: [(&str, &str, Add); 2] = [
+        ("shapes", "shapes_added", |c| ms_calc::val::Val::floats(&ms_calc::features::shapes(c))),
+        ("hand_repeat", "hand_repeat_added", |c| ms_calc::val::Val::F(ms_calc::features::hand_repeat(c))),
+    ];
+    let mut any = false;
+    for (key, done, add) in features {
+        if ms_data::store::kv_get(db, done).is_some() {
+            continue;
+        }
+        let charts = Charts::new(db).map_err(|e| e.to_string())?;
+        let n = ms_data::store::add_feature(db, CALC_ID, key, &|sha| charts.counted(sha), &add).map_err(|e| e.to_string())?;
+        ms_data::store::kv_set(db, done, &serde_json::json!(n)).map_err(|e| e.to_string())?;
+        any = true;
     }
-    let charts = Charts::new(db).map_err(|e| e.to_string())?;
-    let n = ms_data::store::add_feature(db, CALC_ID, "shapes", &|sha| charts.counted(sha), &|c| ms_calc::val::Val::floats(&ms_calc::features::shapes(c))).map_err(|e| e.to_string())?;
-    ms_data::store::kv_set(db, DONE, &serde_json::json!(n)).map_err(|e| e.to_string()).map(|_| true)
+    Ok(any)
 }
 
 /// Stored website features moved the same way.

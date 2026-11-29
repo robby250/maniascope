@@ -55,6 +55,7 @@ pub struct Ui {
     pub skill_avoid: HashMap<String, f64>,
     pub skill_other: f64,
     pub skill_by_count: bool, // skill shares follow map counts (else the sliders alone)
+    pub skill_on_top: bool,   // a skill's share on top of its maps among the other maps (`skills::shares`)
     pub nps_focus: f64,
     pub web_bias: HashMap<String, f64>,
     pub web_weighted: HashMap<String, bool>,
@@ -129,7 +130,7 @@ fn pp_settings(v: &Value) -> PpSettings {
 }
 
 // ui.json keys a playlist owns, top-level and per tab.
-const PRESET: [&str; 10] = ["skills_keys", "practice_skills", "skill_weights", "skill_avoid", "skill_other", "skill_by_count", "skills_focus", "skills_acc_target", "skills_rates", "skills_mix"];
+const PRESET: [&str; 11] = ["skills_keys", "practice_skills", "skill_weights", "skill_avoid", "skill_other", "skill_by_count", "skill_on_top", "skills_focus", "skills_acc_target", "skills_rates", "skills_mix"];
 const PRESET_TABS: [&str; 5] = ["web_bias", "web_weighted", "converts", "key_weights", "by_count"];
 pub const FOCUS_OFF: f64 = -0.05; // the slider's leftmost notch
 
@@ -145,7 +146,7 @@ fn pp_mix(v: &Value) -> PpMix {
 
 impl Ui {
     pub fn skill_tuning(&self) -> ms_model::skills::Tuning {
-        ms_model::skills::Tuning { avoid: self.skill_avoid.clone(), other: self.skill_other, by_count: self.skill_by_count }
+        ms_model::skills::Tuning { avoid: self.skill_avoid.clone(), other: self.skill_other, by_count: self.skill_by_count, on_top: self.skill_on_top }
     }
 
     pub fn load() -> Ui {
@@ -258,7 +259,7 @@ impl Ui {
         let selected: Vec<String> = v["practice_skills"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect());
         let mut ui = Ui {
             mode, keys, keys_auto, practice: skills::normalize(&selected), skill_weights: per_skill(&v["skill_weights"]),
-            skill_avoid: per_skill(&v["skill_avoid"]), skill_other: v["skill_other"].as_f64().unwrap_or(0.), skill_by_count: v["skill_by_count"].as_bool().unwrap_or(false),
+            skill_avoid: per_skill(&v["skill_avoid"]), skill_other: v["skill_other"].as_f64().unwrap_or(0.), skill_by_count: v["skill_by_count"].as_bool().unwrap_or(false), skill_on_top: v["skill_on_top"].as_bool().unwrap_or(false),
             nps_focus: normalize_focus(v["nps_focus"].as_f64().unwrap_or(0.5)), web_bias: ["nps", "skills"].into_iter().map(|m| (m.to_string(), normalize_focus(v["web_bias"][m].as_f64().unwrap_or(0.5)))).collect(),
             web_weighted: ["nps", "skills"].into_iter().map(|m| (m.to_string(), v["web_weighted"][m].as_bool().unwrap_or(true))).collect(),
             by_count: ["nps", "skills"].into_iter().map(|m| (m.to_string(), v["by_count"][m].as_bool().unwrap_or(false))).collect(),
@@ -330,6 +331,7 @@ impl Ui {
                "stats_keys": self.stats_keys.map_or(json!("all"), |k| json!(k)), "stats_expanded": self.expanded.iter().map(|(k, g)| format!("{k}:{g}")).collect::<Vec<_>>(), "chart_hints": self.chart_hints});
         v["by_count"] = json!(self.by_count); // past json!'s recursion limit
         v["skill_by_count"] = json!(self.skill_by_count);
+        v["skill_on_top"] = json!(self.skill_on_top);
         v["cards"] = json!(true);
         v["black_bg"] = json!(self.black_bg);
         v

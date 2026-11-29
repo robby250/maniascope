@@ -138,7 +138,7 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
     let pct = |x: f64| 100. * shown.acc(x);
     let (mid, lo, hi) = (pct(c.acc_mid), pct(c.acc_lo), pct(c.acc_hi));
     // the usual range: tooltip only (user 2026-11-22)
-    let mut parts: Vec<Line> = vec![vec![bold(format!("Expected ~{mid:.1}%"))]];
+    let mut parts: Vec<Line> = vec![vec![bold(format!("Expected{} ~{mid:.1}%", if c.unstable.is_some() { " (unstable)" } else { "" }))]];
     if c.random {
         parts.push(vec![small("≈ with Random")]);
     }
@@ -159,6 +159,9 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
     }
     let line = parts.join(&small(" · "));
     let mut tip = vec![format!("Your expected accuracy on this map at this rate, from your own plays: ~{mid:.1}%, usually {lo:.1}–{hi:.1}%")];
+    if let Some(x) = c.unstable {
+        tip.push(format!("Unstable: results on this map swing about {x:.1}× wider than on a usual map. Its hands keep re-striking the same chords, so a run either stays clean or one slip throws you off the pattern and is hard to recover from; Expected is the average of both"));
+    }
     if !c.mods.is_empty() {
         tip.push(format!("With {}: the chart as these mods make it", c.mods.join(", ")));
     }
@@ -174,7 +177,7 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
         tip.push(format!("Form now: {form} against your rested level on this map"));
     }
     if let Some(note) = &c.unread {
-        tip.push(format!("{note}%: you haven't learned to read this map's SV yet. Accuracy rises as you replay it; the playlist offers it at the rate for the learned map"));
+        tip.push(format!("{note}%: you haven't learned to read this map's SV yet. Accuracy rises as you replay it. An SV Skills playlist offers it at the rate for the learned map, the others at the rate for this read"));
     }
     if let Some(b) = c.beat.as_ref().filter(|_| ranked.is_none()) {
         let score = b.score.map_or(String::new(), |t| format!("{} · ", ms_rec::engine::commas(t.max(0) as usize)));
@@ -335,6 +338,16 @@ mod tests {
         // another map or rate in osu!: the card is not the pick's
         assert_eq!(pick_acc(&c, &Obs { rate: Some(1.1), ..set.clone() }, Some(&card)), 0.963);
         assert_eq!(pick_acc(&c, &Obs { path: Some("b".repeat(64).into()), ..set }, Some(&card)), 0.963);
+    }
+
+    #[test]
+    fn an_unstable_map_says_so_on_the_card_and_why_in_the_tooltip() {
+        let shown = Shown { client: "lazer".into(), miss_ratio: 0.88 };
+        let text = |l: &Line| l.iter().map(|s| s.text.as_str()).collect::<String>();
+        let (line, tip) = prediction_line(&Card { acc_mid: 0.95, acc_lo: 0.90, acc_hi: 0.97, unstable: Some(2.2), ..Default::default() }, false, &shown);
+        assert!(text(&line).starts_with("Expected (unstable) ~") && tip.contains("usually ") && tip.contains("Unstable: results on this map swing about 2.2× wider"), "{} | {tip}", text(&line));
+        let (line, tip) = prediction_line(&Card { acc_mid: 0.95, acc_lo: 0.93, acc_hi: 0.96, ..Default::default() }, false, &shown);
+        assert!(text(&line).starts_with("Expected ~") && !tip.contains("Unstable"));
     }
 
     #[test]
