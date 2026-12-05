@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 const MIRRORS: [&str; 2] = ["https://catboy.best/d/", "https://osu.direct/api/d/"];
 const UA: &str = "maniascope/1.0 (personal osu!mania practice recommender)";
 const CONFIRM: Duration = Duration::from_secs(10);
+/// A running lazer imports in a queue: a website set of 100+ charts goes first and took 23 s before its convert landed
+/// (user 2026-11-30, Pike's 7K Piano Pack), so CONFIRM only ends the wait when osu! isn't running.
+const CONFIRM_RUNNING: Duration = Duration::from_secs(180);
 
 /// One target keymode's converts in one tab.
 #[derive(Clone, PartialEq, Debug)]
@@ -514,7 +517,8 @@ fn deliver_website(p: &Pick, client: &str, report: Report) -> std::result::Resul
 fn imported(sha: &str, timeout: &str, report: Report) -> std::result::Result<(), String> {
     let (wanted, start) = (paths::local_file(sha, &paths::lazer_data()).ok_or("no sha")?, Instant::now());
     while !wanted.is_file() {
-        if start.elapsed() > CONFIRM {
+        let waited = start.elapsed();
+        if waited > CONFIRM && (waited > CONFIRM_RUNNING || !crate::navigation::game_running("lazer")) {
             return Err(timeout.to_string());
         }
         if !report("Importing into osu!…", None) {

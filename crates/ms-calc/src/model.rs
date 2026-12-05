@@ -156,8 +156,9 @@ pub fn final_rating(prm: &Params, keys: usize, raw: f64, execution: Option<&Dict
     final_from_base(base, execution)
 }
 
+/// × the families correction, then × the switch strain (`mix_factor`, demand::Run::mix): after the fit, which holds it fixed
 fn final_from_base(base: f64, execution: Option<&Dict>) -> f64 {
-    base * execution.map_or(1.0, |e| e.fget("joint_factor", 1.0))
+    base * execution.map_or(1.0, |e| e.fget("joint_factor", 1.0) * e.fget("mix_factor", 1.0))
 }
 
 /// The joint stage: stages fitted one over another each kept its credit, so one refit over all their inputs corrects what they
@@ -186,7 +187,10 @@ pub fn top_rate_weight(log_rate: f64, floor: f64) -> f64 {
     floor + (1. - floor) * (log_rate / 1.5f64.ln()).clamp(0., 1.)
 }
 
-pub fn joint_shift(model: &Value, row: &[f64]) -> f64 {
+/// The families correction of a joint row (unextended): the linear columns of `model` (one keymode's bundle) plus the tree
+/// stage `forest` at `keys` (calib joint fits both; the trees take what the linear part leaves), faded together at the top.
+pub fn joint_shift(model: &Value, forest: Option<&crate::forest::Forest>, keys: f64, row: &[f64]) -> f64 {
+    let trees = forest.map_or(0., |f| f.shift(row, keys));
     let (lo, hi, mean, sd, coeff) = (nums(&model["low"]), nums(&model["high"]), nums(&model["mean"]), nums(&model["sd"]), nums(&model["coeff"]));
     let at = model["columns"].as_array().map_or_else(Vec::new, |c| c.iter().filter_map(Value::as_u64).map(|c| c as usize).collect());
     // Products read the level inside its fitted range: level² kept falling past level's edge while density sat at its own,
@@ -207,7 +211,9 @@ pub fn joint_shift(model: &Value, row: &[f64]) -> f64 {
     if let Some(floor) = model["top_rate"].as_f64() {
         taper *= row.get(crate::flow::LEVEL + 1 + crate::flow::EXTRA.len()).map_or(1., |&r| top_rate_weight(r, floor));
     }
-    let shift = keep * shift + (1. - keep) * taper * model["top_shift"].as_f64().unwrap_or(0.);
+    // W5: unfaded trees act on every chart (their linear leaves carry the trend past the top); faded ones go with the linear part
+    let (faded, free) = if forest.is_some_and(|f| f.unfaded) { (0., trees) } else { (trees, 0.) };
+    let shift = keep * (shift + faded) + free + (1. - keep) * taper * model["top_shift"].as_f64().unwrap_or(0.);
     model["limit"].as_f64().map_or(shift, |l| shift.clamp(-l, l)) // the families fit writes its limit (calib joint FAMILY_LIMIT)
 }
 
@@ -335,7 +341,7 @@ pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
         if present(joint) {
             let e = res.dict("execution").unwrap();
             let f = crate::flow::Flow::stored(e).unwrap_or_default();
-            let factor = joint_shift(joint, &crate::flow::joint_row(&rv, res.fget("length", 0.0), raw, rate, f, &crate::flow::extra_inputs(&cf, e, od))).exp(); // `od`, not res["od"]: that is set below, so the window column read OD 8 (fixed 2026-11-04)
+            let factor = joint_shift(joint, prm.forest(), keys as f64, &crate::flow::joint_row(&rv, res.fget("length", 0.0), raw, rate, f, &crate::flow::extra_inputs(&cf, e, od))).exp(); // `od`, not res["od"]: that is set below, so the window column read OD 8 (fixed 2026-11-04)
             res.dict_mut("execution").unwrap().set("joint_factor", factor);
             // The press rating (compute: the chart's holds as taps, on the raw scale) takes the correction of that chart: this
             // one's row with no hold in it (no LN skill, hold share, LN flow, presses under a hold) at the press level.
@@ -354,7 +360,7 @@ pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
                 }
                 (fp.fast_ln, fp.hold_tap) = (0.0, [0.0; 2]);
                 let rvp = sr_vector(&skp, res.dict("structure").unwrap_or(&empty), &ex, res.dict("endurance").unwrap_or(&empty), rate, res.fget("length", 0.0), notes, keys, 0.0, stam, &cfp);
-                press_factor = Some(joint_shift(joint, &crate::flow::joint_row(&rvp, res.fget("length", 0.0), press_raw, rate, fp, &crate::flow::extra_inputs(&cfp, &ex, od))).exp());
+                press_factor = Some(joint_shift(joint, prm.forest(), keys as f64, &crate::flow::joint_row(&rvp, res.fget("length", 0.0), press_raw, rate, fp, &crate::flow::extra_inputs(&cfp, &ex, od))).exp());
             }
         }
         res.dict_mut("execution").unwrap().set("residual_vector", Val::floats(&rv));
@@ -377,25 +383,29 @@ pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
     res.set("structural_correction", sc - res.f("baseline_overall"));
 }
 
-/// The note correction's weight at a level's place (`notenet::Pop::place`): NOTE_W, falling to NOTE_W_TOP over `notenet::TAPER_FROM` … `TAPER_TO`.
-pub fn note_weight(prm: &Params, place: f64) -> f64 {
+/// The note correction's weight at a level's place (`notenet::Pop::place`): NOTE_W, falling to NOTE_W_TOP over `notenet::TAPER_FROM` … `TAPER_TO`,
+/// × (keys / 7)^NOTE_W_K (W3b, plan 2026-12-04: one weight surface over keys × level, not one weight for every keymode).
+pub fn note_weight(prm: &Params, place: f64, keys: usize) -> f64 {
     let (k, from, to) = (&prm.k, crate::notenet::TAPER_FROM, crate::notenet::TAPER_TO);
-    k.NOTE_W + (k.NOTE_W_TOP - k.NOTE_W) * ((place - from) / (to - from)).clamp(0.0, 1.0)
+    let w = k.NOTE_W + (k.NOTE_W_TOP - k.NOTE_W) * ((place - from) / (to - from)).clamp(0.0, 1.0);
+    if k.NOTE_W_K == 0.0 { w } else { w * (keys as f64 / 7.0).powf(k.NOTE_W_K) }
 }
 
 /// The population's note model on top of `apply`: every rating × e^(w · the net's disagreement with the calculator's overall),
 /// `note` = the net's rating of the chart-rate. The weights' search: params.rs NOTE_W.
 /// `press_note`: the net's rating of the chart as taps, for the press rating (None: no holds, it takes the chart's factor).
-pub fn note_correction(prm: &Params, res: &mut Dict, net: &crate::notenet::Pop, note: f64, press_note: Option<f64>) {
+/// `mix`: the switch strain's factor in the ratings (`mix_factor`), left out of the comparison (the net never saw it).
+pub fn note_correction(prm: &Params, res: &mut Dict, net: &crate::notenet::Pop, note: f64, press_note: Option<f64>, mix: f64) {
     let keys = res.f("keys") as usize;
-    let overall = res.dict("scores").map_or(0.0, |s| s.f("overall"));
-    let w = note_weight(prm, net.place(keys, overall).unwrap_or(0.0));
+    let overall = res.dict("scores").map_or(0.0, |s| s.f("overall")) / mix;
+    let w = note_weight(prm, net.place(keys, overall).unwrap_or(0.0), keys);
     let factor = (w * net.over(keys, note, overall, res.fget("notes", 0.0))).exp();
     res.set("note_rating", note);
     res.set("note_factor", factor);
     if let (Some(press), Some(p)) = (res.get("press_overall").map(Val::f), press_note) {
-        let w = note_weight(prm, net.place(keys, press).unwrap_or(0.0));
-        res.set("press_overall", press * (w * net.over(keys, p, press, res.fget("notes", 0.0))).exp());
+        let seen = press / mix;
+        let w = note_weight(prm, net.place(keys, seen).unwrap_or(0.0), keys);
+        res.set("press_overall", press * (w * net.over(keys, p, seen, res.fget("notes", 0.0))).exp());
     }
     if factor == 1.0 {
         return;
@@ -424,5 +434,39 @@ mod press_tests {
         let at = |k: &str| taps.iter().find(|x| x.0 == k).unwrap().1;
         assert_eq!((at("ln"), at("ln_release"), at("shield")), (0., 0., 0.), "LN Shields is an LN skill too");
         assert_eq!((at("stream"), at("technical")), (0.6, 0.84));
+    }
+
+    #[test]
+    fn the_note_model_leaves_the_switch_strain_lift_alone() {
+        // 7K: the net's usual rating = e^0.2 · the calculator's; a chart the net reads at exactly that gets no correction, with or
+        // without the switch strain's ×1.4 on top (the net was fitted on ratings without it)
+        let net = crate::notenet::Pop::parse(r#"{"bins": {"shares": [], "mean": ["size"], "min": [], "max": [], "clip": 100, "bias": 0, "bias2": 0},
+            "mu": [0, 0, 0, 0, 0, 0, 0, 0], "sd": [1, 1, 1, 1, 1, 1, 1, 1], "level": true, "t0": true, "curves": {
+            "7": {"lo": 0.6931471805599453, "hi": 2.0794415416798357, "c": [1.5862943611198906, 0.6931471805599453, 0, 0], "slope": 1.0, "bottom": 0, "top": 9}},
+            "l1": {"in": 8, "out": 2, "w": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "b": [0, 0]}, "l2": {"in": 2, "out": 2, "w": [0, 0, 0, 0], "b": [0, 0]},
+            "l3": {"in": 2, "out": 2, "w": [0, 0, 0, 0], "b": [0, 0]}}"#).unwrap();
+        let prm = crate::features::standard_params();
+        let factor = |overall: f64, mix: f64| {
+            let mut res = Dict::new();
+            res.set("keys", 7.0);
+            res.set("notes", 1000.0);
+            let mut sc = Dict::new();
+            sc.set("overall", overall);
+            res.set("scores", Val::Dict(sc));
+            note_correction(&prm, &mut res, &net, 4.0 * 0.2f64.exp(), None, mix);
+            res.f("note_factor")
+        };
+        assert!((factor(4.0, 1.0) - 1.0).abs() < 1e-9 && (factor(5.6, 1.4) - 1.0).abs() < 1e-9, "{} {}", factor(4.0, 1.0), factor(5.6, 1.4));
+        assert!(factor(5.6, 1.0) < 0.999, "read with the lift, the net would take it back");
+    }
+
+    #[test]
+    fn the_note_weight_curve_over_keys_leaves_7k_and_every_keymode_at_0() {
+        let mut prm = crate::features::standard_params();
+        let flat: Vec<f64> = [4, 7, 10].iter().map(|&k| note_weight(&prm, 0.0, k)).collect();
+        assert!(flat.iter().all(|w| *w == flat[0]), "{flat:?}");
+        prm.k.NOTE_W_K = 1.0;
+        let curved: Vec<f64> = [4, 7, 10].iter().map(|&k| note_weight(&prm, 0.0, k)).collect();
+        assert!(curved[1] == flat[1] && curved[0] < flat[0] && curved[2] > flat[2], "{curved:?}");
     }
 }

@@ -84,6 +84,11 @@ impl Net {
         Ok(Net { cols, mu, sd, session, others, l1, l2, l3 })
     }
 
+    /// Each input's record column and its training mean (the "average note" an ablation sets it to).
+    pub fn means(&self) -> Vec<(usize, f32)> {
+        self.cols.iter().copied().zip(self.mu.iter().copied()).collect()
+    }
+
     /// d of every judgement: each record's head, then (records with `ln` set, when `releases`: lazer judges them, stable doesn't)
     /// its release. `place`: the play's place in its session, (minutes since the session began, plays before it in the session).
     pub fn difficulties(&self, records: &[[f32; W]], place: (f64, f64), releases: bool) -> Vec<f32> {
@@ -138,6 +143,16 @@ fn run(l1: &Layer, l2: &Layer, l3: &Layer, x: &[f32], block: usize) -> Vec<f32> 
 /// against.
 /// `Pop::bins`: per bin holding notes, its difficulty (`d`), its difficulty for a player FAR abilities higher (`far`), its
 /// notes (`w`), and which of the net's own bins it is (`of`, `bin` s wide from the first record's `first` s).
+/// `Pop::inputs`: every bin's normalised input row but its first value (the calculator's level, which `Pop::at` sets), so a
+/// second reading at another level runs the net only.
+pub struct Inputs {
+    x: Vec<f32>,
+    w: Vec<f32>,
+    of: Vec<usize>,
+    first: f64,
+    bin: f64,
+}
+
 pub struct Bins {
     pub d: Vec<f32>,
     pub far: Vec<f32>,
@@ -271,16 +286,33 @@ impl Pop {
     /// trainer's (`popfit --bins`): every number here is made the way it makes its inputs.
     pub fn rating<'a>(&self, records: &[[f32; W]], overall: f64, keys: usize, total: &[f64], series: &dyn Fn(&str) -> &'a [f64], bin: f64) -> (f64, f64) {
         let Some(b) = self.bins(records, overall, keys, total, series, bin) else { return (0., f64::NAN) };
+        self.rating_of(&b)
+    }
+
+    /// `rating` from bins already run.
+    pub fn rating_of(&self, b: &Bins) -> (f64, f64) {
+        let (theta, far) = self.read(b);
+        ((theta / 3.).exp(), far)
+    }
+
+    /// The ability θ at which a player loses 10 % of these bins' notes, and the chart's curve over ability: ln of the share of
+    /// that 10 % a player FAR abilities higher still loses, from each bin's second output (its difficulty for that player: the
+    /// notes of a bin do not fade together).
+    pub fn read(&self, b: &Bins) -> (f64, f64) {
         let theta = theta_weighted(&b.d, Some(&b.w), 0.1);
-        // the chart's curve over ability: ln of the share of that 10 % a player FAR abilities higher still loses, from each bin's
-        // second output (its difficulty for that player: the notes of a bin do not fade together)
         let (left, all) = b.far.iter().zip(&b.w).fold((0., 0.), |a, (v, n)| (a.0 + f64::from(*n) / (1. + (theta + FAR - f64::from(*v)).exp()), a.1 + f64::from(*n)));
-        ((theta / 3.).exp(), (left / all / 0.1).max(1e-12).ln())
+        (theta, (left / all / 0.1).max(1e-12).ln())
     }
 
     /// The net's two outputs for each bin holding notes, as `rating` reads them (`calib lossmap`: where the population's
     /// student prices a note apart from the calculator).
     pub fn bins<'a>(&self, records: &[[f32; W]], overall: f64, keys: usize, total: &[f64], series: &dyn Fn(&str) -> &'a [f64], bin: f64) -> Option<Bins> {
+        let mut x = self.inputs(records, keys, total, series, bin)?;
+        Some(self.at(&mut x, overall))
+    }
+
+    /// The bins' inputs without the level (`Inputs`); `bins` = these `at` the calculator's `overall`.
+    pub fn inputs<'a>(&self, records: &[[f32; W]], keys: usize, total: &[f64], series: &dyn Fn(&str) -> &'a [f64], bin: f64) -> Option<Inputs> {
         // its own bins: `split` to one of the calculator's, whose series a bin reads where it falls
         let (nb, bin) = (total.len() * self.split, bin / self.split as f64);
         if records.is_empty() || nb == 0 {
@@ -309,13 +341,12 @@ impl Pop {
             n[b] += 1.;
         }
         crate::tick::lap("note bins");
-        let level = ((overall.max(0.1).ln() - 1.5) / 0.7) as f32; // as popfit's level input
         let shares: Vec<&[f64]> = self.shares.iter().map(|s| series(s)).collect();
         let strain = |b: usize| (total[b / self.split] as f32).max(0.);
         let (mut x, mut w) = (Vec::with_capacity(nb * self.l1.i), Vec::with_capacity(nb));
         for b in (0..nb).filter(|&b| n[b] > 0.) {
             let start = x.len();
-            x.extend([level, keys as f32 / 10., records[0][od] / 10., n[b].ln_1p(), (b as f64 * bin / 100.) as f32, b as f32 / nb as f32, strain(b).ln_1p()]);
+            x.extend([0., keys as f32 / 10., records[0][od] / 10., n[b].ln_1p(), (b as f64 * bin / 100.) as f32, b as f32 / nb as f32, strain(b).ln_1p()]);
             let all = total[b / self.split] as f32;
             x.extend(shares.iter().map(|s| if all > 0. { (s.get(b / self.split).copied().unwrap_or(0.) as f32 / all).clamp(0., 2.) } else { 0. }));
             let a = &agg[b * na..(b + 1) * na];
@@ -336,11 +367,18 @@ impl Pop {
             w.push(n[b]);
         }
         crate::tick::lap("note inputs");
+        Some(Inputs { x, w, of: (0..nb).filter(|&b| n[b] > 0.).collect(), first, bin })
+    }
+
+    /// The net's two outputs for each bin of `x` at the calculator's `overall`.
+    pub fn at(&self, x: &mut Inputs, overall: f64) -> Bins {
+        let level = ((overall.max(0.1).ln() - 1.5) / 0.7) as f32; // as popfit's level input
+        x.x.chunks_mut(self.l1.i).for_each(|r| r[0] = ((level - self.mu[0]) * self.per_sd[0]).clamp(-self.clip, self.clip));
         // blocks small enough that the product stays on this thread (matrixmultiply splits one from (rows + out) × in =
         // 32,768 on): the bulk rating already runs a chart a core, and its threads inside each cost 10 % CPU
-        let both = run(&self.l1, &self.l2, &self.l3, &x, (30_000 / self.l1.i.max(1)).saturating_sub(self.l1.o).clamp(16, 1024));
+        let both = run(&self.l1, &self.l2, &self.l3, &x.x, (30_000 / self.l1.i.max(1)).saturating_sub(self.l1.o).clamp(16, 1024));
         crate::tick::lap("note net");
-        Some(Bins { d: both.iter().step_by(2).map(|v| v + self.bias).collect(), far: both.iter().skip(1).step_by(2).map(|v| v + self.bias2).collect(), w, of: (0..nb).filter(|&b| n[b] > 0.).collect(), first, bin })
+        Bins { d: both.iter().step_by(2).map(|v| v + self.bias).collect(), far: both.iter().skip(1).step_by(2).map(|v| v + self.bias2).collect(), w: x.w.clone(), of: x.of.clone(), first: x.first, bin: x.bin }
     }
 
     /// Whether its rating can move a chart-rate of this keymode with `notes` notes at the calculator's `overall`: `over` is 0

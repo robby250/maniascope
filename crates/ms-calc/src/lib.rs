@@ -1,5 +1,6 @@
 //! ManiaScope difficulty calculator. calc_id is a constant: moving source files must not re-analyse a library.
 pub mod anchor;
+pub mod arm;
 pub mod background;
 pub mod card;
 pub mod chart;
@@ -8,6 +9,7 @@ pub mod demand;
 pub mod execution;
 pub mod features;
 pub mod flow;
+pub mod forest;
 pub mod gestures;
 pub mod kern;
 pub mod layout;
@@ -19,6 +21,7 @@ pub mod notenet;
 pub mod params;
 pub mod pattern;
 pub mod py;
+pub mod rng;
 pub mod scroll;
 pub mod skills;
 pub mod structure;
@@ -31,4 +34,4 @@ pub mod val;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 // A refit takes the sha256 of calib/difficulty.json; a rules-only change (labels, same stars) that of it plus the rule commit.
-pub const CALC_ID: &str = "5922bc9312a2";
+pub const CALC_ID: &str = "722a47eeb209";

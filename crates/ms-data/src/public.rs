@@ -26,6 +26,10 @@ pub struct Population {
     pub players: i64,
     #[serde(default)]
     pub version: i64, // the evidence's link version: POP_VERSION
+    /// W6 (plan 2026-12-02): boosted trees on what the link, gap parts and drift leave (`ms_calc::forest` JSON, inputs
+    /// `ms_model::predict::pop_tree_inputs`); none = the linear forecast alone
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forest: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -115,6 +119,7 @@ fn population(p: &P) -> Population {
         rows: num(p, "rows") as i64,
         players: num(p, "players") as i64,
         version: p.get("version").and_then(P::f).map_or(1, |v| v as i64),
+        forest: None,
     }
 }
 

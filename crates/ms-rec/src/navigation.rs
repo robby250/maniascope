@@ -87,7 +87,7 @@ fn open_url(url: &str, client: &str) -> std::io::Result<()> {
         c.arg(url);
         c
     };
-    command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
+    ms_data::priority::launch_normal(&mut command).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
 }
 
 /// Hand a file to the running client: a second process of the same exe forwards it over IPC (Program.cs), and lazer
@@ -121,7 +121,7 @@ pub fn hand_over(path: &std::path::Path, client: &str) -> Result<(), String> {
         c.arg(path);
         c
     };
-    command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
+    ms_data::priority::launch_normal(&mut command).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn lazer_proc() -> Option<PathBuf> {

@@ -70,6 +70,9 @@ pub fn population(p: &Population, c: &Consts) -> Pop {
         kappa: p.kappa,
         gap: p.gap.iter().map(|(k, g)| (*k, g.iter().filter_map(|(name, cs)| Some((parts.iter().position(|x| x == name)?, cs.clone()))).collect())).collect(),
         share_mean: p.share_mean.iter().map(|(k, m)| (*k, parts.iter().map(|name| m.iter().find(|x| x.0 == *name).map_or(0., |x| x.1)).collect())).collect(),
+        forest: p.forest.as_ref().and_then(ms_calc::forest::Forest::from_json).map(std::sync::Arc::new),
+        forest_scale: p.forest.as_ref().and_then(|f| f["scale"].as_array()).into_iter().flatten()
+            .filter_map(|ks| Some((ks[0].as_i64()?, ks[1].as_f64()?))).collect(),
     }
 }
 

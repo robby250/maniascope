@@ -66,6 +66,18 @@ pub struct Pop {
     pub kappa: f64,
     pub gap: ByKeys<Vec<(usize, Vec<f64>)>>, // keys → [(GAP_SHARE_PARTS index, coefficients)]
     pub share_mean: ByKeys<Vec<f64>>,         // keys → mean share per part
+    pub forest: Option<Arc<ms_calc::forest::Forest>>, // W6: trees on what the linear forecast leaves (keys appended)
+    pub forest_scale: ByKeys<f64>,                     // W6 form 3: keys → share of the trees read (absent: 1)
+}
+
+/// W6 (plan 2026-12-02): the population trees' inputs before the keymode, shared by the fit (`population::fit`) and
+/// `base_of`: ln rating, its distance to the player's level, ln hit window, every gap part's share (`gap_part_names`
+/// order; an unread shape is −1, a value no chart has, so both sides split it the same way), technical skill.
+pub fn pop_tree_inputs(lr: f64, g: f64, lw: f64, shares: &[f64], tech: f64) -> Vec<f64> {
+    let mut x = vec![lr, g, lw];
+    x.extend(shares.iter().map(|s| if s.is_nan() { -1. } else { *s }));
+    x.push(tech);
+    x
 }
 
 impl Pop {
@@ -161,6 +173,27 @@ pub struct Consts {
 
 
 impl Consts {
+    /// The population trees' inputs of a chart for a player at `level` (W6): `pop_tree_inputs` read from the chart's features,
+    /// as `PredModel::tree_term` and the personal tree stage (`personal::personal_fit`, with the keymode appended) both need.
+    pub fn tree_inputs(&self, f: &Feats, level: f64) -> Vec<f64> {
+        let shares: Vec<f64> = (0..self.gap_part_names.len()).map(|p| self.part_share(f, p)).collect();
+        let tech = self.idx.get("technical").map_or(0., |&i| f.sk[i].min(1.));
+        let lr = f.overall.max(0.05).ln();
+        pop_tree_inputs(lr, lr - level, (64. - 3. * f.od).max(10.).ln(), &shares, tech)
+    }
+
+    /// A chart's share of gap part `p` (`gap_part_names` order, as `population::Variant` reads the pack): the strongest
+    /// member skill (capped at 1), 1 for "all", the note model's `note_far` for "shape" (NaN unread), `arm_share` for "arm".
+    pub fn part_share(&self, f: &Feats, p: usize) -> f64 {
+        let members = &self.gap_idx[p];
+        match self.gap_part_names[p].as_str() {
+            "shape" => f.shape,
+            "arm" => f.arm,
+            _ if members.is_empty() => 1.,
+            _ => members.iter().map(|&x| f.sk[x]).fold(0., f64::max).min(1.),
+        }
+    }
+
     pub fn standard() -> Consts {
         let v: Value = serde_json::from_str(include_str!("consts.json")).expect("consts.json");
         let strings = |x: &Value| -> Vec<String> { x.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect() };
@@ -291,6 +324,7 @@ pub struct PredModel {
     pub far: HashMap<i64, (f64, f64)>, // `Fit::far`
     pub centre: HashMap<i64, f64>, // `Fit::centre`
     pub recent: HashMap<i64, (Vec<f64>, Vec<f64>, Vec<f64>)>,
+    pub ptree: Vec<ms_calc::forest::Tree>, // `Fit::ptree`
     pub aff: HashMap<String, (f64, f64)>,
     pub rate_aff: HashMap<String, (Vec<f64>, Vec<f64>, Vec<f64>)>, // chart → (log rates, values, counts)
     pub rate_support: HashMap<String, (f64, f64)>,
@@ -346,7 +380,7 @@ impl PredModel {
     /// A population-only model: `base_of` for many plays.
     pub fn population(c: Arc<Consts>, pop: Arc<Pop>) -> PredModel {
         PredModel { c, pop, levels: HashMap::default(), level: HashMap::default(), glob: 0., sd_all: 0., shape: HashMap::default(), steep: HashMap::default(), far: HashMap::default(), centre: HashMap::default(),
-                    recent: HashMap::default(), aff: HashMap::default(), rate_aff: HashMap::default(), rate_support: HashMap::default(),
+                    recent: HashMap::default(), ptree: Vec::new(), aff: HashMap::default(), rate_aff: HashMap::default(), rate_support: HashMap::default(),
                     rate_bandwidth: [(0, 1.)].into_iter().collect(), tau2_c: 0., kap_c: 1., shown: (0., 1.), judged_ln: 0., retry: 0., reading: Default::default(), plays: HashMap::default(),
                     sd_att: HashMap::default(), slopes: Arc::new(Slopes::default()), modes: ByKeys::default(),
                     fallback: Mode { tau: 8., log_rate: false, amplitudes: Vec::new(), session: 0., fatigue: 0. }, vibro: None, vibro_pace: None }
@@ -359,7 +393,7 @@ impl PredModel {
         let rate_aff = fit.rate_aff.iter().map(|(c, a)| {
             (c.clone(), (a.iter().map(|x| x.0.ln()).collect(), a.iter().map(|x| x.1).collect(), a.iter().map(|x| x.2).collect()))
         }).collect();
-        PredModel { c, pop, levels, level, glob: fit.glob, sd_all: fit.sd_all, shape, steep: fit.steep.clone(), far: fit.far.clone(), centre: fit.centre.clone(), recent: fit.recent.clone(), aff: fit.aff.clone(), rate_aff,
+        PredModel { c, pop, levels, level, glob: fit.glob, sd_all: fit.sd_all, shape, steep: fit.steep.clone(), far: fit.far.clone(), centre: fit.centre.clone(), recent: fit.recent.clone(), ptree: fit.ptree.clone(), aff: fit.aff.clone(), rate_aff,
                     rate_support: fit.rate_support.clone(), rate_bandwidth: fit.rate_bandwidth.iter().map(|(&k, &v)| (k, v)).collect(), tau2_c: fit.tau2_c,
                     kap_c: fit.kap_c, shown, judged_ln, retry: fit.retry, reading: fit.reading, plays: fit.plays.clone(), sd_att: fit.sd_att.clone(), slopes: Arc::new(warmup.slopes.clone()),
                     modes: warmup.modes.iter().map(|(&k, v)| (k, v.clone())).collect(), fallback: warmup.fallback.clone(), vibro: None, vibro_pace: None }
@@ -448,8 +482,8 @@ impl PredModel {
     }
 
     /// nps.eligible: a prediction inside the tab's accuracy band.
-    pub fn eligible(&self, p: &Prediction, target: f64, warm: bool) -> bool {
-        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
+    pub fn eligible(&self, p: &Prediction, target: f64) -> bool {
+        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm: false, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
         ctx.eligible(p)
     }
 
@@ -838,28 +872,15 @@ impl Ctx {
         }
         (t - 0.25 * self.err(), MAX_HIGH.min(t + 0.25 * self.err()))
     }
-    fn opening_floor(&self, p: &Prediction) -> f64 {
-        let low = self.band().0 - 0.1 * self.err();
-        if self.warm {
-            return low;
-        }
-        let cold = (-p.activation / p.tau).exp();
-        low + cold * (self.central() - 0.05 * self.err() - low)
-    }
+    /// acc_mid already holds the warm-up over the whole play, so a cold opening gets no gate of its own (user 2026-11-30:
+    /// "it should always aim for the target acc closest rate, even on warmup").
     fn eligible(&self, p: &Prediction) -> bool {
         let (low, high) = self.band();
         let slack = 0.1 * self.err();
-        if !(low - slack <= p.acc_mid && p.acc_mid <= MAX_HIGH.min(high + slack)) {
-            return false;
-        }
-        self.warm || p.opening_acc >= self.opening_floor(p)
+        low - slack <= p.acc_mid && p.acc_mid <= MAX_HIGH.min(high + slack)
     }
     fn rate_shift(&self, p: &Prediction, target: f64) -> f64 {
-        let mut gap = (1. - target).ln() - (1. - p.acc_mid).max(1e-6).ln();
-        if !self.warm {
-            gap = gap.min((1. - self.opening_floor(p)).ln() - (1. - p.opening_acc).max(1e-6).ln());
-        }
-        gap
+        (1. - target).ln() - (1. - p.acc_mid).max(1e-6).ln()
     }
     /// How much density counts: the player's warm-up on the keymode. The chart family's own warm-up is already in the
     /// prediction (cold penalty, opening floor); reading it here too rewarded the family just played with density and
@@ -905,7 +926,7 @@ pub struct Feats {
     pub vibro_speed: f64,  // median same-column hits/s inside the vibro runs at this rate; 0 = none or not analysed yet
     pub unhittable: f64,   // share of judgements stacked notes lose (structure v6): the shown accuracy's ceiling is 1 − this
     pub shape: f64,        // the note model's curve over ability (`note_far`: the share of the 10 % loss left 2 abilities higher); NaN without one
-    pub cbrush: f64,       // `cbrush_share`: the notes' mean chance of being played shifted (the gap part "cbrush"); 0 unread
+    pub arm: f64,          // `arm_share`: the notes' mean lag loss at the chart's rating (the gap part "arm"); 0 unread
     pub unstable: f64,     // `unstable_of`: how much wider than a usual chart its results swing, 0 = usual
 }
 
@@ -930,7 +951,7 @@ impl Feats {
 
     /// A chart known by its rating alone (nps.reach's search).
     pub fn bare(keys: i64, overall: f64, od: f64, c: &Consts) -> Feats {
-        Feats { keys, overall, od, window: 0., length: 0., sk: vec![0.; c.names.len()], dom: c.family("rice"), z_tail: [0.; 5], width: 0., geometry: None, vibro: (0., 0.), vibro_speed: 0., unhittable: 0., shape: f64::NAN, cbrush: 0., unstable: 0. }
+        Feats { keys, overall, od, window: 0., length: 0., sk: vec![0.; c.names.len()], dom: c.family("rice"), z_tail: [0.; 5], width: 0., geometry: None, vibro: (0., 0.), vibro_speed: 0., unhittable: 0., shape: f64::NAN, arm: 0., unstable: 0. }
     }
 
     pub fn of(f: &Dict, c: &Consts) -> Res<Feats> {
@@ -978,7 +999,7 @@ impl Feats {
             vibro_speed: sub("nps", "vibro_speed", 0.),
             unhittable: sub("nps", "unhittable", 0.),
             shape: f.get("note_far").map_or(f64::NAN, Val::f),
-            cbrush: f.get("cbrush_share").map_or(0., Val::f),
+            arm: f.get("arm_share").map_or(0., Val::f),
             unstable: unstable_of(f.get("hand_repeat").map_or(0., Val::f)),
         })
     }
@@ -1215,7 +1236,7 @@ impl PredModel {
         }
         // No rate of the range reaches the target: on the Skills tab the rate nearest to it stands as a learning offer (user
         // 2026-11-22: 10K Invert never reached 96 % at any rate, so the skill was never offered there; "offer the easiest
-        // anyway"). Too hard only: a chart held back by its cold opening is not one, and under LEARN_FLOOR none is.
+        // anyway"). Too hard only, and under LEARN_FLOOR none is.
         let mut learning = false;
         if best.is_none() && ctx.skills {
             let low = ctx.band().0 - 0.1 * ctx.err();
@@ -1265,6 +1286,13 @@ impl PredModel {
         self.modes.get(k).unwrap_or(&self.fallback)
     }
 
+    /// W6: the population trees' log shift (0 without trees or without the player's level).
+    fn tree_term(&self, f: &Feats, level: Option<f64>) -> f64 {
+        let (Some(forest), Some(level)) = (&self.pop.forest, level) else { return 0. };
+        let scale = self.pop.forest_scale.get(f.keys).copied().unwrap_or(1.);
+        scale * forest.shift(&self.c.tree_inputs(f, level), f.keys as f64)
+    }
+
     fn gap_term(&self, f: &Feats, level: Option<f64>) -> f64 {
         self.gap_parts(f, level).iter().map(|x| x.1).sum()
     }
@@ -1290,11 +1318,10 @@ impl PredModel {
         }).collect();
         let mut out = Vec::new();
         for (p, cs) in parts {
-            let members = &self.c.gap_idx[*p];
             // "shape": the chart's own curve over ability from the note model, nothing on a chart it did not rate
             // (a keymode borrowing the curves reads it against its own charts' mean)
             let shape = self.c.gap_part_names[*p] == "shape";
-            let share = if shape { f.shape } else if self.c.gap_part_names[*p] == "cbrush" { f.cbrush } else if members.is_empty() { 1. } else { members.iter().map(|&x| f.sk[x]).fold(0., f64::max).min(1.) };
+            let share = self.c.part_share(f, *p);
             if share.is_nan() {
                 continue;
             }
@@ -1324,7 +1351,7 @@ impl PredModel {
         let lr = f.overall.max(0.05).ln();
         let curve = pop.curve(f.keys);
         let bend = (lr - pop.knee.ln()).max(0.).powi(2);
-        (s * lr + curve * bend + c * (64. - 3. * f.od).max(10.).ln() + ms_calc::mods::window_law(f.window) + mb + self.gap_term(f, level), n_mb)
+        (s * lr + curve * bend + c * (64. - 3. * f.od).max(10.).ln() + ms_calc::mods::window_law(f.window) + mb + self.gap_term(f, level) + self.tree_term(f, level), n_mb)
     }
 
     /// The deficit (ln) of the next play of a chart not yet learned (`personal::Reading`): 0 on a chart read before its first
@@ -1372,6 +1399,17 @@ impl PredModel {
         shares.iter().chain(std::iter::once(&hinge)).enumerate().map(|(i, v)| (v - rm[i]) / rs[i] * beta[i]).sum()
     }
 
+    /// W6 personal: the player's own trees on what the linear personal terms leave (0 without them or without the level).
+    pub fn ptree_shift(&self, f: &Feats) -> f64 {
+        if self.ptree.is_empty() {
+            return 0.;
+        }
+        let Some(&level) = self.levels.get(&f.keys) else { return 0. };
+        let mut x = self.c.tree_inputs(f, level);
+        x.push(f.keys as f64);
+        self.ptree.iter().map(|t| t.eval(&x)).sum()
+    }
+
     /// Personal.predict → (mu, model sd, attempt sd)
     pub fn personal(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64) -> (f64, f64, f64) {
         if let Some(v) = self.vibro.as_ref().filter(|_| self.c.vibro_chart(f)) {
@@ -1404,6 +1442,7 @@ impl PredModel {
             }
             mu += dot;
         }
+        mu += self.ptree_shift(f);
         let (a, n_c) = self.chart_affinity(chart, rate, k);
         mu += a;
         let var = lv + self.pop.tau2 * self.pop.kappa / (n_mb + self.pop.kappa) + self.tau2_c * self.kap_c / (n_c + self.kap_c);
@@ -1600,7 +1639,7 @@ mod model_tests {
     fn model(pop: Pop) -> PredModel {
         let c = Arc::new(Consts::standard());
         PredModel { c, pop: Arc::new(Pop { tau2: 0.1, kappa: 3., knee: 4., ..pop }), levels: HashMap::default(), level: [(7, (-3., 0.01, 0.2))].into_iter().collect(), glob: -3., sd_all: 0.2,
-                    shape: HashMap::default(), steep: HashMap::default(), far: HashMap::default(), centre: HashMap::default(), recent: HashMap::default(), aff: [("known".to_string(), (-0.6, 10.))].into_iter().collect(), rate_aff: HashMap::default(),
+                    shape: HashMap::default(), steep: HashMap::default(), far: HashMap::default(), centre: HashMap::default(), recent: HashMap::default(), ptree: Vec::new(), aff: [("known".to_string(), (-0.6, 10.))].into_iter().collect(), rate_aff: HashMap::default(),
                     rate_support: [("known".to_string(), (1., 1.))].into_iter().collect(), rate_bandwidth: ByKeys { map: [(0, 0.18), (7, 0.12)].into_iter().collect() }, tau2_c: 0.12, kap_c: 2.,
                     shown: (0.75f64.ln(), 1.), judged_ln: 0., retry: 0., reading: Default::default(), plays: HashMap::default(), sd_att: [(7, 0.2)].into_iter().collect(), slopes: Arc::new(Slopes::default()), modes: ByKeys::default(), fallback: Mode::default(), vibro: None, vibro_pace: None }
     }
@@ -1912,12 +1951,12 @@ mod model_tests {
         assert!((of(7, -0.9) - 0.09).abs() < 1e-12 && (of(7, -1.5) + 0.09).abs() < 1e-12 && of(7, -1.2) == 0., "a flat curve costs a player over the chart more");
         assert!(of(7, f64::NAN) == 0. && of(6, -0.9) == 0. && (of(6, -0.6) - 0.09).abs() < 1e-12 && (of(5, -0.9) - 0.09).abs() < 1e-12, "6K: its own mean; 5K: none stored, 7K's");
         // the player's own answer to the curve (`Fit::far`): slope × (the chart's curve − their plays' centre) on their forecast
-        // "cbrush" reads the chart's shifted-play share (`cbrush_share`), centred on the keymode's mean (3b attempt 3)
-        let cb = part(&c, "cbrush");
+        // "arm" reads the chart's lag loss share (`arm_share`), centred on the keymode's mean
+        let cb = part(&c, "arm");
         let mut means = vec![0.; c.gap_part_names.len()];
         means[cb] = 0.01;
         let brushed = with(vec![(7, vec![(cb, vec![-2.; 5])])], vec![(7, means)]);
-        let of = |share: f64| shift(&brushed, &Feats { cbrush: share, ..feats(7, 5., serde_json::json!({"stream": 1.}), &brushed.c) }, at);
+        let of = |share: f64| shift(&brushed, &Feats { arm: share, ..feats(7, 5., serde_json::json!({"stream": 1.}), &brushed.c) }, at);
         assert!(of(0.01) == 0. && of(0.03) < 0. && of(0.) > 0.);
         let mut own = shaped;
         let mu = |m: &PredModel, far: f64| m.personal(&Feats { shape: far, ..feats(7, 5., serde_json::json!({"stream": 1.}), &m.c) }, "x", None, 1.).0;
@@ -2178,14 +2217,6 @@ mod target_tests {
     }
 
     #[test]
-    fn a_cold_opening_cannot_borrow_warmth_from_the_same_maps_ending() {
-        let c = ctx(0.94, false);
-        assert!(!c.eligible(&prediction(0.944, 0.91)));
-        assert!(c.eligible(&prediction(0.946, 0.94)));
-        assert!(ctx(0.94, true).eligible(&prediction(0.944, 0.91)));
-    }
-
-    #[test]
     fn lazer_rates_half_to_double_are_offerable() {
         let offer = |rate| Offer { rate, notes: 500., length: 60000., version: Some(1), nps: 8., play_span: None, drill: 0., family: String::new(), description: String::new(), shapeless: false };
         assert!([0.5, 0.55, 1.8, 2.0].iter().all(|&r| offer(r).static_ok(1)));
@@ -2207,12 +2238,5 @@ mod target_tests {
         // real 10K chordjack convert; a low-fill varied chart
         assert!(shapes([0.61, 0.007]) && shapes([0.441, 0.03]) && shapes([0.394, 0.131]) && shapes([0.34, 0.086]));
         assert!(!shapes([0.56, 0.285]) && !shapes([0.34, 0.17]) && !shapes([0.28, 0.05]) && !shapeless(&Dict::new()));
-    }
-
-    #[test]
-    fn the_rate_search_moves_toward_an_eligible_cold_opening() {
-        let p = prediction(0.94, 0.91);
-        assert!(ctx(0.94, false).rate_shift(&p, 0.94) < 0.);
-        assert_eq!(ctx(0.94, true).rate_shift(&p, 0.94), 0.);
     }
 }

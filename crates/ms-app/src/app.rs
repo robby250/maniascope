@@ -742,7 +742,7 @@ mod ui_tests;
 /// A web page or folder in the desktop's default app.
 pub fn open_external(target: &str) {
     let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let _ = std::process::Command::new(program).arg(target).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let _ = ms_data::priority::launch_normal(std::process::Command::new(program).arg(target)).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
 impl App {

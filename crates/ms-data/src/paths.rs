@@ -22,22 +22,32 @@ fn expand(value: &str) -> PathBuf {
     value.strip_prefix("~/").map_or_else(|| PathBuf::from(value), |rest| home().join(rest))
 }
 
-/// lazer's data directory (client.realm, files/, logs/).
+/// lazer's data directory (client.realm, files/, logs/): LAZER_DATA, else the install's folder, followed to where
+/// lazer's "Change folder location" moved the data (storage.ini's `FullPath` in the install's folder).
 pub fn lazer_data() -> PathBuf {
     if let Ok(v) = env::var("LAZER_DATA") {
         if !v.is_empty() {
             return expand(&v);
         }
     }
-    if WINDOWS {
-        return win("APPDATA", &["osu"]);
-    }
-    if cfg!(target_os = "macos") {
-        return home().join("Library/Application Support/osu");
-    }
-    let flatpak = home().join(".var/app/sh.ppy.osu/data/osu");
-    let native = home().join(".local/share/osu");
-    if flatpak.is_dir() || !native.is_dir() { flatpak } else { native }
+    let install = if WINDOWS {
+        win("APPDATA", &["osu"])
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/osu")
+    } else {
+        let flatpak = home().join(".var/app/sh.ppy.osu/data/osu");
+        let native = home().join(".local/share/osu");
+        if flatpak.is_dir() || !native.is_dir() { flatpak } else { native }
+    };
+    std::fs::read_to_string(install.join("storage.ini")).ok().and_then(|ini| moved_to(&ini)).filter(|d| d.is_dir()).unwrap_or(install)
+}
+
+/// storage.ini's `FullPath = <folder>` line (lazer's IniConfigManager format).
+fn moved_to(ini: &str) -> Option<PathBuf> {
+    ini.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "FullPath").then(|| value.trim()).filter(|v| !v.is_empty()).map(PathBuf::from)
+    })
 }
 
 /// osu!stable's folder: STABLE_DATA, else the usual install. Linux runs it under Wine: osu-winello's saved path,
@@ -176,5 +186,17 @@ mod dump_tests {
         assert_eq!(dump_chart(&root, 7, Some("other")), None);
         assert_eq!(dump_chart(&root, 8, None), None);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moved_lazer_folder_is_read_from_storage_ini() {
+        assert_eq!(moved_to("FullPath = D:\\osu!lazer\r\n"), Some(PathBuf::from("D:\\osu!lazer")));
+        assert_eq!(moved_to("FullPath = \n"), None);
+        assert_eq!(moved_to(""), None);
     }
 }

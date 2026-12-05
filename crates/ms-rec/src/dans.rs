@@ -340,8 +340,9 @@ mod shipped_tests {
     fn a_fast_burst_on_an_easy_chart_reads_a_low_vibro_dan() {
         let at = |speed: f64, rating: f64| position(tiers("4K Vibro").unwrap(), value("4K Vibro", 0., Some(&Vibro { share: 0.1, speed, rest: 10., rating })));
         assert!(at(20.83, 5.63) < 1.5, "the burst chart reads {}", at(20.83, 5.63));
-        // the dans' own speeds still count: the W course (13.3 hits/s, 18.5) reads the top, and lower at the Vibro 1 speed
-        assert!(at(13.3, 18.5) > 10. && at(11.5, 18.5) < at(13.3, 18.5) - 0.5, "{} {}", at(13.3, 18.5), at(11.5, 18.5));
+        // the dans' own speeds still count: the W course (13.3 hits/s; its song "w - DEATH! DEATH! DEATH!" rates 21.6 under
+        // 1697b93698dc, was 18.5) reads the top, and lower at the Vibro 1 speed
+        assert!(at(13.3, 21.6) > 10. && at(11.5, 21.6) < at(13.3, 21.6) - 0.5, "{} {}", at(13.3, 21.6), at(11.5, 21.6));
     }
 
     #[test]

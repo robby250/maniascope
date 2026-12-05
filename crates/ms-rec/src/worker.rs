@@ -411,6 +411,7 @@ fn mean_card(mut plain: Card, cards: &[Card]) -> Card {
 /// Spawned on its own thread: runs until `stop`. `public` is opened by the caller (the UI thread never waits on it).
 pub fn spawn(public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String> + Send + 'static, q: Arc<Queue>, h: Hooks, halt: Arc<AtomicBool>, db_path: PathBuf) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new().name("recommend".into()).spawn(move || {
+        ms_data::priority::background(); // the library-wide work below yields the CPU to osu!
         let db = match connect(&db_path) {
             Ok(db) => db,
             Err(e) => {
@@ -543,6 +544,7 @@ impl Worker {
         });
         let carrying = self.carry_played()?;
         crate::modcharts::restore_invert_flags(&self.db).map_err(|e| e.to_string())?;
+        crate::modcharts::drop_convert_invert_ratings(&self.db).map_err(|e| e.to_string())?;
         converts::drop_colon_cut(&self.db, &crate::catalog::local_origin(&self.shown.client).1).map_err(|e| e.to_string())?;
         lap("carry", &mut laps);
         self.prune_calculators();
@@ -1065,7 +1067,7 @@ impl Worker {
             let skill_shares = (mode == "skills" && focus >= 0.).then(|| skills::sliders(&self.practice_skills, &self.skill_weights, self.skill_tuning.other)).flatten().map(|sl| {
                 let counts = self.skill_counts(mode);
                 let entries: Vec<(String, f64, usize)> = sl.into_iter().map(|(k, w)| { let n = counts.get(&k).copied().unwrap_or(0); (k, w, n) }).collect();
-                skills::shares(&entries, &self.skill_tuning).into_iter().collect::<std::collections::HashMap<_, _>>()
+                ms_model::choices::mix_shares(&entries, self.skill_tuning.by_count).into_iter().collect::<std::collections::HashMap<_, _>>()
             });
             let by_skill = skill_shares.is_some();
             let active: Vec<&Setting> = self.keys[mode].iter().filter_map(|k| self.converts[mode].get(k)).filter(|s| s.on && !s.sources.is_empty()).collect();
@@ -1076,7 +1078,7 @@ impl Worker {
             let best = prepared.family_best(&self.keys[mode], web, convert);
             floor = prepared.nps_slots(&best).iter().map(|(k, ns)| (*k, ms_model::choices::nps_floor(ns, if focus >= 0. { focus } else { 0.5 }))).collect();
             self.nps_pool.insert(mode, prepared.nps_pool(&best));
-            shares = Shares { keys: self.key_shares(mode), skills: skill_shares, sliders: [web, convert], weighted: [self.web_weighted[mode], active.iter().any(|s| s.weighted)], pp_every: 0 };
+            shares = Shares { keys: self.key_shares(mode), skills: skill_shares, sliders: [web, convert], weighted: [self.web_weighted[mode], active.iter().any(|s| s.weighted)], pp_every: 0, on_top: self.skill_tuning.on_top };
             ledger = Self::ledger(&n, mode, by_skill);
             let seed = Some(n.session.shuffle_seed().to_string()); // one shuffle per run of offers: a quit (user 2026-11-15) or a pick must not re-draw it
             let (rows, relaxed) = rank(prepared, &st.catalog, &n.session, RankInputs {
@@ -1152,7 +1154,7 @@ impl Worker {
                     // a learning offer also stands under the target, down to its floor; over the band it leaves like any other
                     // (replay 2026-11-22: one read 97.3 % by now and came five times as "the closest chart")
                     let aim = rec.model().target_for(c.f.as_ref()?, target);
-                    let stands = rec.model().eligible(&expected.shown, aim, warm) || (c.learning && (ms_model::predict::LEARN_FLOOR..aim).contains(&expected.shown.acc_mid));
+                    let stands = rec.model().eligible(&expected.shown, aim) || (c.learning && (ms_model::predict::LEARN_FLOOR..aim).contains(&expected.shown.acc_mid));
                     if thin || !stands {
                         return None;
                     }
@@ -1967,13 +1969,16 @@ impl Worker {
     /// slope, then the 0.01× neighbours of the best, ≤ 7 analyses of one chart, ~5 ms each.
     fn aim(&mut self, c: &mut Pick, mode: &str) -> Result<()> {
         let tol = ms_model::predict::ACC_TOL;
-        let (Some(sha), Some(inst)) = (c.sha.clone(), c.sha.as_ref().and_then(|s| self.states.get(mode)?.catalog.get(s).cloned())) else { return Ok(()) };
-        if self.shown.client == "stable" || c.purpose == "nps_mix" || c.purpose == "warmup" || c.f.is_none() {
+        let (Some(sha), Some(inst)) = (c.sha.clone(), c.sha.as_ref().and_then(|s| self.states.get(mode)?.catalog.get(s).cloned())) else {
+            eprintln!("aim {}: not in the {mode} catalog", c.title);
+            return Ok(());
+        };
+        // A row restored from the list's cache after a restart can come without its features (`c.f`): `at` reads them, so it is
+        // aimed too (user 2026-11-30: Bookmaker 1.04× ~96.6 % from before the restart, 97.2 % when played).
+        if self.shown.client == "stable" || c.purpose == "nps_mix" || c.purpose == "warmup" {
             return Ok(()); // stable has HT/NM/DT only; PP and warm-up picks aren't aimed at the target
         }
         let n = self.session()?;
-        let model = self.rec.as_ref().unwrap().model();
-        let target = model.central_target(c.f.as_ref().map_or(n.target, |f| model.target_for(f, n.target)), n.view.warm_flag);
         let (lo, hi) = self.rate_range(mode);
         let root = crate::catalog::local_origin(&self.shown.client).1;
         let chart = c.md5.clone().unwrap_or_else(|| sha.clone());
@@ -1997,12 +2002,15 @@ impl Worker {
             let Some(f) = w.store.read().unwrap().feats(&sha, rate).cloned() else { return Ok(None) };
             Ok(w.rec.as_ref().unwrap().expected(&w.db, &f, &sha, &chart, c.bid, rate, &n, local.as_deref()).map(|e| (Arc::new(f), e)))
         };
+        let mut tried: Vec<(f64, Arc<ms_model::predict::Feats>, crate::engine::Expected)> = Vec::new();
+        let Some((f, e)) = at(self, c.rate)? else { return Ok(()) };
+        let target = {
+            let model = self.rec.as_ref().unwrap().model();
+            model.central_target(model.target_for(&f, n.target), n.view.warm_flag)
+        };
+        tried.push((c.rate, f, e));
         let gap = |acc: f64| (1. - acc).max(1e-6).ln() - (1. - target).ln();
         let off = |e: &crate::engine::Expected| (e.shown.acc_mid - target).abs();
-        let mut tried: Vec<(f64, Arc<ms_model::predict::Feats>, crate::engine::Expected)> = Vec::new();
-        if let Some((f, e)) = at(self, c.rate)? {
-            tried.push((c.rate, f, e));
-        }
         let mut slope = tried.first().map_or(c.pred.slope, |t| t.2.shown.slope).clamp(0.5, 8.);
         for _ in 0..4 {
             let Some((r, _, e)) = tried.last() else { break };
@@ -2038,6 +2046,7 @@ impl Worker {
                 break;
             }
         }
+        eprintln!("aim {} for {target:.4}: {}", c.title, tried.iter().map(|t| format!("{:.2}× {:.4}", t.0, t.2.shown.acc_mid)).collect::<Vec<_>>().join(", "));
         if let Some((rate, f, e)) = tried.into_iter().min_by(|a, b| off(&a.2).total_cmp(&off(&b.2))) {
             let old = c.rate;
             (c.rate, c.var, c.f, c.pred, c.pp_pred) = (rate, crate::catalog::rate_label(rate), Some(f), e.shown, Some(e.pp));
@@ -2050,7 +2059,9 @@ impl Worker {
     #[allow(clippy::too_many_arguments)]
     fn open(&mut self, mut c: Pick, mode: &str, selection: &str, result: Option<Done>, selected_at: Option<f64>, selection_id: u64, skipped: bool) -> Result<()> {
         c.mode = mode.to_string();
-        if result.is_none() && mode != "pp" {
+        // Re-aimed even when the window already opened it: the list's rate and forecast date from when the list was built
+        // (user 2026-11-30: SET 1.19× ~96.0 % aimed before two plays cooled 7K, 94.0 % when picked).
+        if mode != "pp" {
             self.aim(&mut c, mode)?;
         }
         c.selection = selection.to_string();

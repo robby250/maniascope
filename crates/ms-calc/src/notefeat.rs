@@ -148,21 +148,27 @@ pub fn records_of(c: &crate::chart::Chart, rate: f64, total: &[f64], cj: &[f64],
 }
 
 /// The costlier column groups a reader of the records wants; a group left out stays 0 in every record.
-/// `chains`: surp_row, surp_hand, bits_1s, hand_bits_1s, shapes_2s, shape_bits (the chord chains and the shape counts);
+/// `chains`: surp_row, surp_hand, bits_1s, hand_bits_1s (the chord chains); `shapes`: shapes_2s, shape_bits (the shape counts);
 /// `loads`: load_2 … load_120, all_8 … all_120, hold_30 (four exp a row).
 #[derive(Clone, Copy)]
 pub struct Need {
     pub chains: bool,
+    pub shapes: bool,
     pub loads: bool,
 }
 
 impl Need {
-    pub const ALL: Need = Need { chains: true, loads: true };
+    pub const ALL: Need = Need { chains: true, shapes: true, loads: true };
+
+    /// Whether records made with this hold every group `want` reads (a group left out stays 0, the rest are the same numbers).
+    pub fn holds(self, want: Need) -> bool {
+        (self.chains || !want.chains) && (self.shapes || !want.shapes) && (self.loads || !want.loads)
+    }
 
     /// What reading these columns takes.
     pub fn of(cols: &[usize]) -> Need {
         let any = |names: &[&str]| cols.iter().any(|&c| names.contains(&COLUMNS[c]));
-        Need { chains: any(&["surp_row", "surp_hand", "bits_1s", "hand_bits_1s", "shapes_2s", "shape_bits"]), loads: any(&["load_2", "load_8", "load_30", "load_120", "all_8", "all_30", "all_120", "hold_30"]) }
+        Need { chains: any(&["surp_row", "surp_hand", "bits_1s", "hand_bits_1s"]), shapes: any(&["shapes_2s", "shape_bits"]), loads: any(&["load_2", "load_8", "load_30", "load_120", "all_8", "all_30", "all_120", "hold_30"]) }
     }
 }
 
@@ -282,7 +288,7 @@ pub fn features_for(keys: usize, notes: &[Input], at: &dyn Fn(f64) -> (f64, f64)
         let mut surp_hand = [0f64; 2];
         for h in 0..2 {
             if row_hand[h] != 0 {
-                surp_hand[h] = if need.chains { hand_chain[h].step(prev_hand[h], row_hand[h]) } else { 0. };
+                surp_hand[h] = if need.chains { let z = hand_mask[h].trailing_zeros(); hand_chain[h].step(prev_hand[h] >> z, row_hand[h] >> z) } else { 0. };
                 hand_times[h].push_back(t);
                 while hand_times[h].front().is_some_and(|&x| x < t - 1. - EDGE) {
                     hand_times[h].pop_front();
@@ -305,12 +311,14 @@ pub fn features_for(keys: usize, notes: &[Input], at: &dyn Fn(f64) -> (f64, f64)
                     next[h] = (nt - t, (nm & row_hand[h]).count_ones(), (nm & !row_hand[h]).count_ones());
                 }
                 cursor[h] += 1;
-                if !need.chains {
+                if need.chains {
+                    hand_bits[h].push_back((t, surp_hand[h]));
+                    hand_sum[h] += surp_hand[h];
+                }
+                if !need.shapes {
                     continue;
                 }
                 hand_info[h].push_back((t, surp_hand[h], row_hand[h]));
-                hand_bits[h].push_back((t, surp_hand[h]));
-                hand_sum[h] += surp_hand[h];
                 let c = shape_seen[h].at(row_hand[h]);
                 shape_sum[h] += clog(*c + 1) - clog(*c);
                 shapes[h] += usize::from(*c == 0);
@@ -325,7 +333,8 @@ pub fn features_for(keys: usize, notes: &[Input], at: &dyn Fn(f64) -> (f64, f64)
         }
         // Order-0 entropy of the hand's shapes over the last 2 s: how many chords the hand must be ready for.
         let shape_stats: [(f64, f32, f32); 2] = std::array::from_fn(|h| {
-            if !need.chains {
+            // a group left out: its queue stays empty and reads 0
+            if !need.chains && !need.shapes {
                 return (0., 0., 0.);
             }
             while hand_bits[h].front().is_some_and(|x| x.0 < t - 1. - EDGE) {

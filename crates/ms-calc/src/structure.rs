@@ -69,6 +69,22 @@ pub fn np_percentile(a: &[f64], q: f64) -> f64 {
     }
 }
 
+/// The share of rows a hand can mash (families input `repeat`): rows inside a run of identical rows, a run of L counting
+/// (L − 2) / (`run` − 2) of its rows, in full from `run` on (BURDEN [st_3] repeats 21 % of its rows in pairs and threes, 3 % in runs
+/// of 8 or more; [fullplate] 75 % / 72 %: plan 2026-12-02, the user: "you can mash all the keys" on fullplate, not on st_3).
+/// `run` 0 = every row equal to the one before, the share of pairs.
+fn repeated_rows(masks: &[u32], run: f64) -> f64 {
+    if run <= 0.0 {
+        return masks.windows(2).filter(|w| w[0] == w[1]).count() as f64 / 1usize.max(masks.len() - 1) as f64;
+    }
+    let mut sum = 0.0;
+    for r in masks.chunk_by(|a, b| a == b) {
+        let len = r.len() as f64;
+        sum += len * ((len - 2.0) / (run - 2.0).max(1e-9)).clamp(0.0, 1.0);
+    }
+    sum / masks.len().max(1) as f64
+}
+
 /// `family`: the chart's `family_of` when the layout holds it.
 pub fn structure(chart: &Chart, rate: f64, rows: &[crate::demand::Row], family: Option<&str>, k: &Knobs) -> Dict {
     let mut d = Dict::new();
@@ -93,7 +109,7 @@ pub fn structure(chart: &Chart, rate: f64, rows: &[crate::demand::Row], family: 
         .windows(2)
         .map(|w| (w[0] & w[1]).count_ones() as f64 / w[0].count_ones().max(w[1].count_ones()) as f64)
         .collect();
-    let repeated = masks.windows(2).filter(|w| w[0] == w[1]).count() as f64 / 1usize.max(masks.len() - 1) as f64;
+    let repeated = repeated_rows(&masks, k.REPEAT_RUN);
     let runs = vibro_notes(chart, rate, k);
     let fast_count: usize = runs.iter().map(Vec::len).sum();
     let longest = runs.iter().map(|r| (heads[r[r.len() - 1]] - heads[r[0]]) / 1000.0 / rate).fold(0.0f64, f64::max);
@@ -338,4 +354,20 @@ pub fn family_of(chart: &Chart) -> String {
         h.update(v.to_le_bytes());
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()[..24].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repeated_rows;
+
+    #[test]
+    fn repeats_count_by_their_run_length() {
+        // pairs inside a changing pattern (st_3-like) against one chord held for a section (fullplate-like)
+        let pairs: Vec<u32> = (0..40).map(|i| [0b111_0111, 0b110_1111, 0b101_1111][(i / 2) % 3]).collect();
+        let held: Vec<u32> = (0..40).map(|i| if i < 32 { 0x7f } else { 1 << (i % 7) }).collect();
+        assert!((repeated_rows(&pairs, 0.0) - 20.0 / 39.0).abs() < 1e-12); // 0: the share of adjacent pairs, as before
+        assert_eq!(repeated_rows(&pairs, 8.0), 0.0);
+        assert!((repeated_rows(&held, 8.0) - 32.0 / 40.0).abs() < 1e-12);
+        assert!(repeated_rows(&held, 8.0) > repeated_rows(&pairs, 8.0) + 0.5);
+    }
 }

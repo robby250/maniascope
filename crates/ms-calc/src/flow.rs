@@ -86,19 +86,101 @@ pub fn joint_row(residual: &[f64], length_ms: f64, raw: f64, rate: f64, f: Flow,
     v.extend((0..DIRECT).map(|i| v[i] * r).collect::<Vec<_>>());
     v.extend((0..DIRECT).map(|i| v[i] * l).collect::<Vec<_>>());
     v.push(l);
-    v.extend(extra);
+    v.extend(&extra[..EXTRA.len()]);
     v.push(r); // log rate alone, after the extras: its curvature is a pair column (R11)
+    v.extend(&extra[EXTRA.len()..]);
     v
 }
 
 /// Mechanism inputs the old stages read (`modes`, `execution`, `gestures`) that the residual vector lacks, appended after
 /// the level so older joint bundles keep their column indices. The OD terms are the hit window's share of each mechanism.
 pub const EXTRA: [&str; 10] = ["od_rice", "od_ln", "od_jack", "wide_jacks", "endurance", "cj_endurance", "smooth_switch", "vibro_sustain", "vibro_locked", "window"];
+/// Inputs added after the log rate (so older bundles keep every index): `arm_share`, the notes' mean lag loss at the chart's raw
+/// rating (plan 2026-12-02: the families fit took the arm state's lift back as ordinary chordjack over-rating without it);
+/// `hole_walk`, the share of hole moves that walk on (demand::hole_walk_share; own 7K error rises with it). The switch strain is no
+/// input: it applies after the fit (model::final_from_base `mix_factor`; a `mix_share` input, gate hm10, clamped st_3 to the public edge).
+pub const TAIL: [&str; 50] = [
+    "arm_share", "hole_walk",
+    // W4 (plan 2026-12-04, `rich_inputs`): how each skill's difficulty is spread over the chart (ln of its bins' 50/90/99th
+    // percentile and max level over its rating), the hardest 10/30/60 s against the overall, the spread of 10 s sections,
+    // the longest and usual chord/column/repeat runs and shape counts, and the population net's reading of the bins
+    "sp_total_50", "sp_total_90", "sp_total_99", "sp_total_max", "sp_stream_50", "sp_stream_90", "sp_stream_99", "sp_stream_max",
+    "sp_jumpstream_50", "sp_jumpstream_90", "sp_jumpstream_99", "sp_jumpstream_max", "sp_handstream_50", "sp_handstream_90", "sp_handstream_99", "sp_handstream_max",
+    "sp_chordjack_50", "sp_chordjack_90", "sp_chordjack_99", "sp_chordjack_max", "sp_jackspeed_50", "sp_jackspeed_90", "sp_jackspeed_99", "sp_jackspeed_max",
+    "sp_ln_50", "sp_ln_90", "sp_ln_99", "sp_ln_max", "sp_technical_50", "sp_technical_90", "sp_technical_99", "sp_technical_max",
+    "win_10", "win_30", "win_60", "sec_cv",
+    "run_chord_max", "run_chord_90", "run_col_max", "run_col_90", "run_rep_max", "run_rep_90", "shapes_max", "shapes_90",
+    "net_50", "net_90", "net_max", "net_far",
+];
+
+/// The skills whose spread `rich_inputs` reads ("total" is the overall's series).
+pub const SPREAD: [&str; 8] = ["total", "stream", "jumpstream", "handstream", "chordjack", "jackspeed", "ln", "technical"];
+
+/// W4 inputs of a chart-rate (names as in TAIL), from the pass's per-bin series, judgements per bin, ratings, the notes'
+/// records (run columns; None: 0) and the population net's bins with its rating θ (None: 0). Levels are `skills::local_levels`
+/// at LOCAL_WINDOW over the bins holding notes; every value is a ln ratio or ln(1 + count), so 0 is "as the rating says".
+pub fn rich_inputs(
+    series: &dyn Fn(&str) -> Option<(Vec<f64>, f64)>, notes: &[f64], overall: f64, records: Option<&[[f32; crate::notefeat::W]]>,
+    net: Option<(&crate::notenet::Bins, f64, f64)>, k: &crate::params::Knobs,
+) -> Vec<(&'static str, f64)> {
+    let mut out: Vec<(&'static str, f64)> = Vec::new();
+    let q = |v: &mut Vec<f64>, p: f64| -> f64 {
+        if v.is_empty() { return 0. }
+        v.sort_by(f64::total_cmp);
+        v[((v.len() - 1) as f64 * p).round() as usize]
+    };
+    let ln_over = |x: f64, r: f64| if x > 0. && r > 0. { (x / r).ln() } else { 0. };
+    let names = &TAIL[2..];
+    let mut at = 0;
+    let kept = |family: f64, v: f64| if k.RICH_DROP == family { 0. } else { v };
+    for skill in SPREAD {
+        let (vals, rating) = series(skill).unwrap_or_default();
+        let mut lv: Vec<f64> = crate::skills::local_levels(&vals, k.LOCAL_WINDOW, k).into_iter().zip(notes).filter(|(l, n)| **n > 0. && *l > 0.).map(|(l, _)| l).collect();
+        for p in [0.5, 0.9, 0.99, 1.0] {
+            out.push((names[at], kept(1., ln_over(q(&mut lv, p), rating))));
+            at += 1;
+        }
+    }
+    let total = series("total").map(|s| s.0).unwrap_or_default();
+    for w in [10.0, 30.0, 60.0] {
+        let top = crate::skills::local_levels(&total, w, k).into_iter().fold(0f64, f64::max);
+        out.push((names[at], kept(2., ln_over(top, overall))));
+        at += 1;
+    }
+    // sections: non-overlapping 10 s spans with notes, their mean demand's level
+    let span = 1usize.max((10.0 / k.BIN) as usize);
+    let sec: Vec<f64> = total.chunks(span).zip(notes.chunks(span)).filter(|(_, n)| n.iter().sum::<f64>() > 0.)
+        .map(|(t, _)| crate::skills::star(k.SCALE * (t.iter().sum::<f64>() / t.len() as f64).max(0.).sqrt() / k.LOCAL_TOL, k)).collect();
+    let mean = sec.iter().sum::<f64>() / sec.len().max(1) as f64;
+    let sd = (sec.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / sec.len().max(1) as f64).sqrt();
+    out.push((names[at], kept(3., if mean > 0. { sd / mean } else { 0. })));
+    at += 1;
+    let col = |n: &str| crate::notefeat::COLUMNS.iter().position(|c| *c == n).expect("a notefeat column");
+    for c in ["chord_run", "col_run", "rep_run", "shapes_2s"] {
+        let c = col(c);
+        let mut v: Vec<f64> = records.map_or_else(Vec::new, |r| r.iter().map(|r| f64::from(r[c]).max(0.)).collect());
+        out.push((names[at], kept(4., q(&mut v, 1.0).ln_1p())));
+        out.push((names[at + 1], kept(4., q(&mut v, 0.9).ln_1p())));
+        at += 2;
+    }
+    match net {
+        Some((b, theta, far)) => {
+            let mut v: Vec<f64> = b.d.iter().map(|d| f64::from(*d) - theta).collect();
+            for p in [0.5, 0.9, 1.0] {
+                out.push((names[at], q(&mut v, p)));
+                at += 1;
+            }
+            out.push((names[at], if far.is_finite() { far } else { 0. }));
+        }
+        None => names[at..].iter().for_each(|n| out.push((n, 0.))),
+    }
+    out
+}
 
 /// `window`: log of the great window's width against OD 8's, (64 − 3·OD) ms (lazer's mania windows don't scale with rate).
 /// Wider windows make every pattern easier to hit accurately; it was 7K's `score_units` term only.
 pub fn extra_inputs(calibration: &[f64], execution: &crate::val::Dict, od: f64) -> Vec<f64> {
-    EXTRA.iter().map(|name| match (*name, crate::model::FEATURES.iter().position(|f| f == name)) {
+    EXTRA.iter().chain(&TAIL).map(|name| match (*name, crate::model::FEATURES.iter().position(|f| f == name)) {
         ("window", _) => ((64. - 3. * od.clamp(0., 10.)) / 40.).ln(),
         (_, Some(i)) => calibration.get(i).copied().unwrap_or(0.),
         (_, None) => execution.fget(name, 0.),
@@ -120,6 +202,8 @@ pub fn extended(row: &[f64], spec: &serde_json::Value) -> Vec<f64> {
 
 /// `extended` with the products built from `pin` (the app pins the level inside the fitted range, see `joint_shift`).
 pub fn extended_with(row: &[f64], pin: &[f64], spec: &serde_json::Value) -> Vec<f64> {
+    // the TAIL inputs go after every built column too, so a bundle fitted before them keeps its column indices
+    let (row, tail) = row.split_at(row.len().saturating_sub(TAIL.len()));
     let mut out = row.to_vec();
     let pair = |v: &serde_json::Value| (v[0].as_f64().unwrap_or(0.), v[1].as_f64().unwrap_or(0.));
     for step in spec["arms"].as_array().into_iter().flatten() {
@@ -133,6 +217,7 @@ pub fn extended_with(row: &[f64], pin: &[f64], spec: &serde_json::Value) -> Vec<
     if let Some(t) = spec["dominant"].as_f64() {
         out.extend(row[..crate::model::SR_SKILLS.len()].iter().map(|v| (v - t).max(0.)));
     }
+    out.extend(tail);
     out
 }
 
@@ -578,6 +663,34 @@ fn order(chart: &Chart, rows: &[crate::demand::Row], centre_left: bool, k: &Knob
 mod tests {
     use super::*;
 
+    #[test]
+    fn rich_inputs_read_spread_windows_and_runs_and_are_named_as_the_tail() {
+        let k = crate::params::Knobs::default();
+        let notes = vec![2.0; 400];
+        let even = vec![10.0; 400];
+        let spiky: Vec<f64> = (0..400).map(|i| if i % 40 < 6 { 40.0 } else { 5.0 }).collect();
+        let read = |t: &Vec<f64>| -> Vec<(&'static str, f64)> {
+            let r = crate::skills::rating(t, &crate::skills::Judged::with(notes.clone(), Vec::new()), 7, &k);
+            rich_inputs(&|n: &str| (n == "total").then(|| (t.clone(), r)), &notes, r, None, None, &k)
+        };
+        let (e, s) = (read(&even), read(&spiky));
+        assert_eq!(e.iter().map(|x| x.0).collect::<Vec<_>>(), TAIL[2..].to_vec());
+        let get = |v: &[(&str, f64)], n: &str| v.iter().find(|x| x.0 == n).unwrap().1;
+        // an even chart's bins all sit where its rating does; a spiky one's top bins far over it, its sections apart
+        assert!(get(&s, "sp_total_max") > get(&e, "sp_total_max") + 0.2, "{} {}", get(&s, "sp_total_max"), get(&e, "sp_total_max"));
+        assert!(get(&s, "win_10") > get(&e, "win_10") && get(&s, "sec_cv") >= get(&e, "sec_cv"));
+        // no records, no net, a missing skill: zeros
+        assert_eq!(get(&s, "run_chord_max"), 0.0);
+        assert_eq!(get(&s, "net_far"), 0.0);
+        assert_eq!(get(&s, "sp_chordjack_max"), 0.0);
+        // group ablation: a dropped family reads 0, the others as before
+        let r = crate::skills::rating(&spiky, &crate::skills::Judged::with(notes.clone(), Vec::new()), 7, &k);
+        let dropped = rich_inputs(&|n: &str| (n == "total").then(|| (spiky.clone(), r)), &notes, r, None, None, &crate::params::Knobs { RICH_DROP: 2.0, ..k.clone() });
+        assert_eq!(get(&dropped, "win_10"), 0.0);
+        assert_eq!(get(&dropped, "sp_total_max"), get(&s, "sp_total_max"));
+        assert_eq!(get(&dropped, "sec_cv"), get(&s, "sec_cv"));
+    }
+
     fn flow(c: &Chart, rate: f64) -> Flow {
         super::flow(c, rate, &Knobs::default())
     }
@@ -590,12 +703,14 @@ mod tests {
     /// level² reads the level pinned at its fitted edge (Iota past Theta), the level column itself is clamped as before.
     #[test]
     fn products_read_the_level_inside_its_fitted_range() {
-        let model = serde_json::json!({"spec": {"pairs": [[LEVEL, LEVEL]]}, "columns": [LEVEL, LEVEL + 1], "low": [0., 0.], "high": [1.38, 9.],
+        // a full row (level, extras, log rate, TAIL): the pair is built after the log rate, before the TAIL inputs
+        let pair = LEVEL + 2 + EXTRA.len();
+        let model = serde_json::json!({"spec": {"pairs": [[LEVEL, LEVEL]]}, "columns": [LEVEL, pair], "low": [0., 0.], "high": [1.38, 9.],
                                        "mean": [0., 0.], "sd": [1., 1.], "coeff": [0., -0.1], "limit": 9.});
         let at = |l: f64| {
-            let mut row = vec![0.; LEVEL + 1];
+            let mut row = vec![0.; pair + TAIL.len()];
             row[LEVEL] = l;
-            crate::model::joint_shift(&model, &row)
+            crate::model::joint_shift(&model, None, 7., &row)
         };
         assert_eq!(at(1.5), at(1.38));
         assert!((at(1.2) + 0.1 * 1.44).abs() < 1e-12);

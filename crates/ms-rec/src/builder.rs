@@ -29,7 +29,7 @@ fn invert_tag(client: &str) -> &'static str {
 
 /// The Inverse mod skill is picked on this tab.
 fn wants_invert(r: &Request) -> bool {
-    r.mode == "skills" && skills::normalize(&r.selected_skills).iter().any(|k| k == skills::INVERT_MOD)
+    r.mode == "skills" && skills::picked(&r.selected_skills, skills::INVERT_MOD)
 }
 
 /// A chart's 1× rating under Invert from its own: ln inverted = a + b·ln source per keymode, fitted on 38k pairs the
@@ -56,11 +56,13 @@ fn invert_inst(source: &Inst, sha: &str, md5: String, tag: &str) -> Inst {
 /// A catalogue chart's bytes: a convert not yet imported from its kept copy, an Invert chart built from its source, else its
 /// file (`root`: the client's store).
 pub(crate) fn chart_bytes(db: &Db, inst: &Inst, root: &std::path::Path) -> Option<Vec<u8>> {
-    if inst.convert_of.is_some() && !inst.installed {
-        return crate::converts::bytes(inst, root);
-    }
+    // Invert first: an Invert chart of a convert carries the convert's `convert_of` (user 2026-12-01: ROKINA Schwerkraft
+    // [Beginner (7K to 10K)] under Invert was rated as the plain convert, 0.47 against 5.29, forecast 99.2 %, played 86.4 %)
     if inst.invert_of.is_some() {
         return crate::modcharts::bytes(db, &inst.sha256);
+    }
+    if inst.convert_of.is_some() && !inst.installed {
+        return crate::converts::bytes(inst, root);
     }
     inst.path.clone().or_else(|| ms_data::paths::local_file(&inst.sha256, root)).and_then(|p| std::fs::read(p).ok())
 }

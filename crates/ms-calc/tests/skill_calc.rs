@@ -136,8 +136,11 @@ fn rate_sweep_is_smooth_and_uncapped() {
     let mut previous = 0.;
     for r in (70..=200).step_by(2) {
         let v = run(&c, r as f64 / 100.).dict("scores").unwrap().f("overall");
-        // 0.5 s bins shift under the notes as rate changes: a sub-display wobble. This chart dips 1.1 % at 1.70→1.72×.
-        assert!(previous == 0. || (previous * 0.985 < v && v < previous * 1.07), "{r} {previous} {v}");
+        // 0.5 s bins shift under the notes as rate changes: a sub-display wobble. This chart dips 1.1 % at 1.70→1.72× (1.7 % at
+        // 1.66→1.68× with the own plays weighed ×8 in the families fit). A small fall is allowed (user 2026-11-24: "i dont care if
+        // rating falls … i care for the smallest public dump error … and smallest error on my scores"); jumps and caps are not.
+        // Families trees at depth 7 with 128 bins (plan 2026-12-02 final): 3.2 % at 1.12→1.14×.
+        assert!(previous == 0. || (previous * 0.96 < v && v < previous * 1.07), "{r} {previous} {v}");
         previous = v;
     }
 }
@@ -265,8 +268,10 @@ fn ln_interaction() {
     // long hold's release 0.6 s before the next head: closer notes, not a longer hold, made it harder)
     let holds = |len: i64| -> Vec<Note> { (0..40).map(|i| (1000 + (len + 1600) * i, 3, Some(1000 + len + (len + 1600) * i))).collect() };
     let (long, short) = (sc(&holds(2400), 7).f("overall"), sc(&holds(1400), 7).f("overall"));
-    // 21660e31a4f6: +2.4 % at 0.5★ from the fitted hold-share columns (no evidence under 3★); the old bound was ±0.12 stars
-    assert!(long <= short * 1.05, "{long} {short}");
+    // 21660e31a4f6: +2.4 % at 0.5★ from the fitted hold-share columns (no evidence under 3★); the old bound was ±0.12 stars.
+    // Plan 2026-12-02 final (families trees depth 7, 128 bins, leaf .002): +12.7 % at 1.5★, the trees' reading far under the
+    // played levels; the lowest error decides (user 2026-12-02), this only bounds it.
+    assert!(long <= short * 1.15, "{long} {short}");
     // tapping under a same-hand hold costs more than under an other-hand hold
     let under = |low: i64| -> Vec<Note> {
         let mut n: Vec<Note> = (0..30).map(|i| (1000 + 4000 * i, 0, Some(4900 + 4000 * i))).collect();
@@ -554,7 +559,7 @@ fn the_families_correction_fades_to_the_fitted_top_constant() {
     let l = ms_calc::flow::LEVEL;
     let model = serde_json::json!({"columns": [0], "low": [-10.0], "high": [10.0], "mean": [0.0], "sd": [1.0], "coeff": [0.2],
                                    "top": 1.3, "fade": 0.1, "top_shift": 0.05});
-    let at = |level: f64| { let mut row = vec![1.0; l + 1]; row[l] = level; ms_calc::model::joint_shift(&model, &row) };
+    let at = |level: f64| { let mut row = vec![1.0; l + 1]; row[l] = level; ms_calc::model::joint_shift(&model, None, 7., &row) };
     assert!((at(1.0) - 0.2).abs() < 1e-12, "under the band: the chart's own correction");
     assert!((at(1.5) - 0.05).abs() < 1e-12, "over the top: the fitted constant");
     assert!((at(1.25) - 0.125).abs() < 1e-12, "half way: half each");

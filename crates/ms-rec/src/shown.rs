@@ -11,7 +11,7 @@ mod tests {
         for k in 4..=10 {
             assert!((1..300).all(|i| super::stars(k, i as f64 / 5.) < super::stars(k, i as f64 / 5. + 0.2)), "{k}K rises with the rating");
         }
-        // moves with each calc's fitted scale (21660e31a4f6: LN_BASE 30 raised 7K units, 5.16 → 4.92)
-        assert!((super::stars(7, 6.7) - 4.92).abs() < 0.2, "{}", super::stars(7, 6.7));
+        // moves with each calc's fitted scale (21660e31a4f6: LN_BASE 30 raised 7K units, 5.16 → 4.92; 1697b93698dc, the arm state + families trees: 4.54)
+        assert!((super::stars(7, 6.7) - 4.54).abs() < 0.2, "{}", super::stars(7, 6.7));
     }
 }

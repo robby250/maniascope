@@ -75,6 +75,22 @@ pub fn restore_invert_flags(db: &Db) -> Result<usize> {
     Ok(fixed)
 }
 
+/// Invert charts of converts lose their stored ratings and their registration, once: `builder::chart_bytes` read a convert's
+/// own bytes for them (2026-12-01), so every rate analysed after indexing rated the plain convert. Indexing makes them again.
+pub fn drop_convert_invert_ratings(db: &Db) -> Result<usize> {
+    const DONE: &str = "convert_invert_ratings_dropped";
+    if ms_data::store::kv_get(db, DONE).is_some() {
+        return Ok(0);
+    }
+    let tx = db.unchecked_transaction()?;
+    // driven from mod_charts into the key index: per feats row (EXISTS) it scanned mod_charts 300,228 times and never ended (G835LX 2026-12-02)
+    tx.execute("DELETE FROM feats WHERE key IN (SELECT f.key FROM mod_charts m JOIN converts c ON c.sha = m.source JOIN feats f ON f.key >= m.sha || '@' AND f.key < m.sha || 'A')", [])?;
+    let gone = tx.execute("DELETE FROM mod_charts WHERE source IN (SELECT sha FROM converts)", [])?;
+    ms_data::store::kv_set(&tx, DONE, &serde_json::json!(gone))?;
+    tx.commit()?;
+    Ok(gone)
+}
+
 /// The modded-chart files earlier versions wrote (`<rec>/mods`), removed once.
 pub fn remove_old_files() {
     let dir = ms_data::paths::rec_dir().join("mods");
@@ -129,5 +145,21 @@ mod tests {
         let back: Vec<u8> = db.query_row("SELECT data FROM feats WHERE key=?", [format!("{sha}@1.000|x")], |r| r.get(0)).unwrap();
         assert!(matches!(ms_data::codec::decode(&back), Ok(ms_calc::val::Val::Dict(f)) if f.fget("invert", 0.) == 1.));
         assert_eq!(restore_invert_flags(&db).unwrap(), 0, "once");
+    }
+
+    #[test]
+    fn invert_ratings_of_converts_are_dropped_once() {
+        let dir = crate::testkit::sandbox().join("modconvert");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = ms_data::store::connect(&dir.join("rec.db")).unwrap();
+        db.execute("INSERT INTO converts (source_sha, target, sha) VALUES ('src', 10, 'conv')", []).unwrap();
+        for (sha, source) in [("inv", "conv"), ("own", "native")] {
+            db.execute("INSERT INTO mod_charts VALUES (?, ?, 'IN', 'm')", [sha, source]).unwrap();
+            db.execute("INSERT INTO feats VALUES (?, x'00')", [format!("{sha}@1.000|c")]).unwrap();
+        }
+        assert_eq!(drop_convert_invert_ratings(&db).unwrap(), 1);
+        let left: Vec<String> = db.prepare("SELECT key FROM feats").unwrap().query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+        assert_eq!(left, ["own@1.000|c"], "a native source's Invert ratings stay");
+        assert_eq!(drop_convert_invert_ratings(&db).unwrap(), 0, "once");
     }
 }

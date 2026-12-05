@@ -55,7 +55,7 @@ pub struct Ui {
     pub skill_avoid: HashMap<String, f64>,
     pub skill_other: f64,
     pub skill_by_count: bool, // skill shares follow map counts (else the sliders alone)
-    pub skill_on_top: bool,   // a skill's share on top of its maps among the other maps (`skills::shares`)
+    pub skill_on_top: bool,   // a skill also keeps its maps' part of the other maps' share (`choices::Shares::on_top`)
     pub nps_focus: f64,
     pub web_bias: HashMap<String, f64>,
     pub web_weighted: HashMap<String, bool>,

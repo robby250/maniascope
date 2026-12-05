@@ -103,7 +103,8 @@ fn self_test() -> i32 {
     let chart = ms_calc::chart::parse(data).expect("self-test chart");
     let prm = ms_calc::features::standard_params();
     let res = ms_calc::compute::compute(&chart, 1., true, &prm).expect("analysis");
-    let overall = res.dict("scores").expect("scores").f("overall");
+    // shown stars (osu!'s scale, `anchor`): the internal rating's scale moves with every calibration (22.8 at 722a47eeb209)
+    let overall = ms_calc::card::shown_stars(&res);
     assert!(1. < overall && overall < 20., "{overall}");
     assert!(ms_rec::dans::tiers("7K Regular").is_some(), "dan table missing or built by another calculator");
     println!("self-test OK {} {overall:.2}", ms_rec::engine::CALC_ID);

@@ -8,6 +8,7 @@ pub mod imports;
 pub mod lazer_index;
 pub mod paths;
 pub mod pickle;
+pub mod priority;
 pub mod public;
 pub mod pyjson;
 pub mod realm;

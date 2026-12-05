@@ -1179,6 +1179,7 @@ pub struct Fit {
     pub far: HashMap<i64, (f64, f64)>, // keys → (centre, slope) on the chart's curve over ability (`note_far`)
     pub centre: HashMap<i64, f64>, // the own plays' usual ln loss on the model scale (recency-weighted): `PredModel::blend` stretches about it
     pub recent: HashMap<i64, (Vec<f64>, Vec<f64>, Vec<f64>)>,
+    pub ptree: Vec<ms_calc::forest::Tree>, // W6 personal trees (`personal_trees`), empty when off or when cross-validation keeps none
     pub session_validation: SessionReport,
     pub aff: HashMap<String, (f64, f64)>,
     pub rate_aff: HashMap<String, Vec<(f64, f64, f64)>>,
@@ -1215,6 +1216,66 @@ fn steepness(lr: &[f64], u: &[f64], w: &[f64], ridge: f64) -> Option<(f64, f64)>
     let centre = lr.iter().zip(w).map(|(l, x)| x * l).sum::<f64>() / sw;
     let (sxy, sxx) = lr.iter().zip(u).zip(w).fold((0., 0.), |(a, b), ((l, u), x)| (a + x * (l - centre) * u, b + x * (l - centre).powi(2)));
     Some((centre, sxy / (sxx + ridge * sw)))
+}
+
+/// W6 personal (plan 2026-12-02): boosted trees on what the level, steepness, shape and recent form leave (`u`, cleaned in
+/// place), over the population trees' inputs with the keymode appended (`Consts::tree_inputs`, the runtime's
+/// `PredModel::ptree_shift`), pooled over the keymodes with at least MS_PTREE_MIN rows. The tree count is chosen on the
+/// latest quarter of the rows held out (fit on the earlier ones); none when no count beats 0. MS_PTREE = the most
+/// trees (unset/0 = off), MS_PTREE_DEPTH / _LR / _LEAF their shape.
+fn ptree_env() -> Option<(crate::forest_fit::Opts, usize)> {
+    let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let most = env("MS_PTREE", 0.) as usize;
+    let d = crate::forest_fit::Opts::default();
+    (most > 0).then(|| (crate::forest_fit::Opts { trees: most, depth: env("MS_PTREE_DEPTH", 3.) as usize, learn: env("MS_PTREE_LR", 0.05), min_leaf: env("MS_PTREE_LEAF", 0.02), subsample: 1., ..d },
+                        env("MS_PTREE_MIN", 200.) as usize))
+}
+
+fn personal_trees(c: &Consts, rows: &[Row], feats: &[Feats], levels: &HashMap<i64, f64>, u: &mut [f64], w: &[f64], cfg: Option<(crate::forest_fit::Opts, usize)>) -> Vec<ms_calc::forest::Tree> {
+    let Some((opts, min)) = cfg else { return Vec::new() };
+    let most = opts.trees;
+    let mut count: HashMap<i64, usize> = HashMap::default();
+    rows.iter().for_each(|r| *count.entry(r.keys).or_insert(0) += 1);
+    let s: Vec<usize> = (0..rows.len()).filter(|&i| count[&rows[i].keys] >= min && levels.contains_key(&rows[i].keys)).collect();
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let x: Vec<Vec<f64>> = s.iter().map(|&i| {
+        let mut x = c.tree_inputs(&feats[rows[i].f], levels[&rows[i].keys]);
+        x.push(rows[i].keys as f64);
+        x
+    }).collect();
+    let y: Vec<f64> = s.iter().map(|&i| u[i]).collect();
+    let ws: Vec<f64> = s.iter().map(|&i| w[i]).collect();
+    // held out: the latest HOLD share of the rows, as the forecast is used (alternating play days kept neighbouring days' form
+    // on both sides: the day-fold CV chose 80–280 trees at 3–6 % lower held-out loss and the walk-forward audit stayed neutral)
+    const HOLD: f64 = 0.25;
+    let mut ts: Vec<f64> = s.iter().map(|&i| rows[i].t).collect();
+    ts.sort_by(f64::total_cmp);
+    let cut = ts[((1. - HOLD) * ts.len() as f64) as usize];
+    let late: Vec<bool> = s.iter().map(|&i| rows[i].t >= cut).collect();
+    let ones = vec![1.; s.len()];
+    let fit = |w: &[f64], o: &crate::forest_fit::Opts| crate::forest_fit::boost(&x, w, &ones, &|p: &[f64]| y.iter().zip(p).map(|(y, p)| y - p).collect(), o, &std::sync::Arc::new(Vec::new()));
+    let mut loss = vec![0.; most + 1];
+    let trees = fit(&ws.iter().zip(&late).map(|(w, &l)| if l { 0. } else { *w }).collect::<Vec<_>>(), &opts);
+    for j in (0..s.len()).filter(|&j| late[j]) {
+        let mut acc = 0.;
+        for (t, l) in loss.iter_mut().enumerate() {
+            if t > 0 {
+                acc += trees.get(t - 1).map_or(0., |tr| tr.eval(&x[j]));
+            }
+            *l += ws[j] * (y[j] - acc).powi(2);
+        }
+    }
+    let best = (0..=most).min_by(|&a, &b| loss[a].total_cmp(&loss[b])).unwrap_or(0);
+    if best == 0 {
+        return Vec::new();
+    }
+    let trees = fit(&ws, &crate::forest_fit::Opts { trees: best, ..opts });
+    for (j, &i) in s.iter().enumerate() {
+        u[i] -= trees.iter().map(|t| t.eval(&x[j])).sum::<f64>();
+    }
+    trees
 }
 
 /// recommend.Personal.__init__ on the kept evidence rows.
@@ -1389,6 +1450,8 @@ pub fn personal_fit(c: &Consts, mut rows: Vec<Row>, feats: &[Feats], now: f64, l
         out.recent.insert(k, (rm, rs, fit.beta));
     }
 
+    out.ptree = personal_trees(c, &rows, feats, levels, &mut u, &(0..n).map(|i| w[i] * w_rec[i]).collect::<Vec<_>>(), ptree_env());
+
     // Historical session condition is not a permanent property of a chart: the target chart is left out of
     // its own context, and retries in one session are one block of affinity evidence.
     let (context, session_ids, ctx) = session_context(c, &rows, feats, &u);
@@ -1475,6 +1538,32 @@ mod tests {
     fn row(chart: &str, rate: f64, ts: f64, rd: bool) -> Row {
         Row { keys: 7, y: 0., base: 0., t: 300., ts, public: false, local: true, rd, completed: true, chart: chart.into(),
               rate, rate3: round_digits(rate, 3), best: Best::None, family: chart.into(), f: 0 }
+    }
+
+    #[test]
+    fn personal_trees_find_a_planted_interaction_and_keep_none_on_noise() {
+        let c = Consts::standard();
+        let feats: Vec<Feats> = [("chordjack", 5.), ("chordjack", 7.5), ("stream", 5.), ("stream", 7.5)].iter().map(|&(skill, stars)| {
+            let mut f = Feats::bare(7, stars, 8., &c);
+            f.sk[c.idx[skill]] = 1.;
+            f
+        }).collect();
+        let levels: HashMap<i64, f64> = [(7, 6f64.ln())].into_iter().collect();
+        let mut seed = 3u64;
+        let mut noise = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.1 };
+        let rows: Vec<Row> = (0..480).map(|i| Row { t: 299. + (i / 12) as f64 / 30.4375, f: i % 4, ..row("x", 1., 0., false) }).collect();
+        let cfg = || Some((crate::forest_fit::Opts { trees: 200, depth: 3, learn: 0.05, min_leaf: 0.02, subsample: 1., ..Default::default() }, 200));
+        // hard chordjack plays sit .3 under what the linear terms leave; every other chart is noise
+        let mut u: Vec<f64> = rows.iter().map(|r| if r.f == 1 { -0.3 } else { 0. } + noise()).collect();
+        let trees = personal_trees(&c, &rows, &feats, &levels, &mut u, &vec![1.; rows.len()], cfg());
+        let shift = |f: &Feats| { let mut x = c.tree_inputs(f, levels[&7]); x.push(7.); trees.iter().map(|t| t.eval(&x)).sum::<f64>() };
+        assert!(shift(&feats[1]) < -0.2, "planted {}", shift(&feats[1]));
+        assert!([0, 2, 3].iter().all(|&j| shift(&feats[j]).abs() < 0.08), "{:?}", (0..4).map(|j| shift(&feats[j])).collect::<Vec<_>>());
+        let mut flat: Vec<f64> = rows.iter().map(|_| noise()).collect();
+        let kept = personal_trees(&c, &rows, &feats, &levels, &mut flat, &vec![1.; rows.len()], cfg());
+        let on_noise: Vec<f64> = (0..4).map(|j| { let mut x = c.tree_inputs(&feats[j], levels[&7]); x.push(7.); kept.iter().map(|t| t.eval(&x)).sum::<f64>() }).collect();
+        assert!(on_noise.iter().all(|s| s.abs() < 0.01), "noise moved a chart: {on_noise:?} ({} trees)", kept.len());
+        assert!(personal_trees(&c, &rows, &feats, &levels, &mut u.clone(), &vec![1.; rows.len()], None).is_empty(), "off");
     }
 
     #[test]

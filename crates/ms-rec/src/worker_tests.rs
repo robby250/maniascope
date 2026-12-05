@@ -159,7 +159,7 @@ fn a_local_queue_rechecks_readiness_after_a_prediction_refresh_and_pp_does_not()
     let fits = |c: &Pick| {
         let rec = l.w.rec.as_ref().unwrap();
         let f = c.f.as_ref().unwrap();
-        rec.model().eligible(&rec.predict(f, c.md5.as_ref().unwrap(), None, 1., &n).unwrap().shown, n.target, n.view.warm_flag)
+        rec.model().eligible(&rec.predict(f, c.md5.as_ref().unwrap(), None, 1., &n).unwrap().shown, n.target)
     };
     let want: Vec<String> = rows.iter().filter(|c| fits(c)).filter_map(|c| c.sha.clone()).collect();
     assert!(!want.is_empty() && want.len() < rows.len(), "{}", want.len());
@@ -652,6 +652,24 @@ fn after_a_play_only_the_current_pick_re_aims_its_rate_at_the_target() {
     assert_eq!(l.w.targets["nps"].rate, now.rate);
     assert!(l.rx.try_iter().any(|m| matches!(m, Out::Target { c: Some(c), .. } if c.rate == now.rate)));
     assert_eq!(l.w.playlists["nps"].iter().map(|c| (c.identity(), c.rate)).collect::<Vec<_>>(), rest, "the rest of the list keeps its offers");
+}
+
+/// User 2026-11-30: Next opened the list's 1.19× (~96.0 % when the list was built), 94.0 % by the time it was picked.
+#[test]
+fn a_pick_the_window_already_opened_is_re_aimed_with_the_newest_results() {
+    let mut l = live("opened", 240, busy(false));
+    let list = fresh_list(&mut l);
+    let mut pick = list.iter().find(|c| c.rate + 0.3 <= builder::DEFAULT_RATES.1).cloned().expect("a pick with room to speed up");
+    pick.rate = ((pick.rate + 0.3) * 100.).round() / 100.; // a list rate the newest results no longer support
+    pick.var = crate::catalog::rate_label(pick.rate);
+    pick.f = None; // a row restored from the list's cache after a restart (user 2026-11-30: Bookmaker kept its old 1.04×)
+    let sent = Done { copy: None, msg: String::new(), sent: true, unavailable: false };
+    l.w.t_next(false, Some("nps".into()), None, Some(Box::new(pick.clone())), Some(sent), None, l.w.selection_id + 1).unwrap();
+    let n = l.w.session().unwrap();
+    let target = l.w.rec.as_ref().unwrap().model().central_target(n.target, n.view.warm_flag);
+    let now = l.w.target.clone().unwrap();
+    assert_ne!(now.rate, pick.rate);
+    assert!((now.pred.acc_mid - target).abs() <= 0.002, "{:.2}× predicts {:.4}, target {target:.4}", now.rate, now.pred.acc_mid);
 }
 
 #[test]

@@ -509,6 +509,7 @@ pub struct Shares {
     pub sliders: [f64; 2], // website, converts (`stream_odds`)
     pub weighted: [bool; 2],
     pub pp_every: usize, // one PP turn in this many; 0: none
+    pub on_top: bool,    // a picked skill also keeps its maps' part of the other maps' share, per keymode (`skills::Tuning::on_top`)
 }
 
 /// A keymode, or a skill or stream inside one.
@@ -594,7 +595,19 @@ pub fn deal(pool: &[Tags], shares: &Shares, ledger: &[Tags], queue: &[Option<Tag
         let even = |n: &str| learning.contains(&n) || n == crate::skills::INVERT_MOD;
         let raw: Vec<f64> = names.iter().zip(&counts).map(|(n, c)| if n.is_empty() || key_share <= 0. || even(n) { slider(n) } else { slider(n) * c / maps[n] / key_share }).collect();
         let picked: f64 = names.iter().zip(&raw).filter(|(n, _)| !n.is_empty()).map(|(_, r)| r).sum();
-        let raw = names.iter().zip(&raw).map(|(n, r)| if n.is_empty() && shares.skills.is_some() { (1. - picked).max(0.) } else { *r }).collect();
+        let rest = (1. - picked).max(0.);
+        // On top (user 2026-11-28: chordjack at 5 % gave fewer chordjack maps than none ticked): the other maps' share here is
+        // dealt over this keymode's maps, so each picked skill also keeps its maps' part of it. Per keymode (user 2026-11-29: 4K
+        // chordjack's part taken over every keymode's maps left 4K no other map). Invert and learning slots get no part.
+        let counted = |n: &str| n.is_empty() || !even(n);
+        let here: f64 = names.iter().zip(&counts).filter(|(n, _)| counted(n)).map(|(_, c)| c).sum();
+        let top = shares.on_top && shares.skills.is_some() && slider("") > 0. && here > 0.;
+        let raw = names.iter().zip(&counts).zip(&raw).map(|((n, c), r)| match (n.is_empty() && shares.skills.is_some(), top && counted(n)) {
+            (true, true) => rest * c / here,
+            (true, false) => rest,
+            (false, true) => r + rest * c / here,
+            (false, false) => *r,
+        }).collect();
         let mut skills = slots(raw);
         skills.iter_mut().zip(&names).for_each(|(s, n)| s.on = slider(n) > 0.);
         let odds = stream_odds(shares.sliders, shares.weighted, &streams);
@@ -901,6 +914,20 @@ mod deal_tests {
         let few = [rows(2, 4, "vibro", REAL), rows(5, 4, "", REAL)].concat();
         let list: Vec<&str> = deal(&few, &Shares { skills: skills(&[("vibro", 1.), ("", 0.)]), ..Shares::default() }, &[], &vec![None; 4]).into_iter().map(|i| few[i].skill.as_str()).collect();
         assert_eq!(list, ["vibro", "vibro", "", ""]);
+    }
+
+    /// User 2026-11-29 ("not a single non-chordjack non-vibro non-inverse 4K map"): 4K Chordjack 5 % on top, 4K Vibro and Invert
+    /// 9 % each, 4K 31 % of the list. Chordjack's part of the other maps was taken over every keymode's maps and all of it
+    /// landed in 4K: 4K's other maps got no turn. Per keymode they keep about a quarter of 4K, chordjack still gains.
+    #[test]
+    fn on_top_keeps_a_keymode_its_other_maps() {
+        let pool = [rows(440, 4, "chordjack", REAL), rows(50, 4, "vibro", REAL), rows(100, 4, crate::skills::INVERT_MOD, REAL), rows(560, 4, "", REAL), rows(1000, 7, "", REAL)].concat();
+        let shares = |on_top| Shares { keys: [(4, 0.31), (7, 0.69)].into(), skills: skills(&[("chordjack", 0.052), ("vibro", 0.085), (crate::skills::INVERT_MOD, 0.085), ("", 0.778)]), on_top, ..Shares::default() };
+        let (on, off) = (presses(&pool, &shares(true), 400), presses(&pool, &shares(false), 400));
+        let four = |got: &[Tags], skill: &str| count(got, |t| t.keys == 4 && t.skill == skill);
+        assert!(four(&on, "").abs_diff(31) <= 3, "4K other maps {} of 4K's 124 (0.25)", four(&on, ""));
+        assert!(four(&on, "chordjack").abs_diff(45) <= 3 && four(&off, "chordjack").abs_diff(21) <= 3, "chordjack {} on, {} off", four(&on, "chordjack"), four(&off, "chordjack"));
+        assert!(four(&on, crate::skills::INVERT_MOD).abs_diff(four(&off, crate::skills::INVERT_MOD)) <= 1, "Invert gets no part");
     }
 
     #[test]

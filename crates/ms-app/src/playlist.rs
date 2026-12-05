@@ -520,7 +520,7 @@ impl App {
             let counts = self.views.get("skills").map(|v| v.skill_counts.clone()).unwrap_or_default();
             let entries: Vec<(String, f64, usize)> = skills::sliders(&self.s.practice, &self.s.skill_weights, self.s.skill_other)
                 .unwrap_or_default().into_iter().map(|(k, w)| { let n = counts.get(&k).copied().unwrap_or(0); (k, w, n) }).collect();
-            let shares = if on && counts.is_empty() { Default::default() } else { ms_model::skills::shares(&entries, &self.s.skill_tuning()) };
+            let shares = if on && counts.is_empty() { Default::default() } else { ms_model::choices::mix_shares(&entries, on) };
             for key in included {
                 let mut v = self.s.skill_weights.get(&key).copied().unwrap_or(1.);
                 let share = shares.get(&key).copied();
@@ -530,7 +530,7 @@ impl App {
                 }
             }
             let mut top = self.s.skill_on_top;
-            if switch(ui, "On top of other maps", &mut top, Some("On: each skill's share comes on top of its maps among the other maps. Off: its maps come only at its share. The Inverse mod is never counted.")) {
+            if switch(ui, "On top of other maps", &mut top, Some("On: in each keymode, each skill also keeps its maps' part of the other maps' share, on top of the % above. Off: its maps come only at the % above. The Inverse mod gets no part.")) {
                 self.s.skill_on_top = top;
                 self.sync_rec();
             }

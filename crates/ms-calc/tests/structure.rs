@@ -93,7 +93,7 @@ fn the_note_model_rates_the_records_its_training_rows_hold() {
         let named = |n: &str| trace.series.keys.iter().find(|p| p.name() == n).map_or(&[][..], |&p| trace.series.get(p));
         let want = net.rating(&ms_calc::notefeat::records_of(&c, rate, &trace.total, named("chordjack"), prm.k.BIN, ms_calc::notefeat::Need::ALL), alone, keys, &trace.total, &named, prm.k.BIN).0;
         assert!((note / want).ln().abs() < 1e-5, "{keys}K {rate}×: {note} against {want}");
-        let w = ms_calc::model::note_weight(&prm, net.place(keys, alone).unwrap());
+        let w = ms_calc::model::note_weight(&prm, net.place(keys, alone).unwrap(), keys);
         assert!((factor.ln() - w * net.over(keys, note, alone, c.t.len() as f64)).abs() < 1e-9 && factor != 1., "{keys}K {rate}×: {factor}");
     }
 }

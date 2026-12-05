@@ -10,8 +10,6 @@ use crate::pattern;
 use crate::scroll;
 use crate::skills::{self, Series, Sk};
 
-/// The miss window past the great window (lazer: 188 − 3·OD vs 64 − 3·OD ms).
-const MISS_MINUS_GREAT: f64 = 0.124;
 use crate::structure;
 use crate::val::{Dict, Key, Val};
 
@@ -32,6 +30,7 @@ pub struct Shared {
     pub trace: Option<Vec<(bool, Trace)>>,
     pub geometry: Option<Geometry>,
     pub plain_runs: Option<Vec<Run>>,
+    pub mix_lift: Option<f64>, // `Run::mix` of the physical pass (mean of the hand splits)
     pub execution: Option<Info>,
     pub gestures: Option<gestures::Analysis>,
     pub tech_profile: Option<[f64; 3]>,
@@ -54,17 +53,18 @@ pub struct Shared {
 
 /// Rates every skill series. A series `rated` already holds unchanged keeps its rating: the pass after
 /// execution::attribute changes few series, and rating them all again cost a fifth of a chart's analysis.
-fn series_dict_scores(sc: &mut Dict, series: &Series, judged: &skills::Judged, keys: usize, prm: &Params, rated: &mut Vec<(Vec<f64>, f64)>, only: Option<&[&str]>) {
+fn series_dict_scores(sc: &mut Dict, series: &Series, judged: &skills::Judged, keys: usize, prm: &Params, rated: &mut Vec<(Vec<f64>, skills::Pool, f64)>, only: Option<&[&str]>) {
     for &key in &series.keys {
         if key == Sk::switch || only.is_some_and(|o| !o.contains(&key.name())) {
             continue;
         }
         let s = series.get(key);
-        let r = match rated.iter().find(|(v, _)| v.as_slice() == s) { // the rating reads only the series: equal series share it
-            Some(hit) => hit.1,
+        let pool = skills::Pool::of(key.name());
+        let r = match rated.iter().find(|(v, p, _)| *p == pool && v.as_slice() == s) { // the rating reads only the series and its pooling: equal ones share it
+            Some(hit) => hit.2,
             None => {
-                let r = skills::rating(s, judged, keys, &prm.k);
-                rated.push((s.to_vec(), r));
+                let r = skills::rating_as(s, judged, keys, pool, &prm.k);
+                rated.push((s.to_vec(), pool, r));
                 r
             }
         };
@@ -169,6 +169,9 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
         model::endurance_of(shared.end_series.as_ref().unwrap(), k.BIN, k.END_REF_Q)
     });
     crate::tick::lap("endurance");
+    if shared.mix_lift.is_none() {
+        shared.mix_lift = Some(runs.iter().map(|r| r.mix).sum::<f64>() / runs.len() as f64);
+    }
     let (mut total, mut parts) = sides(runs);
     crate::tick::lap("merge runs");
 
@@ -225,14 +228,19 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     let tracing = shared.trace.is_some();
     let g = shared.geometry.as_ref().unwrap();
     let mut judged = skills::Judged::new(&g.times, if chart.no_release { &g.times } else { &g.ends }, total.len(), shared.endurance.as_ref().unwrap().1.clone(), k);
-    if k.MISS_W != 0.0 || k.MISS_SHARE != 0.0 {
-        (judged.close, judged.dense) = skills::cbrush_exposure(&g.times, &g.columns, total.len(), chart.great_window() + MISS_MINUS_GREAT, k);
+    if k.ARM_W != 0.0 {
+        // ponytail: the middle key of an odd keymode goes with the left hand; read both splits if a centre-heavy chart misrates
+        // vibro notes are the vibro technique, not the arm (4K Anime Vibro Pack read 20 → 31 with them): out of the arm's rows
+        let rows: Vec<demand::Row> = g.rows.iter().map(|r| demand::Row { mask: (r.start..r.end).filter(|&i| !g.vib[i]).fold(0u32, |m, i| m | 1u32 << g.columns[i]), ..*r }).collect();
+        judged.arm = Some(skills::ArmState::new(&rows, demand::hand_masks(keys, true), keys, total.len(), chart.great_window(), k));
     }
-    // The play's state (place, cbrush) is read once, at the chart's first rating without its scroll reading: a scroll change
+    crate::tick::lap("arm state");
+    // The play's state (place, arm lag) is read once, at the chart's first rating without its scroll reading: a scroll change
     // moves the sv rating, never another skill's state (rhythm_tech; read with SV in, the tech rating moved with the SV).
     let unread: Option<Vec<f64>> = (parts.keys.contains(&P::sv_raw) && parts.get(P::sv_raw).iter().any(|&v| v != 0.0))
         .then(|| total.iter().zip(parts.get(P::sv_raw)).map(|(t, s)| (t - s / k.BIN).max(0.0)).collect());
     let fixed = skills::rating_fixing(unread.as_deref().unwrap_or(&total), &judged, keys, k);
+    crate::tick::lap("rating_fixing");
     let leveled = k.SURF.iter().any(|&c| c != 0.0) || [k.OD_POW, k.OD_POW_L, k.SWITCH_W, k.SWITCH_L, k.VIB_L, k.OD_LN, k.OD_LN_L, k.LN_TOP, k.LN_TOP_MIX, k.SUSTAIN_W, k.ALTJ_LW].iter().any(|&c| c != 0.0);
     if leveled {
         // the level the terms read is the same SV-free first pass (gate altj3: read with SV in, ALTJ_L moved Tech with the scroll)
@@ -248,8 +256,8 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
 
     let overall = if leveled || unread.is_some() { skills::rating(&total, &judged, keys, k) } else { fixed }; // every rating reads that state
     sc.set("overall", overall);
-    if let Some(d) = judged.shifted() {
-        res.set("cbrush_share", d); // the notes' mean chance of being played shifted (replays: 1–4 %)
+    if let Some(d) = judged.arm.as_ref().and_then(skills::ArmState::share) {
+        res.set("arm_share", d); // the notes' mean lag loss at the chart's rating (the forecast's gap part "arm")
     }
     // The press rating: the chart with its holds as taps (releases not judged, each bin without its hold term but for what
     // pressing costs more while the same hand holds: `P::ln_same`). The regular dans read it: an LN chart's regular dan is
@@ -260,8 +268,7 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     let (press, press_total) = if !lean && !shared.stored && parts.keys.contains(&P::ln) && parts.get(P::ln).iter().any(|&v| v != 0.0) {
         let same = parts.get(P::ln_same);
         let rice: Vec<f64> = total.iter().zip(parts.get(P::ln)).enumerate().map(|(b, (t, l))| (t - l * (1.0 - demand::PRESS_SAME * same[b])).max(0.0)).collect();
-        let mut taps = skills::Judged::new(&g.times, &g.times, total.len(), judged.fatigue.clone(), k);
-        (taps.close, taps.dense) = (judged.close.clone(), judged.dense.clone());
+        let taps = skills::Judged::new(&g.times, &g.times, total.len(), judged.fatigue.clone(), k);
         judged.share_state(&taps);
         (skills::rating(&rice, &taps, keys, k), Some(rice))
     } else {
@@ -317,6 +324,15 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     let mut ex = Dict::new();
     for (name, v) in extra {
         ex.set(name, v);
+    }
+    if let Some(d) = judged.arm.as_ref().and_then(skills::ArmState::share) {
+        ex.set("arm_share", d); // the families fit's input (flow::TAIL)
+    }
+    if let Some(g) = shared.geometry.as_ref() {
+        ex.set("hole_walk", demand::hole_walk_share(&g.rows, demand::hand_masks(keys, true))); // the families fit's input (flow::TAIL)
+    }
+    if let Some(m) = shared.mix_lift.filter(|m| *m != 0.0) {
+        ex.set("mix_factor", 1.0 + m); // the switch strain, applied after the families fit (demand::Run::mix)
     }
     res.set("execution", ex);
     if shared.tech_profile.is_none() {
@@ -416,27 +432,69 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
         }
     }
     crate::tick::lap("flow");
+    // the rich inputs' note records, read again by the population's note model below when they hold its columns
+    let mut made: Option<(crate::notefeat::Need, Vec<[f32; crate::notefeat::W]>)> = None;
+    // and the population net's bin inputs from them, which it reads again at the corrected rating
+    let mut made_inputs: Option<crate::notenet::Inputs> = None;
+    if k.RICH_IN != 0.0 && !tracing {
+        // W4: the rich families inputs (flow::TAIL), read by the fit before the correction it makes
+        let scores = res.dict("scores").cloned().unwrap_or_default();
+        let named = |n: &str| series.keys.iter().find(|p| p.name() == n).map_or(&[][..], |&p| series.get(p));
+        let of = |n: &str| -> Option<(Vec<f64>, f64)> {
+            if n == "total" { Some((total.clone(), overall)) } else { series.keys.iter().find(|p| p.name() == n).map(|&p| (series.get(p).to_vec(), scores.fget(n, 0.0))) }
+        };
+        let pop = crate::notenet::Pop::shipped().filter(|_| k.RICH_NET != 0.0);
+        let need = crate::notefeat::Need { chains: pop.is_some_and(|n| n.need().chains), shapes: true, loads: pop.is_some_and(|n| n.need().loads) };
+        // the note records serve the run columns and the net's pass only
+        let records = (pop.is_some() || k.RICH_DROP != 4.0).then(|| crate::notefeat::records_of(written, rate, &total, named("chordjack"), k.BIN, need));
+        crate::tick::lap("rich records");
+        let net = pop.and_then(|n| {
+            let mut x = n.inputs(records.as_deref()?, chart.keys, &total, &named, k.BIN)?;
+            let b = n.at(&mut x, overall);
+            let (theta, far) = n.read(&b);
+            made_inputs = Some(x);
+            Some((b, theta, far))
+        });
+        let rich = crate::flow::rich_inputs(&of, &judged.notes, overall, records.as_deref(), net.as_ref().map(|(b, t, f)| (b, *t, *f)), k);
+        if let Some(e) = res.dict_mut("execution") {
+            rich.into_iter().for_each(|(n, v)| e.set(n, v));
+        }
+        crate::tick::lap("rich inputs");
+        made = records.map(|r| (need, r));
+    }
     model::apply(prm, &mut res, chart.od, rate);
     crate::tick::lap("model::apply");
     // The population's note model reads the notes as written and this pass's strain, as its records were made (`notefeat::
     // chart_records`); not in the physical sub-pass, and not in a trace (the records' own source).
     // on top of the fitted calculator only: the net's level curves are fitted against its ratings
     if !lean && !tracing && (k.NOTE_W != 0.0 || k.NOTE_W_TOP != 0.0) && prm.model["joint"]["modes"][chart.keys.to_string()].is_object() {
-        let shipped = res.dict("scores").map_or(0.0, |s| s.f("overall"));
+        // the switch strain (`mix_factor`) sits outside every public-fitted corrector (model::final_from_base): the public scores hold
+        // no chart in its regime, so the net reads, and is compared at, the rating without it (with it, its level curve took most
+        // of BURDEN [st_3]'s lift back: note factor .873 against Snow Drive's 1.005, plan 2026-12-02)
+        let mix = res.dict("execution").map_or(1.0, |e| e.fget("mix_factor", 1.0));
+        let shipped = res.dict("scores").map_or(0.0, |s| s.f("overall")) / mix;
         if let Some(net) = crate::notenet::Pop::shipped().filter(|n| n.moves(chart.keys, res.fget("notes", 0.0), shipped)) {
             let named = |n: &str| series.keys.iter().find(|p| p.name() == n).map_or(&[][..], |&p| series.get(p));
-            let records = crate::notefeat::records_of(written, rate, &total, named("chordjack"), k.BIN, net.need());
+            let want = net.need();
+            let (note, far) = match (made.take(), made_inputs.as_mut()) {
+                // the rich pass's records serve when they hold the net's columns
+                (Some((had, _)), Some(x)) if had.holds(want) => net.rating_of(&net.at(x, shipped)),
+                (Some((had, r)), None) if had.holds(want) => net.rating(&r, shipped, chart.keys, &total, &named, k.BIN),
+                _ => {
+                    let records = crate::notefeat::records_of(written, rate, &total, named("chordjack"), k.BIN, want);
+                    net.rating(&records, shipped, chart.keys, &total, &named, k.BIN)
+                }
+            };
             crate::tick::lap("note records");
-            let (note, far) = net.rating(&records, shipped, chart.keys, &total, &named, k.BIN);
             // the press rating takes the net's reading of the chart as taps, as `model::apply` gives it that chart's own
             // correction: the held chart's factor moved it off the Hold Off chart's rating (4K stairs −1.4 %, 2026-11-25)
             let press_note = press_total.as_ref().map(|rice| {
                 let mut taps = written.clone();
                 taps.end.clone_from(&taps.t);
                 let records = crate::notefeat::records_of(&taps, rate, rice, named("chordjack"), k.BIN, net.need());
-                net.rating(&records, res.fget("press_overall", shipped), chart.keys, rice, &named, k.BIN).0
+                net.rating(&records, res.fget("press_overall", shipped * mix) / mix, chart.keys, rice, &named, k.BIN).0
             });
-            model::note_correction(prm, &mut res, net, note, press_note);
+            model::note_correction(prm, &mut res, net, note, press_note, mix);
             res.set("note_far", far); // the chart's curve over ability: the forecast's "shape" part (ms-model gap_parts)
         }
     }

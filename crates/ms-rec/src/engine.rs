@@ -24,14 +24,14 @@ use std::sync::{Arc, Mutex};
 /// recommend.predictor_id of the model the Rust port reproduces: forecasts stay comparable across the port. A change to
 /// the prediction model takes a new id, so old forecasts are not read as this model's.
 pub const PREDICTOR_ID: &str = "ccd235ed0c07"; // population link fitted with the drift, blend stretched (2026-11-23); was 532ce129f6fa
-pub const CALC_ID: &str = "5922bc9312a2";
+pub const CALC_ID: &str = "722a47eeb209";
 /// Differ from CALC_ID in calibration only (calib/carry.json), newest first: a crawl still running holds the website rows back a whole
 /// calculator, so those can start older than the library's. Each carry keeps its source row.
 // Every shipped calculator, newest last: a ship that leaves its predecessor out drops the scores whose chart file is gone
 // (1.10.0: 7K evidence 8718 → 3959 plays on a copy without the files).
-pub const CARRIED_CALCS: [&str; 39] = ["2f01eca5e738", "7cee1dfdba7f", "a88aea03e865", "f9622a2b09c8", "65c0a4cb63d6", "9148bd02bce2", "7a35f25f603a", "faff7ab286c4", "a4e17d09c2b6", "3c695ee7a23f",
+pub const CARRIED_CALCS: [&str; 42] = ["2f01eca5e738", "7cee1dfdba7f", "a88aea03e865", "f9622a2b09c8", "65c0a4cb63d6", "9148bd02bce2", "7a35f25f603a", "faff7ab286c4", "a4e17d09c2b6", "3c695ee7a23f",
                                        "4ccede2d49cf", "09639faa6673", "d3a86f7b014f", "f92680b7b136", "0f9f7da275f1", "a386c60fbb06", "a990d0ea0ada", "2789b337ae54", "bc901ee5b05a", "4c42635f416e", "5f0c6b2fdd16",
-                                       "29a02d72f4a7", "eea12425de4c", "6f3c526261aa", "83c4b154d906", "8b4eb56bb201", "c4681b3a3229", "da01b4c516f3", "0c5d5c8a61e7", "fc49ee7e2b64", "635154fd6f71", "009e2b28af08", "ea60729870d6", "14be0f41537b", "cc36b2f14526", "de3508de0955", "cbaeacb93fe7", "feea592c863e", "c5bd17fecc20"];
+                                       "29a02d72f4a7", "eea12425de4c", "6f3c526261aa", "83c4b154d906", "8b4eb56bb201", "c4681b3a3229", "da01b4c516f3", "0c5d5c8a61e7", "fc49ee7e2b64", "635154fd6f71", "009e2b28af08", "ea60729870d6", "14be0f41537b", "cc36b2f14526", "de3508de0955", "cbaeacb93fe7", "feea592c863e", "c5bd17fecc20", "5922bc9312a2", "5e9831ddcbf3", "1697b93698dc"];
 const SURE_PLAYS: usize = 50; // of the player's own, on a keymode: fewer and the model is mostly the population's guess
 pub const ACTIVE_KEYS: std::ops::RangeInclusive<i64> = 4..=10;
 
@@ -489,7 +489,7 @@ pub fn plays_like_ratio(pop: &ms_model::predict::Pop, k: i64, overall: f64, b: i
     ((ratio - 1.).abs() >= MIN_SHIFT).then_some((ratio, n as i64))
 }
 
-/// Stored ratings of the past calculators moved to this one, without their charts. Rows already there stay.
+/// Stored ratings of the past calculators moved to this one. Rows already there stay; a chart without its file is left out.
 /// `only`: the `sha@rate` names to carry (`played_names`); None: every stored row.
 pub fn carry_rows(db: &ms_data::store::Db, only: Option<&std::collections::HashSet<String>>) -> std::result::Result<(), String> {
     let charts = Charts::new(db).map_err(|e| e.to_string())?;
@@ -498,7 +498,7 @@ pub fn carry_rows(db: &ms_data::store::Db, only: Option<&std::collections::HashS
     }
     let missing = charts.missing.load(std::sync::atomic::Ordering::Relaxed);
     if missing > 0 {
-        eprintln!("{missing} charts without a file kept their rating");
+        eprintln!("{missing} charts without a file left out (analysed again once the file is back)");
     }
     Ok(())
 }

@@ -97,6 +97,10 @@ pub struct Run {
     pub parts: Parts,
     pub totals: Vec<f64>,
     pub fine: [Vec<f64>; 3],
+    /// The switch strain's lift of the chart's demand: Σ press·mix ÷ Σ demand. Applied after the families fit (`mix_factor` = 1 + this,
+    /// model::final_from_base): the public scores hold no chart in the regime (gate hm10: mix share q995 .015, BURDEN [st_3] .54), so a
+    /// fit that saw the lift took it back through the mash inputs st_3 shares with full-chord mash charts.
+    pub mix: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -446,6 +450,54 @@ pub struct Base {
 }
 
 /// `bits`: the rows' pattern-information bits when the layout holds them (`Layout::info_bits`, rows = the chart's atoms).
+/// A hole move (one finger in, one out of the hand's shape): the hole's step in columns, signed; 0 for any other change.
+pub fn hole_step(prev: u32, m: u32) -> i32 {
+    if (m & !prev).count_ones() == 1 && (prev & !m).count_ones() == 1 {
+        (prev & !m).trailing_zeros() as i32 - (m & !prev).trailing_zeros() as i32
+    } else {
+        0
+    }
+}
+
+/// × SW_WALK on a hole move to the next column on in the same direction as the hand's last one (user 2026-12-02: "that 1 missing
+/// note changes every chord and goes descending … or ascending"; own 7K plays: error rises with the walking share of hole moves,
+/// −.011 at none, +.046 at .10–.15 over 27 charts, BURDEN [st_3] .26 at +.33). `dir` carries the last step over repeated rows.
+pub fn hole_walk(dir: &mut i32, prev: u32, m: u32, k: &Knobs) -> f64 {
+    let d = hole_step(prev, m);
+    let walk = d.abs() == 1 && d == *dir;
+    *dir = d;
+    if walk { k.SW_WALK } else { 1.0 }
+}
+
+/// Share of a chart's hole moves inside fast hand jacks (re-strike within 1/6.5 s) that walk on (`hole_walk`): the families fit's
+/// `hole_walk` input (flow::TAIL) and `calib lossmap --lens switches`' column of the same name.
+pub fn hole_walk_share(rows: &[Row], hand_mask: [u32; 2]) -> f64 {
+    let (mut moves, mut walks) = (0u32, 0u32);
+    for h in 0..2 {
+        let (mut last, mut prev, mut dir) = (f64::NEG_INFINITY, 0u32, 0i32);
+        for r in rows {
+            let m = r.mask & hand_mask[h];
+            if m == 0 {
+                continue;
+            }
+            if r.t - last <= 1.0 / 6.5 && m & prev != 0 {
+                if m != prev {
+                    let d = hole_step(prev, m);
+                    if d != 0 {
+                        moves += 1;
+                        walks += u32::from(d.abs() == 1 && d == dir);
+                    }
+                    dir = d;
+                }
+            } else {
+                dir = 0;
+            }
+            (last, prev) = (r.t, m);
+        }
+    }
+    if moves == 0 { 0.0 } else { f64::from(walks) / f64::from(moves) }
+}
+
 pub fn base(chart: &Chart, g: &Geometry, strain: Option<&[f64]>, bits: Option<&[f64]>, k: &Knobs) -> Base {
     let keys = chart.keys;
     let row_share: Vec<f64> = (0..=keys).map(|c| (c as f64).powf(-k.ROW_SHARE)).collect();
@@ -680,6 +732,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut hrow_recent: [std::collections::VecDeque<f64>; 2] = Default::default();
     let jack_share = k.JACK_SHARE * (k.JACK_SHARE_A * x + k.JACK_SHARE_B * x * x).exp();
     let jack_p = k.JACK_P * (keys as f64 / 4.0).powf(k.JACK_P_KEYS);
+    let cj_p = k.CJ_P * (keys as f64 / 7.0).powf(k.CJ_PX);
     // the share of a partly jacked row's other notes called chordjack: × jacked/size (plan 2026-11-26 Stage 4)
     let jf_m = k.JF_M * (keys as f64 / 7.0).powf(k.JF_MX);
     let w_altj = k.W_ALTJ * (keys as f64 / 7.0).powf(k.ALTJ_KEYS);
@@ -692,11 +745,13 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let jack_split = by_count(-jack_share);
     let shapes_t = k.SHAPES_T * (10.0 / keys as f64).powf(k.SHAPES_KEYS);
     let mix_edge = k.MIX_V * (7.0 / keys as f64).powf(k.MIX_KEYS);
+    let sw_ret = k.SW_RET * (keys as f64 / 7.0).powf(k.SW_RET_KEYS);
     let vf_jacked = 1.0 - k.VF_JACK * (4.0 / keys as f64).powf(k.VF_JACK_KEYS);
     let rhd_n = k.RHD_N * (keys as f64 / 7.0).powf(k.RHD_X);
     // max(1, x)^p is exactly 1 for x ≤ 1: no pow call.
     let above_one = |x: f64, p: f64| if x > 1.0 { x.powf(p) } else { 1.0 };
     let hand_of = hand_of(keys, centre_left);
+    let fingers: [usize; 2] = std::array::from_fn(|h| hand_of.iter().take(keys).filter(|&&x| x as usize == h).count());
     let n = g.times.len();
     let times = &g.times;
     let ends = &g.ends;
@@ -719,7 +774,13 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut nseen = 0usize;
     let mut previous_hand = [0.0f64; 2];
     let mut previous_mask = [0u32; 2];
+    let mut sw_strain = [0.0f64; 2]; // each hand's switch strain (`mix`)
+    let mut before_mask = [0u32; 2]; // the hand's shape before `previous_mask`
+    let mut hole_dir = [0i32; 2]; // the hand's last hole move (`hole_step`), kept over repeated rows
     let hand_mask = hand_masks(keys, centre_left);
+    // the return rule's state (SW_RET): each hand's shape chain (surprise bits) and lock (share of its recent rows repeating a chord)
+    let mut sw_chain: [_; 2] = std::array::from_fn(|h| crate::notefeat::Markov::new(f64::from(hand_mask[h].count_ones()).exp2() - 1., 64)); // masks shifted to the hand's first column at `step`: the table, not the map (the right hand's masks ran through a hash)
+    let mut sw_lock = [0.0f64; 2];
     let mut held_until = f64::MIN; // the latest release so far: past it no column is held and the hold scan finds nothing
     let mut jrun = [0usize; 32];
     let mut lj_row = [0u32; 32]; // the row of each column's last hit
@@ -745,6 +806,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut hands = vec![0.0f64; 3 * nbins];
     let mut dropped = vec![0.0f64; 2 * nbins]; // per hand: the hold load the press rating drops
     let mut fine = vec![0.0f64; 3 * nfine];
+    let (mut mix_part, mut mix_all) = (0.0f64, 0.0f64);
     let mut plain_x = if want_plain { vec![0.0f64; nbins] } else { Vec::new() };
     let mut sv_read = vec![0.0f64; nbins]; // each bin's SV reading: the pattern multipliers (info_x) leave it out
     let mut plain_fine_x = if want_plain { vec![0.0f64; nfine] } else { Vec::new() };
@@ -896,6 +958,11 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 let vj = 1.0 / gap.max(0.02);
                 jack_arm[h] = rest * arm_at * (vj / arm_v).powf(k.JACK_ARM_Q.max(0.0));
                 jack_effort[h] = rest * vj * (vj / 12.0).powf(jack_p);
+                if cj_p != 0.0 && n_jack[h] >= 2 {
+                    // the wider the jacked chord, the steeper its speed curve (R33): × (v / CJ_V)^(CJ_P·width)
+                    let width = ((n_jack[h] - 1) as f64 / (fingers[h].max(2) - 1) as f64).min(1.0);
+                    jack_effort[h] *= (vj / k.CJ_V).powf(cj_p * width);
+                }
                 inserted[h] = k.W_IJACK + (1.0 - k.W_IJACK) * smooth(vj, 7.0, 11.0);
                 // an alternating re-strike: the other hand struck between (jumptrills, split trills). Plan 2026-11-26 3c: own and
                 // top replays lose more than the demand says on these from ~7 hand rows/s (10K 1.30 vs 1.05, 7K top 1.66 vs .88)
@@ -944,10 +1011,54 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 }
             }
         }
+        // The hand's switch strain (plan 2026-12-02, cbrush): a row that keeps some of the hand's columns (a jack runs under it) and
+        // changes others switches by s = (x·e^(1−x))^SW_Q, x = share / SW_PEAK, share = changed / fingers in either row (1 at the
+        // peak share); the strain is the hand's recent switching, strain·q + s·(1 − q), q = e^(−gap/SW_REC) (× SW_KEEP on a repeated
+        // shape): 0 s = each row alone, tens of seconds = the switching a whole song keeps up (user: st_3 "i have to recover
+        // throughout the entire song"). Replays: st_3's moving hole loses ~2× its
+        // neighbours from ~7 hand rows/s, x-Aria's hole alternating between hands far less (report Stage 1); × SW_CYCLE on a switch
+        // back to the hand's shape two rows before.
         let mut mix = [0.0f64; 2];
         for h in 0..2 {
-            if k.W_MIX != 0.0 && row_hand[h] & previous_mask[h] != 0 && row_hand[h] & !previous_mask[h] != 0 {
-                mix[h] = k.W_MIX * smooth(v(t - previous_hand[h], 0.07, 0.5), mix_edge, mix_edge * 1.3);
+            if k.W_MIX == 0.0 || row_hand[h] == 0 {
+                continue;
+            }
+            let gap = t - previous_hand[h];
+            let held = row_hand[h] & previous_mask[h];
+            let q = if k.SW_REC > 0.0 { (-gap / k.SW_REC).exp() } else { 0.0 };
+            let mut keep = q;
+            let bits = if k.SW_RET != 0.0 { let z = hand_mask[h].trailing_zeros(); sw_chain[h].step(previous_mask[h] >> z, row_hand[h] >> z) } else { 0.0 };
+            let s = if held != 0 && row_hand[h] != previous_mask[h] {
+                // the share rule only when it weighs (its powers ran on every switch row at SW_SHARE 0)
+                let share_part = if k.SW_SHARE == 0.0 { 0.0 } else {
+                    let x = f64::from((row_hand[h] ^ previous_mask[h]).count_ones()) / f64::from((row_hand[h] | previous_mask[h]).count_ones()) / k.SW_PEAK;
+                    // back to the shape two rows before (x-Aria's hole alternating hands: 48 % of its switches, st_3's 20 %); a hole in a
+                    // near-full hand is the one to cbrush (× the hand's pressed share^SW_FILL: own plays fill .5–.6 over-rated by the
+                    // strain, st_3 and Kyukon [Oniguruma] .8 under-rated)
+                    let fill = f64::from(row_hand[h].count_ones()) / f64::from(hand_mask[h].count_ones().max(1));
+                    let walk = hole_walk(&mut hole_dir[h], previous_mask[h], row_hand[h], k);
+                    let share = (x * (1.0 - x).exp()).powf(k.SW_Q) * fill.powf(k.SW_FILL) * walk * if row_hand[h] == before_mask[h] { k.SW_CYCLE } else { 1.0 };
+                    k.SW_SHARE * share
+                };
+                // the replays' rule (report "Per-note residuals"): fingers back after sitting out one row, × the shape's surprise
+                // against the hand's recent shapes, × the hand's lock (a skip out of a repeated chord the hand cannot predict)
+                let back = f64::from((row_hand[h] & !previous_mask[h] & before_mask[h]).count_ones());
+                share_part + if k.SW_RET != 0.0 { sw_ret * back * bits * sw_lock[h] } else { 0.0 }
+            } else {
+                if held != 0 {
+                    keep *= k.SW_KEEP;
+                }
+                0.0
+            };
+            // a hand row that re-strikes nothing, or a rest over SW_BREAK, ends the jack and its strain (user: "if a hand gets a break
+            // in chordjacks then strain must go down/reset"; own plays: st_3 keeps its jack 16–21 s, the switching charts it
+            // over-rated break theirs every 1–8 s)
+            sw_strain[h] = if held == 0 || gap > k.SW_BREAK { 0.0 } else { sw_strain[h] * keep + s * (1.0 - q) };
+            if held != 0 {
+                mix[h] = k.W_MIX * sw_strain[h].powf(k.SW_POW) * smooth(v(gap, 0.07, 0.5), mix_edge, mix_edge * 1.3);
+            }
+            if k.SW_RET != 0.0 {
+                sw_lock[h] += (f64::from(u8::from(row_hand[h] == previous_mask[h] && row_hand[h].count_ones() >= 2)) - sw_lock[h]) / crate::arm::LOCK_ROWS;
             }
         }
         pending.clear();
@@ -992,7 +1103,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
             // User: "when chords switch, it gets much harder, the higher the keycount is". Rejected on replays: entropy per row,
             // neighbour left up (W_ISO, overlaps the groups), fast jack premium, reviving V_FAST on 10K.
             let groups = (row_hand[h] & !(row_hand[h] << 1)).count_ones() as f64;
-            let cost = 1. + mix[h] + many[h] + if size as f64 >= k.GROUP_SIZE { w_group * (groups - 1.) } else { 0. };
+            let cost = 1. + many[h] + if size as f64 >= k.GROUP_SIZE { w_group * (groups - 1.) } else { 0. };
             // V_FINGER over keymodes (·(keys/7)^x) rejected 2026-11-07 (r6c): DevSelect better, DevConfirm 4K and 10K worse.
             let dense_rehit = 1.0 + k.RHD_W * (vdj / k.V_FINGER - 1.0).max(0.0) * hand_dense[h];
             let rice = (e_hand + e_jack) * above_one(vdj / k.V_FINGER, if jacked { vf_jacked } else { 1.0 }) * dense_rehit * cost;
@@ -1067,6 +1178,8 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
             }
             hands[b * 3 + h] += rice + e_ln;
             fine[fb * 3 + h] += rice + e_ln;
+            mix_part += rice * mix[h];
+            mix_all += rice + e_ln;
             comp[(o(P::ln)) * nbins + b] += e_ln;
             // the hand's hold load the press rating drops: all of it but PRESS_SAME of what pressing costs more while the same
             // hand holds (the physical part of the hold term)
@@ -1207,6 +1320,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
         for h in 0..2 {
             if row_hand[h] != 0 {
                 previous_hand[h] = t;
+                before_mask[h] = previous_mask[h];
                 previous_mask[h] = row_hand[h];
             }
         }
@@ -1417,6 +1531,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
             parts: Parts { nbins, data: pc, keys: keys_out.clone() },
             totals: pt,
             fine: [side(&fine, 0), side(&fine, 1), plain_fine_x],
+            mix: mix_part / mix_all.max(1e-12),
         })
     } else {
         None
@@ -1438,7 +1553,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     }
     let fine = [side(&fine, 0), side(&fine, 1), side(&fine, 2)];
     crate::tick::lap("d.tail");
-    (Run { parts: Parts { nbins, data: comp, keys: keys_out }, totals, fine }, plain)
+    (Run { parts: Parts { nbins, data: comp, keys: keys_out }, totals, fine, mix: mix_part / mix_all.max(1e-12) }, plain)
 }
 
 /// One side (left, right, cross) of the interleaved fine bins.
@@ -1494,11 +1609,15 @@ mod release_tests {
     }
 
     fn total_k(keys: usize, notes: &[(f64, f64, u8)], k: &Knobs) -> f64 {
+        run_k(keys, notes, k).totals.iter().sum()
+    }
+
+    fn run_k(keys: usize, notes: &[(f64, f64, u8)], k: &Knobs) -> Run {
         let ch = Chart { keys, t: notes.iter().map(|n| n.0).collect(), end: notes.iter().map(|n| n.1).collect(), col: notes.iter().map(|n| n.2).collect(), sv: Vec::new(), od: 8.0,
             od_free: false, window_shift: 0.0, no_release: false, stacked: 0., invert: false, title: String::new(), artist: String::new(), version: String::new(), creator: String::new() };
         let rows = rows(&ch, 1.0);
         let g = geometry(&ch, 1.0, &rows, k);
-        demand(&ch, &g, false, None, None, false, k).0.totals.iter().sum()
+        demand(&ch, &g, false, None, None, false, k).0
     }
 
     #[test]
@@ -1579,6 +1698,101 @@ mod release_tests {
         assert!(total_k(10, &jt(10), &on) > total_k(10, &jt(10), &off));
         assert!(total_k(4, &jt(4), &on) < total_k(4, &jt(4), &off));
         assert_eq!(total_k(7, &jt(7), &on).to_bits(), total_k(7, &jt(7), &off).to_bits());
+    }
+
+    #[test]
+    fn a_wide_chord_jack_steepens_with_speed_and_a_single_jack_does_not() {
+        // 7K: the same chord jacked every row (three of each hand's fingers) and a single-column jack, at 9 and 13.5 rows/s (1.5×)
+        let chart = |cols: &[u8], gap: f64| -> Vec<(f64, f64, u8)> { (0..200).flat_map(|i| { let t = 1000.0 + gap * i as f64; cols.iter().map(move |&c| (t, t, c)) }).collect() };
+        let (wide, single): (&[u8], &[u8]) = (&[0, 1, 2, 4, 5, 6], &[1]);
+        let on = Knobs { CJ_P: 0.8, ..Knobs::default() };
+        let off = Knobs::default();
+        let rise = |cols: &[u8], k: &Knobs| total_k(7, &chart(cols, 111.1 / 1.5), k) / total_k(7, &chart(cols, 111.1), k);
+        assert!(rise(wide, &on) > rise(wide, &off) * 1.05, "on {} off {}", rise(wide, &on), rise(wide, &off));
+        assert_eq!(rise(single, &on).to_bits(), rise(single, &off).to_bits());
+        let off0 = Knobs { CJ_P: 0.0, CJ_PX: 1.0, CJ_V: 9.0, ..Knobs::default() };
+        assert_eq!(total_k(7, &chart(wide, 111.1), &off0).to_bits(), total_k(7, &chart(wide, 111.1), &off).to_bits());
+    }
+
+    #[test]
+    fn a_hole_walking_inside_a_hand_strains_more_than_one_alternating_hands() {
+        // 7K at 8 rows/s: st_3's hole walking through the left hand against x-Aria's hole alternating between the hands (each
+        // hand a 2-cycle), and a repeated full chord that never switches
+        let chart = |shape: &dyn Fn(usize) -> u32| -> Vec<(f64, f64, u8)> {
+            (0..200).flat_map(|i| { let (m, t) = (shape(i), 1000.0 + 125.0 * i as f64); (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c)) }).collect()
+        };
+        let (walk, alternate, full) = (chart(&|i| 0x7f & !(1 << (i % 4))), chart(&|i| 0x7f & !(if i % 2 == 0 { 2 } else { 32 })), chart(&|_| 0x7f));
+        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 0.3, SW_KEEP: 0.5, SW_CYCLE: 0.3, ..Knobs::default() };
+        let gain = |n: &[(f64, f64, u8)]| total_k(7, n, &on) / total_k(7, n, &Knobs { W_MIX: 0.0, ..Knobs::default() });
+        assert!(gain(&walk) > gain(&alternate) * 1.05, "walk {} alternate {}", gain(&walk), gain(&alternate));
+        assert_eq!(gain(&full), 1.0);
+    }
+
+    #[test]
+    fn switching_kept_up_strains_the_hand_more_the_longer_it_lasts() {
+        // 7K at 8 rows/s: a hole walking through the left hand for 10 s against the same for 60 s (st_3 1.10×: the loss of each third
+        // of the song .036 → .103 → .150 on the same pattern); strain over ~60 s
+        let walk = |secs: f64| -> Vec<(f64, f64, u8)> {
+            (0..(secs * 8.0) as usize).flat_map(|i| { let (m, t) = (0x7fu32 & !(1 << (i % 4)), 1000.0 + 125.0 * i as f64); (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c)) }).collect()
+        };
+        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 60.0, ..Knobs::default() };
+        let per_note = |n: &[(f64, f64, u8)]| (total_k(7, n, &on) - total_k(7, n, &Knobs { W_MIX: 0.0, ..Knobs::default() })) / n.len() as f64;
+        assert!(per_note(&walk(60.0)) > 2.0 * per_note(&walk(10.0)), "{} {}", per_note(&walk(60.0)), per_note(&walk(10.0)));
+    }
+
+    #[test]
+    fn a_hole_walking_one_way_strains_more_than_one_jumping() {
+        // 7K at 8 rows/s, the left hand's hole on the same four columns: in order (0 1 2 3 …) against jumping (0 2 1 3 …)
+        let chart = |order: [u32; 4]| -> Vec<(f64, f64, u8)> {
+            (0..240).flat_map(|i| { let (m, t) = (0x7fu32 & !(1 << order[i % 4]), 1000.0 + 125.0 * i as f64); (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c)) }).collect()
+        };
+        let k = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 10.0, SW_WALK: 2.0, ..Knobs::default() };
+        let gain = |n: &[(f64, f64, u8)]| total_k(7, n, &k) / total_k(7, n, &Knobs { SW_WALK: 1.0, ..k });
+        assert!(gain(&chart([0, 1, 2, 3])) > gain(&chart([0, 2, 1, 3])) * 1.02);
+    }
+
+    #[test]
+    fn hole_walk_share_counts_walking_hole_moves() {
+        let rows = |order: [u32; 4]| -> Vec<Row> { (0..40).map(|i| Row { t: i as f64 * 0.125, mask: 0x7f & !(1 << order[i % 4]), start: 0, end: 0 }).collect() };
+        let hm = hand_masks(7, true);
+        assert!((hole_walk_share(&rows([0, 1, 2, 3]), hm) - 0.5).abs() < 0.05); // per cycle 1→2 and 2→3 walk, 0→1 follows a jump, 3→0 jumps
+        assert_eq!(hole_walk_share(&rows([0, 2, 1, 3]), hm), 0.0);
+    }
+
+    #[test]
+    fn a_hand_rest_resets_the_switch_strain() {
+        // 7K, the left hand's hole walking at 8 rows/s for 30 s, a 1 s rest of the whole chart, then 30 s more: past SW_BREAK the
+        // second half starts from no strain (user: "if a hand gets a break in chordjacks then strain must go down/reset")
+        let walk: Vec<(f64, f64, u8)> = (0..480).flat_map(|i| {
+            let (m, t) = (0x7fu32 & !(1 << (i % 4)), 1000.0 + 125.0 * i as f64 + if i >= 240 { 1000.0 } else { 0.0 });
+            (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c))
+        }).collect();
+        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 60.0, ..Knobs::default() };
+        assert!(total_k(7, &walk, &Knobs { SW_BREAK: 0.5, ..on }) < total_k(7, &walk, &on));
+    }
+
+    #[test]
+    fn the_return_rule_strains_an_unpredictable_hole_out_of_a_repeated_chord() {
+        // 7K at 8 rows/s, a full chord twice (the lock), then two rows with one hole each in the left hand (the first hole's finger
+        // returns in the second row): holes placed by a scramble, the same two holes every time, or none
+        let chart = |hole: &dyn Fn(usize) -> Option<u32>| -> Vec<(f64, f64, u8)> { (0..480).flat_map(|i| {
+            let (m, t) = (0x7fu32 & !hole(i).map_or(0, |c| 1 << c), 1000.0 + 125.0 * i as f64);
+            (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c))
+        }).collect() };
+        let scramble = |i: usize| -> Option<u32> {
+            let a = (i / 4 * 7 + i / 4 * i / 4 * 3) / 5 % 3;
+            match i % 4 { 2 => Some(a as u32), 3 => Some(((a + 1 + i / 4 % 2) % 3) as u32), _ => None }
+        };
+        let fixed = |i: usize| -> Option<u32> { match i % 4 { 2 => Some(1), 3 => Some(2), _ => None } };
+        let (moving, cycle, held) = (chart(&scramble), chart(&fixed), chart(&|_| None));
+        let on = Knobs { W_MIX: 4.0, MIX_V: 5.0, SW_SHARE: 0.0, SW_RET: 1.0, SW_REC: 8.0, ..Knobs::default() };
+        let off = Knobs { SW_RET: 0.0, ..on };
+        // the lift (applied after the families fit, `mix_factor`): largest on the scramble, none on the held chord or with the rule off;
+        // the demand itself carries none of it
+        let lift = |n: &[(f64, f64, u8)], k: &Knobs| run_k(7, n, k).mix;
+        let (m, c, h) = (lift(&moving, &on), lift(&cycle, &on), lift(&held, &on));
+        assert!(m > c + 0.01 && c >= h && h == 0.0 && lift(&moving, &off) == 0.0, "moving {m} cycle {c} held {h}");
+        assert_eq!(total_k(7, &moving, &on).to_bits(), total_k(7, &moving, &off).to_bits());
     }
 
     #[test]

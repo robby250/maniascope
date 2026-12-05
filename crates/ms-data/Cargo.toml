@@ -16,3 +16,6 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 ureq = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Threading"] }

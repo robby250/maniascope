@@ -214,6 +214,7 @@ pub fn rules_stamp(prm: &Params) -> String {
 }
 
 fn with_joint(f: &mut Dict, after: &Params, rate: f64, raw: f64, flow: &dyn Fn() -> Option<crate::flow::Flow>) {
+    let keys = f.f("keys");
     let joint = &after.model["joint"]["modes"][(f.f("keys") as i64).to_string()];
     let length = f.fget("length", 0.);
     let calibration = f.get("calibration_features").map_or_else(Vec::new, Val::list_f);
@@ -224,7 +225,7 @@ fn with_joint(f: &mut Dict, after: &Params, rate: f64, raw: f64, flow: &dyn Fn()
     // The chart's own flow first: a stored one is from the rules the row was analysed under (the middle key moved 2026-11-03).
     let Some(found) = flow().or(stored) else { return };
     found.store(e);
-    e.set("joint_factor", model::joint_shift(joint, &crate::flow::joint_row(&vector, length, raw, rate, found, &crate::flow::extra_inputs(&calibration, e, od))).exp());
+    e.set("joint_factor", model::joint_shift(joint, after.forest(), keys, &crate::flow::joint_row(&vector, length, raw, rate, found, &crate::flow::extra_inputs(&calibration, e, od))).exp());
 }
 
 /// recdata._feats_at for a calculated result.
@@ -251,9 +252,9 @@ pub fn features_of(res: &Dict, prm: &Params) -> Dict {
     // `note_factor`: what the population's note model did to the ratings (`model::note_correction`); a calibration move
     // without the chart's file keeps it (`recalibrated`)
     // `presence`: how much of the map each skill is (card::presence); `shapes`: its chords' fill and variety (`shapes`);
-    // `hand_repeat`: how often a hand re-strikes its last chord (`hand_repeat`); `cbrush_share`: the notes' mean chance of
-    // being played shifted (cbrush on or MISS_SHARE), what the predictor's gap term reads
-    for kept in ["window_shift", "invert", "note_factor", "note_rating", "note_far", "presence", "shapes", "hand_repeat", "cbrush_share"] {
+    // `hand_repeat`: how often a hand re-strikes its last chord (`hand_repeat`); `arm_share`: the notes' mean lag loss at the
+    // chart's rating (ArmState), the gap part "arm"
+    for kept in ["window_shift", "invert", "note_factor", "note_rating", "note_far", "presence", "shapes", "hand_repeat", "arm_share"] {
         if let Some(v) = res.get(kept) {
             f.set(kept, v.clone());
         }

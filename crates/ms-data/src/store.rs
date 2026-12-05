@@ -104,6 +104,9 @@ pub fn carry_feats(db: &Db, from: &str, to: &str, after: &ms_calc::params::Param
             let file = std::cell::OnceCell::new();
             let sha = sha_of(&group[0].0);
             let chart = || file.get_or_init(|| chart(&sha).map(std::rc::Rc::new)).clone();
+            if chart().is_none() {
+                return Ok(Vec::new()); // no file, no rating: the row is dropped; the played-chart fill analyses it again once the file is back (user 2026-12-02)
+            }
             Ok(group.iter().map(|(key, data)| {
                 let f = match data { // rows written before the binary form are JSON text
                     Sql::Blob(b) => crate::codec::decode(b).ok(),
@@ -629,14 +632,18 @@ mod tests {
             f.set("keys", keys);
             f.set("overall", 5.); f.set("baseline_overall", 5.); f.set("raw_overall", 8.); f.set("od", 8.);
             f.set("calibration_features", Val::floats(&cf));
+            f.set("rules", ms_calc::features::rules_stamp(&after)); // today's rules: only the calibration moves
             crate::codec::encode(&Val::Dict(f))
         };
         let db = db();
-        for (key, data) in [("a@1.000", chart(10, 0.95)), ("c@1.000", chart(7, 0.95))] {
+        for (key, data) in [("a@1.000", chart(10, 0.95)), ("c@1.000", chart(7, 0.95)), ("gone@1.000", chart(7, 0.95))] {
             db.execute("INSERT INTO feats VALUES (?,?)", params![format!("{key}|old"), data]).unwrap();
         }
-        assert_eq!(carry_feats(&db, "old", "new", &after, &|_| None, None).unwrap(), 2);
-        assert_eq!(carry_feats(&db, "old", "new", &after, &|_| None, None).unwrap(), 0, "a stopped run can repeat");
+        let file = |sha: &str| (sha != "gone").then(ms_calc::chart::Chart::default);
+        assert_eq!(carry_feats(&db, "old", "new", &after, &file, None).unwrap(), 3);
+        assert_eq!(carry_feats(&db, "old", "new", &after, &file, None).unwrap(), 1, "a stopped run can repeat; the row without a file is tried again");
+        let gone: i64 = db.query_row("SELECT COUNT(*) FROM feats WHERE key='gone@1.000|new'", [], |r| r.get(0)).unwrap();
+        assert_eq!(gone, 0, "no file, no rating: left out");
         let at = |key: &str| db.query_row("SELECT data FROM feats WHERE key=?", [key], |r| r.get::<_, Vec<u8>>(0)).unwrap();
         for (key, keys) in [("a@1.000", 10), ("c@1.000", 7)] {
             let Val::Dict(moved) = crate::codec::decode(&at(&format!("{key}|new"))).unwrap() else { panic!() };
