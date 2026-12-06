@@ -236,6 +236,13 @@ pub struct Builder {
     catalog_key: Option<(String, Vec<i64>, Option<i64>, Option<std::time::SystemTime>, String, Vec<(i64, Vec<i64>)>, bool)>,
     index_size: usize, // converts indexed before the next publication; grows, so the first show up quickly
     catalog_error: String,
+    // The store outlives the catalogue: a playlist switch (other keymodes, converts, Invert) re-decoded and re-scored every
+    // analysed chart, 7–24 s a switch (profile 2026-12-06). It resets only with the calculator, predictor or client.
+    store_key: Option<(String, String, String)>,
+    loaded: HashSet<String>, // charts whose stored rows up to `loaded_rowid` are all in the store
+    // The whole library (every keymode) until it changes: a playlist switch re-read it and stat'ed every chart file, and
+    // the convert index re-read it on every pass.
+    library: Option<((Option<i64>, String), Arc<Vec<Inst>>, String)>,
     loaded_rowid: i64,
     web: HashSet<String>,
     window: Option<Vec<(i64, u64, u64)>>,
@@ -258,13 +265,24 @@ fn publish_job(sha: &str, inst: &Inst, public: &Public) -> ScoreJob {
 
 impl Builder {
     pub fn new(store: Arc<RwLock<FeatStore>>, prm: Arc<Params>) -> Builder {
-        Builder { store, catalog: HashMap::default(), order: Vec::new(), rated: HashMap::default(), rated_calc: String::new(), catalog_key: None, catalog_error: String::new(), loaded_rowid: 0, web: HashSet::new(), window: None, installed_md5: HashSet::new(), index_size: 256,
+        Builder { store, catalog: HashMap::default(), order: Vec::new(), rated: HashMap::default(), rated_calc: String::new(), catalog_key: None, catalog_error: String::new(), store_key: None, loaded: HashSet::new(), library: None, loaded_rowid: 0, web: HashSet::new(), window: None, installed_md5: HashSet::new(), index_size: 256,
                   prm, wanted: Arc::new(|| false), busy: Arc::new(|| false), game: Arc::new(|| false), emit: Arc::new(|_| {}) }
     }
 
     /// A failed build's catalogue is not reusable.
     pub fn reset(&mut self) {
-        self.catalog_key = None;
+        (self.catalog_key, self.library) = (None, None);
+    }
+
+    /// The library under `library_version` (bumped only when it changes) and this client.
+    fn library(&mut self, db: &Db, client: &str) -> Result<(Arc<Vec<Inst>>, String)> {
+        let key = (kv_get(db, "library_version").and_then(|v| v.as_i64()), client.to_string());
+        if self.library.as_ref().is_none_or(|l| l.0 != key) {
+            let (full, error) = library(db, client)?;
+            self.library = Some((key, Arc::new(full), error));
+        }
+        let l = self.library.as_ref().unwrap();
+        Ok((l.1.clone(), l.2.clone()))
     }
 
     /// Worker._restore_local: the last list's references under this session, before the library is read. Saved choices
@@ -276,11 +294,13 @@ impl Builder {
         let mut source = crate::evidence::FeatureSource { public: r.public.clone(), calc: r.calc.clone(), cache: Default::default() };
         let mut store = FeatStore::new(skills::feat_trees(), profile(), r.model.c.clone(), STRUCTURE_VERSION).expect("skill trees");
         let (mut catalog, mut order): (HashMap<String, Arc<Inst>>, Vec<String>) = Default::default();
+        let mut found = Vec::new();
         for (sha, rate) in refs {
             let Some(inst) = self.catalog.get(sha) else { continue };
             let key = source.key(sha, *rate);
             if let Some(f) = source.lookup(db, &key)? {
                 store.put(sha, *rate, &f);
+                found.push((sha, *rate, f));
                 if catalog.insert(sha.clone(), inst.clone()).is_none() {
                     order.push(sha.clone());
                 }
@@ -293,7 +313,14 @@ impl Builder {
         let jobs: Vec<ScoreJob> = order.iter().map(|s| publish_job(s, &catalog[s], &r.public)).collect();
         r.model.score_into(&mut memo, &tables, &store, &jobs, &selected, &r.tuning, r.target, r.rates, r.mode == "skills", !selected.is_empty(), r.nps_weight, ms_data::store::now())
             .map_err(rusqlite::Error::InvalidParameterName)?;
-        *self.store.write().unwrap() = store;
+        // joins the shared store: replacing it emptied another tab's loaded charts
+        let mut shared = self.store.write().unwrap();
+        for (sha, rate, f) in &found {
+            if !shared.has_rate(sha, *rate) {
+                shared.put(sha, *rate, f);
+            }
+        }
+        drop(shared);
         Ok((Arc::new(memo.snapshot()), Arc::new(catalog)))
     }
 
@@ -326,6 +353,7 @@ impl Builder {
         for sha in self.web.iter().filter(|s| !wanted.contains_key(*s)).cloned().collect::<Vec<_>>() {
             self.catalog.remove(&sha);
             store.drop_chart(&sha);
+            self.loaded.remove(&sha);
         }
         let mut added = Vec::new();
         let mut adding: Vec<(&String, &(usize, Vec<f64>))> = wanted.iter().filter(|x| !self.catalog.contains_key(x.0)).collect();
@@ -500,7 +528,7 @@ impl Builder {
         if r.converts.is_empty() {
             return Ok(false);
         }
-        let (library, _) = library(db, &r.client)?;
+        let (library, _) = self.library(db, &r.client)?;
         let (none, root) = (HashMap::default(), crate::catalog::local_origin(&r.client).1);
         let mut source = crate::evidence::FeatureSource { public: r.public.clone(), calc: r.calc.clone(), cache: Default::default() };
         // A source's 1× rating, kept across requests for this calc: every list request re-decoded up to ~50k feature
@@ -549,6 +577,41 @@ impl Builder {
         Ok(true)
     }
 
+    /// The stored rows of catalogue charts the store hasn't loaded yet (a chart that joined with a playlist switch).
+    fn load_missing(&mut self, db: &Db, r: &Request) -> Result<bool> {
+        let missing: Vec<String> = self.order.iter().filter(|s| !self.loaded.contains(*s)).cloned().collect();
+        if self.loaded_rowid == 0 {
+            self.loaded.extend(missing); // load_new reads them with everything else
+            return Ok(true);
+        }
+        let suffix = format!("|{}", r.calc);
+        let mut q = db.prepare("SELECT key,data FROM feats WHERE key>? AND key<? AND rowid<=?")?;
+        for page in missing.chunks(256) {
+            if !self.wait_idle() {
+                return Ok(false);
+            }
+            let mut rows: Vec<(String, f64, Vec<u8>)> = Vec::new();
+            for sha in page {
+                for row in q.query_map(rusqlite::params![format!("{sha}@"), format!("{sha}A"), self.loaded_rowid], |x| Ok((read_row_at(x, 0)?, blob_at(x, 1)?)))? {
+                    let (key, data) = row?;
+                    let Some(rest) = key.strip_prefix(sha.as_str()).and_then(|k| k.strip_prefix('@')).and_then(|k| k.strip_suffix(suffix.as_str())) else { continue };
+                    let Ok(rate) = rest.parse::<f64>() else { continue };
+                    if offerable(rate, &r.client) {
+                        rows.push((sha.clone(), rate, data));
+                    }
+                }
+            }
+            let mut store = self.store.write().unwrap();
+            for (sha, rate, data) in &rows {
+                if let Ok(Val::Dict(f)) = codec::load(data) {
+                    store.put(sha, *rate, &f);
+                }
+            }
+            self.loaded.extend(page.iter().cloned());
+        }
+        Ok(true)
+    }
+
     /// Features stored since the last request. Rowids are monotone for the append/replace-only feature table.
     fn load_new(&mut self, db: &Db, r: &Request) -> Result<bool> {
         let upper: i64 = db.query_row("SELECT COALESCE(MAX(rowid),0) FROM feats", [], |x| x.get(0))?;
@@ -569,7 +632,7 @@ impl Builder {
                 self.loaded_rowid = rowid;
                 let Some((sha, rest)) = key.split_once('@') else { continue };
                 let Ok(rate) = rest.split('|').next().unwrap_or("").parse::<f64>() else { continue };
-                if self.catalog.contains_key(sha) && offerable(rate, &r.client) {
+                if (self.loaded.contains(sha) || self.catalog.contains_key(sha)) && offerable(rate, &r.client) {
                     if let Ok(Val::Dict(f)) = codec::load(&data) {
                         store.put(sha, rate, &f); // a damaged derived entry is recomputed
                     }
@@ -609,27 +672,38 @@ impl Builder {
         });
         // The website window follows the accuracy target: a target change swaps only the website charts. Keying the
         // whole catalogue on it re-decoded every analysed chart (user 2026-10-31).
+        let store_key = Some((r.calc.clone(), r.predictor.clone(), r.client.clone()));
+        if store_key != self.store_key {
+            *self.store.write().unwrap() = FeatStore::new(skills::feat_trees(), profile(), r.model.c.clone(), STRUCTURE_VERSION).expect("skill trees");
+            (self.store_key, self.catalog_key, self.loaded_rowid) = (store_key, None, 0);
+            self.loaded.clear();
+            self.web.clear();
+        }
         let catalog_key = Some((r.calc.clone(), allowed.clone(), imported, web_mtime, r.client.clone(), r.converts.clone(), wants_invert(r)));
         if catalog_key != self.catalog_key {
-            let (full, error) = library(db, &r.client)?;
+            let (full, error) = self.library(db, &r.client)?;
             self.catalog_error = error;
             self.installed_md5 = full.iter().filter_map(|i| i.md5.clone()).collect();
             self.order = full.iter().filter(|i| allowed.contains(&i.keys)).map(|i| i.sha256.clone()).collect();
-            self.catalog = full.into_iter().filter(|i| allowed.contains(&i.keys)).map(|i| (i.sha256.clone(), Arc::new(i))).collect();
+            self.catalog = full.iter().filter(|i| allowed.contains(&i.keys)).map(|i| (i.sha256.clone(), Arc::new(i.clone()))).collect();
             self.apply_converts(db, &r.converts)?;
             self.apply_inverts(db, wants_invert(r).then(|| invert_tag(&r.client)))?;
             self.index_size = 256;
             self.catalog_key = catalog_key;
-            *self.store.write().unwrap() = FeatStore::new(skills::feat_trees(), profile(), r.model.c.clone(), STRUCTURE_VERSION).expect("skill trees");
-            self.loaded_rowid = 0;
-            self.web.clear();
+            {
+                let mut store = self.store.write().unwrap();
+                for sha in self.web.drain() {
+                    store.drop_chart(&sha);
+                    self.loaded.remove(&sha);
+                }
+            }
             self.swap_web(db, r, &allowed, reaches.as_ref(), web.as_ref())?;
             self.window = window;
         } else if window != self.window {
             self.swap_web(db, r, &allowed, reaches.as_ref(), web.as_ref())?;
             self.window = window;
         }
-        if !self.load_new(db, r)? {
+        if !self.load_missing(db, r)? || !self.load_new(db, r)? {
             return Ok(());
         }
         // Public features of the installed revisions fill what the local cache lacks.

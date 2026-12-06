@@ -282,6 +282,11 @@ pub fn competence_level(log_ratings: &[f64]) -> f64 {
 
 /// {keys: competence level (log stars)} from the player's plays of the last year (all plays when fewer than 20), the
 /// same zone the population fit centres its gap curves on.
+/// A play the client recorded (lazer, stable, live): every attempt is kept; website rows are one best per map.
+pub fn recorded(src: &str) -> bool {
+    matches!(src, "realm" | "live" | "stable")
+}
+
 pub fn play_levels(rows: &[&Evidence], now: f64) -> HashMap<i64, f64> {
     let mut by: HashMap<i64, Vec<&Evidence>> = HashMap::default();
     rows.iter().for_each(|r| by.entry(r.keys).or_default().push(r));
@@ -295,7 +300,7 @@ pub fn play_levels(rows: &[&Evidence], now: f64) -> HashMap<i64, f64> {
 /// Row of the Personal fit: `y` and `base` chosen by the caller.
 pub fn personal_row(r: &Evidence, y: f64, base: f64) -> Row {
     Row {
-        keys: r.keys, y, base, t: r.t, ts: r.ts.unwrap_or(0.), public: r.src == "public", local: matches!(r.src.as_str(), "realm" | "live" | "stable"), rd: r.rd,
+        keys: r.keys, y, base, t: r.t, ts: r.ts.unwrap_or(0.), public: r.src == "public", local: recorded(&r.src), rd: r.rd,
         completed: r.completed, chart: r.chart.clone(), rate: r.rate, rate3: round_digits(r.rate, 3), best: Best::Key(r.key.clone()),
         family: r.family.clone(), f: r.f,
     }

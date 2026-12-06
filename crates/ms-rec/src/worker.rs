@@ -35,6 +35,9 @@ pub const AUTO_RANKED: &str = "auto_ranked"; // fetch new ranked PP maps (websit
 pub const PP_FLOOR: &str = "pp_floor"; // ★ from which a perfect play enters the top 100 (`pp::top100_stars`), for that fetch
 const NPS_CLOCK: f64 = 300.; // s: a break this long re-predicts NPS/Skills once for the cooled warm-up
 
+/// Custom playlists whose rows are kept after switching away (`Worker::parked`).
+const PARKED: usize = 8;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PpMix {
     pub on: bool,
@@ -132,9 +135,23 @@ pub struct Verdict {
     pub targets: Vec<String>,
 }
 
+/// Which job a status belongs to. Each counted job holds its own line and bar in the windows: on one shared slot the library's
+/// re-rating, the background analysis and plain notes replaced each other every half second, and the main window's bar
+/// flashed on and off (user 2026-12-06, the first start on calc 722a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Job {
+    Note,      // a line of text, no bar: replaces the previous note
+    Start,     // what startup waits on (its steps, the population download, the one-time carry of stored ratings)
+    CarryRest, // the rest of the library re-rated in the background
+    Fill,      // charts analysed for the model (first learning, or new and updated maps)
+}
+
 pub enum Out {
-    Status { text: String, progress: Option<(usize, usize)>, blocking: bool, learning: Option<bool> },
-    Pool { mode: String, revision: u64, selection_id: u64, phase: String, shown: Vec<Pick>, note: String, summary: String, progress: Option<(usize, usize)>, key_counts: BTreeMap<i64, usize>, skill_counts: BTreeMap<String, usize>, nps_pool: BTreeMap<i64, Vec<f64>> },
+    /// `job` other than Note: empty text and no progress end it.
+    Status { text: String, progress: Option<(usize, usize)>, blocking: bool, learning: Option<bool>, job: Job },
+    Pool { mode: String, revision: u64, selection_id: u64, phase: String, shown: Vec<Pick>, note: String, summary: String, progress: Option<(usize, usize)>, key_counts: BTreeMap<i64, usize>, skill_counts: BTreeMap<String, usize>, nps_pool: BTreeMap<i64, Vec<f64>>,
+           /// the tab's pool isn't built yet (first build, or another playlist picked): an empty list means "loading", not "no maps"
+           building: bool },
     Progress { mode: String, progress: Option<(usize, usize)> }, // analysis between publications: the list stays as it is
     /// The picked map on its way into the game, under its row (user 2026-11-14: "put some downloading bar"): what runs, share
     /// done when known; empty text = done.
@@ -223,6 +240,7 @@ struct ListState {
     error: String,
     restored: bool,
     build_failed: bool,
+    built: bool, // a build or the restart cache filled it; a default state is still building
 }
 
 impl ListState {
@@ -269,6 +287,10 @@ pub struct Worker {
     target: Option<Box<Pick>>,
     targets: std::collections::HashMap<String, Box<Pick>>,
     playlists: std::collections::HashMap<&'static str, Vec<Pick>>,
+    /// The custom playlists switched away from, newest last (`playlist_key` → its shown rows): switching back shows them at once
+    /// while the pool rebuilds, then they stand or leave like any row (user 2026-12-06: "it should switch instantly"). Rows only,
+    /// a few KB each: a whole pool is one entry per chart and rate.
+    parked: Vec<(String, Vec<Pick>)>,
     nps_focus: f64,
     skills_focus: f64,
     skills_mix: PpMix,
@@ -415,7 +437,7 @@ pub fn spawn(public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, Str
         let db = match connect(&db_path) {
             Ok(db) => db,
             Err(e) => {
-                (h.emit)(Out::Status { text: format!("Could not open your data: {e}"), progress: None, blocking: true, learning: None });
+                (h.emit)(Out::Status { text: format!("Could not open your data: {e}"), progress: None, blocking: true, learning: None, job: Job::Note });
                 return;
             }
         };
@@ -436,7 +458,7 @@ impl Worker {
             q, h, halt, db, db_path, c, rec: None, public: None, store: Arc::new(RwLock::new(store)), slot: Arc::new(BuildSlot { request: Mutex::new(None), wake: Condvar::new() }), generation: 0, local_request: 0,
             mode: "pp".into(), action: "auto".into(), revision: 0, selection_id: 0,
             keys: [("pp", SUPPORTED_KEYS.collect()), ("nps", vec![7]), ("skills", vec![7])].into_iter().collect(),
-            target: None, targets: Default::default(), playlists: empty(), nps_focus: 0.5, skills_focus: 0., skills_mix: PpMix { on: false, ..PpMix::default() }, web_bias: [("nps", 0.5), ("skills", 0.5)].into_iter().collect(), skill_weights: Default::default(), skill_tuning: Default::default(), web_weighted: [("nps", true), ("skills", true)].into_iter().collect(), key_weights: Default::default(), by_count: Default::default(),
+            target: None, targets: Default::default(), playlists: empty(), parked: Vec::new(), nps_focus: 0.5, skills_focus: 0., skills_mix: PpMix { on: false, ..PpMix::default() }, web_bias: [("nps", 0.5), ("skills", 0.5)].into_iter().collect(), skill_weights: Default::default(), skill_tuning: Default::default(), web_weighted: [("nps", true), ("skills", true)].into_iter().collect(), key_weights: Default::default(), by_count: Default::default(),
             converts: [("nps", BTreeMap::new()), ("skills", BTreeMap::new())].into_iter().collect(), mix_logged: HashMap::default(), ahead: None, convert_turn: Arc::new(AtomicU64::new(0)),
             acc_targets: [("nps", DEFAULT_TARGET), ("skills", DEFAULT_TARGET)].into_iter().collect(), rates: [("nps", builder::DEFAULT_RATES), ("skills", builder::DEFAULT_RATES)].into_iter().collect(), pp_mix: PpMix::default(), settings: PpSettings::default(), practice_skills: Vec::new(),
             states: [("nps", ListState::default()), ("skills", ListState::default())].into_iter().collect(), restored: HashSet::new(),
@@ -447,7 +469,7 @@ impl Worker {
     }
 
     fn status(&self, text: impl Into<String>) {
-        (self.h.emit)(Out::Status { text: text.into(), progress: None, blocking: false, learning: None });
+        (self.h.emit)(Out::Status { text: text.into(), progress: None, blocking: false, learning: None, job: Job::Note });
     }
 
     /// What startup is waiting on: the status line, its progress bar, and the selected map's card.
@@ -458,7 +480,7 @@ impl Worker {
     /// `stage` with a bar: step `done` of `total` (the start's steps, user 2026-11-21: "that needs a loading bar too").
     fn stage_at(&mut self, text: Option<String>, blocking: bool, progress: Option<(usize, usize)>) {
         self.loading.clone_from(&text);
-        (self.h.emit)(Out::Status { text: text.unwrap_or_default(), progress, blocking, learning: None });
+        (self.h.emit)(Out::Status { text: text.unwrap_or_default(), progress, blocking, learning: None, job: Job::Start });
         if self.rec.is_none() && self.sel.0.is_some() {
             self.card();
         }
@@ -651,7 +673,7 @@ impl Worker {
                 if t > 0 {
                     let text = format!("Updating stored ratings (once) · {} / {} charts", crate::engine::commas(d.min(t)), crate::engine::commas(t));
                     // counted, so both windows draw it as their progress bar (user 2026-11-13), gone with the next status
-                    (self.h.emit)(Out::Status { text, progress: Some((d.min(t), t)), blocking: false, learning: None });
+                    (self.h.emit)(Out::Status { text, progress: Some((d.min(t), t)), blocking: false, learning: None, job: Job::Start });
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
@@ -675,7 +697,7 @@ impl Worker {
                     if t > 0 && d != told {
                         told = d;
                         let text = format!("Updating the rest of your library in the background · {} / {} charts", crate::engine::commas(d.min(t)), crate::engine::commas(t));
-                        (h.emit)(Out::Status { text, progress: Some((d.min(t), t)), blocking: false, learning: None });
+                        (h.emit)(Out::Status { text, progress: Some((d.min(t), t)), blocking: false, learning: None, job: Job::CarryRest });
                         if widened.elapsed().as_secs() >= 15 {
                             widened = Instant::now();
                             q.put(Task::Carried(false));
@@ -690,7 +712,7 @@ impl Worker {
                 Ok(done) => q.put(Task::Carried(done)),
                 Err(e) => eprintln!("stored ratings not all updated: {e}"), // the next launch goes on
             }
-            (h.emit)(Out::Status { text: String::new(), progress: None, blocking: false, learning: None });
+            (h.emit)(Out::Status { text: String::new(), progress: None, blocking: false, learning: None, job: Job::CarryRest });
         }).expect("carry thread");
     }
 
@@ -933,7 +955,8 @@ impl Worker {
         let st = self.states.get(mode).cloned();
         let (phase, shown, note) = self.list(mode)?;
         let progress = st.as_ref().and_then(ListState::progress);
-        (self.h.emit)(Out::Pool { mode: mode.to_string(), revision: self.revision, selection_id: self.selection_id, phase, shown, note, summary: self.summary(), progress, key_counts: self.key_counts(mode), skill_counts: if mode == "skills" { self.skill_counts(mode) } else { BTreeMap::new() }, nps_pool: self.nps_pool.get(mode).cloned().unwrap_or_default() });
+        let building = st.as_ref().is_some_and(|s| !s.built && !s.build_failed);
+        (self.h.emit)(Out::Pool { mode: mode.to_string(), revision: self.revision, selection_id: self.selection_id, phase, shown, note, summary: self.summary(), progress, key_counts: self.key_counts(mode), skill_counts: if mode == "skills" { self.skill_counts(mode) } else { BTreeMap::new() }, nps_pool: self.nps_pool.get(mode).cloned().unwrap_or_default(), building });
         Ok(())
     }
 
@@ -1144,7 +1167,8 @@ impl Worker {
                         }
                     }
                 }
-                if mode == "skills" && alternative.is_none() {
+                // (while the pool is still building, a parked row stands until the pool can say)
+                if mode == "skills" && alternative.is_none() && local.as_ref().is_some_and(|(st, _)| st.built) {
                     return None; // no longer matches the selection: the kernel left it out
                 }
                 if local.is_some() {
@@ -1229,8 +1253,11 @@ impl Worker {
         let target = self.acc_targets.get(mode).copied().unwrap_or(DEFAULT_TARGET);
         note = format!("target ~{:.0}%", 100. * target);
         let incomplete = st.analyzed + st.failed < st.total;
+        let building = !st.built && !st.build_failed;
         if st.build_failed {
             note += " · local map analysis stopped";
+        } else if building {
+            note += " · building the list…";
         } else if st.total == 0 {
             note += " · no maps of these keymodes found yet";
         } else if !incomplete {
@@ -1240,7 +1267,7 @@ impl Worker {
         if mode == "skills" {
             note = format!("{} · {note}", skills::label(&self.practice_skills));
         }
-        if shown.is_empty() && !st.build_failed {
+        if shown.is_empty() && !st.build_failed && !building {
             note += &if incomplete { " · looking for maps that fit your target…".to_string() } else { format!(" · no map fits your accuracy target at {} (try another target, rate range or keymode)", rate_text(self.rate_range(mode))) };
         }
         // charts that could not be read are not counted here (user 2026-11-22: "hide that")
@@ -1365,7 +1392,7 @@ impl Worker {
         let mut builder = Builder::new(self.store.clone(), self.rec.as_ref().unwrap().prm.clone());
         let (candidates, catalog) = builder.restore(&self.db, &request, &refs, &installed)?;
         let total = installed.len();
-        self.states.insert(m, ListState { candidates, catalog, total, analyzed: total.min(saved["analyzed"].as_u64().unwrap_or(0) as usize), restored: true, ..ListState::default() });
+        self.states.insert(m, ListState { candidates, catalog, total, analyzed: total.min(saved["analyzed"].as_u64().unwrap_or(0) as usize), restored: true, built: true, ..ListState::default() });
         Ok(())
     }
 
@@ -1480,11 +1507,16 @@ impl Worker {
         }
         let refs: Vec<Value> = p.candidates.restart_refs().into_iter().map(|(s, r)| json!([s, r])).collect();
         kv_set(&self.db, &format!("playlist_cache:{mode}"), &json!({"version": 1, "calc": CALC_ID, "choices": refs, "analyzed": p.analyzed, "skills": p.selected_skills}))?;
-        self.states.insert(mode, ListState { candidates: p.candidates, catalog: p.catalog, total: p.total, analyzed: p.analyzed, failed: p.failed, error: p.error, restored: false, build_failed: false });
+        self.states.insert(mode, ListState { candidates: p.candidates, catalog: p.catalog, total: p.total, analyzed: p.analyzed, failed: p.failed, error: p.error, restored: false, build_failed: false, built: true });
         if mode == self.mode {
             self.publish(Some(mode.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Which custom playlist the Skills tab holds: its skills and keymodes.
+    fn playlist_key(&self) -> String {
+        format!("{:?} {:?}", self.practice_skills, self.keys.get("skills"))
     }
 
     fn t_configure(&mut self, c: Config) -> Result<()> {
@@ -1494,6 +1526,7 @@ impl Worker {
         }
         let old = (self.keys["nps"].clone(), self.keys["skills"].clone(), self.practice_skills.clone(), self.skill_tuning.clone());
         let old_mode = self.mode.clone();
+        let (old_key, old_rows) = (self.playlist_key(), self.playlists.get("skills").cloned().unwrap_or_default());
         self.mode.clone_from(&c.mode);
         self.action = if ACTIONS.contains(&c.action.as_str()) { c.action.clone() } else { "auto".to_string() };
         self.revision = c.revision;
@@ -1592,6 +1625,21 @@ impl Worker {
         if let Some(m) = c.pp_mix.filter(|m| *m != self.pp_mix) {
             self.pp_mix = m;
             self.playlists.insert("nps", Vec::new());
+        }
+        let key = self.playlist_key();
+        if key != old_key {
+            // another custom playlist: park the one left, and bring back this one's rows if it was open before
+            if !old_rows.is_empty() {
+                self.parked.retain(|p| p.0 != old_key);
+                self.parked.push((old_key, old_rows));
+                if self.parked.len() > PARKED {
+                    self.parked.remove(0);
+                }
+            }
+            if let Some(i) = self.parked.iter().position(|p| p.0 == key) {
+                let rows = self.parked.remove(i).1;
+                self.playlists.insert("skills", rows);
+            }
         }
         self.restore_local(&c.mode)?;
         if rebuild || retarget || old != (self.keys["nps"].clone(), self.keys["skills"].clone(), self.practice_skills.clone(), self.skill_tuning.clone()) || old_mode != self.mode {
@@ -2295,7 +2343,7 @@ impl Worker {
                     }
                     list.insert(id, (Instant::now() + Duration::from_secs(30), e.chars().take(240).collect()));
                     drop(list);
-                    (h.emit)(Out::Status { text: format!("Selected chart prediction unavailable: {}", e.chars().take(160).collect::<String>()), progress: None, blocking: false, learning: None });
+                    (h.emit)(Out::Status { text: format!("Selected chart prediction unavailable: {}", e.chars().take(160).collect::<String>()), progress: None, blocking: false, learning: None, job: Job::Note });
                     queue.put(Task::FeatureReady { sha, features: None, refit });
                 }
             }
@@ -2352,7 +2400,7 @@ impl Worker {
                 if let Some(name) = name.filter(|_| now() - last > 6. * 3600.) {
                     match imports::import_website_best(&db, &name) {
                         Ok(_) => changed = true,
-                        Err(e) => (h.emit)(Out::Status { text: format!("osu! profile scores unavailable: {e}").chars().take(160).collect(), progress: None, blocking: false, learning: None }),
+                        Err(e) => (h.emit)(Out::Status { text: format!("osu! profile scores unavailable: {e}").chars().take(160).collect(), progress: None, blocking: false, learning: None, job: Job::Note }),
                     }
                 }
                 Ok((result, recovered, changed))
@@ -2473,7 +2521,7 @@ impl Worker {
                     let (d, t) = (crate::engine::commas(done), crate::engine::commas(total));
                     let text = if first { format!("Analysing the charts you have played, to learn your level · {d} / {t} charts{eta}") } else { format!("Analysing {t} new or updated maps in the background · {d} done{eta}") };
                     *learning.lock().unwrap() = first.then(|| text.clone());
-                    (h.emit)(Out::Status { text, progress: Some((done, total)), blocking: false, learning: Some(first) });
+                    (h.emit)(Out::Status { text, progress: Some((done, total)), blocking: false, learning: Some(first), job: Job::Fill });
                 };
                 emit(0);
                 // First learning is all the player waits for: every core but two, paused while playing.
@@ -2511,12 +2559,13 @@ impl Worker {
             match outcome {
                 Ok(()) if filled => {
                     q.put(Task::Refit);
-                    (h.emit)(Out::Status { text: String::new(), progress: None, blocking: false, learning: Some(false) });
+                    (h.emit)(Out::Status { text: String::new(), progress: None, blocking: false, learning: Some(false), job: Job::Fill });
                 }
                 Ok(()) => {}
                 Err(e) => {
                     eprintln!("feature fill: {e}");
-                    (h.emit)(Out::Status { text: "Some score analyses could not be completed; available recommendations are kept".to_string(), progress: None, blocking: false, learning: Some(false) });
+                    (h.emit)(Out::Status { text: String::new(), progress: None, blocking: false, learning: Some(false), job: Job::Fill });
+                    (h.emit)(Out::Status { text: "Some score analyses could not be completed; available recommendations are kept".to_string(), progress: None, blocking: false, learning: None, job: Job::Note });
                 }
             }
         }).expect("feature fill thread");

@@ -49,6 +49,9 @@ pub struct Shared {
     pub parallel: bool,
     /// The chart's rate-free layout (`features_with` builds one per chart for all its rates).
     pub layout: Option<std::sync::Arc<crate::layout::Layout>>,
+    /// Shares of the physical hold load (`demand::PRESS_SAME`'s role) to rate the press rating at as well, from the same bins:
+    /// `press_grid` = each one's raw press rating over the shipped share's (calibration only, `compute_press_grid`).
+    pub press_grid: Option<Vec<f64>>,
 }
 
 /// Rates every skill series. A series `rated` already holds unchanged keeps its rating: the pass after
@@ -263,14 +266,22 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     // pressing costs more while the same hand holds: `P::ln_same`). The regular dans read it: an LN chart's regular dan is
     // what hitting its notes asks, not its hold control (user 2026-11-19: the LN Stellium course read "Reg Stellium+"; 2026-11-22:
     // "ignore the release part of the LN, but … holding a LN makes pressing other notes with the same hand physically harder",
-    // no second analysis). One more rating of the series; `model::apply` gives it the correction of the chart as taps.
+    // no second analysis). One more rating of the series' bins; `model::apply` gives it the chart's own families correction, the note model
+    // its reading of the chart as taps.
     let lean = shared.lean;
     let (press, press_total) = if !lean && !shared.stored && parts.keys.contains(&P::ln) && parts.get(P::ln).iter().any(|&v| v != 0.0) {
         let same = parts.get(P::ln_same);
-        let rice: Vec<f64> = total.iter().zip(parts.get(P::ln)).enumerate().map(|(b, (t, l))| (t - l * (1.0 - demand::PRESS_SAME * same[b])).max(0.0)).collect();
+        let rice: Vec<f64> = total.iter().zip(parts.get(P::ln)).enumerate().map(|(b, (t, l))| (t - l * (1.0 - demand::press_kept(keys) * same[b])).clamp(0.0, *t)).collect();
         let taps = skills::Judged::new(&g.times, &g.times, total.len(), judged.fatigue.clone(), k);
         judged.share_state(&taps);
-        (skills::rating(&rice, &taps, keys, k), Some(rice))
+        let press = skills::rating(&rice, &taps, keys, k);
+        if let Some(grid) = shared.press_grid.as_ref() {
+            let ln = parts.get(P::ln);
+            let at = |x: f64| -> Vec<f64> { total.iter().zip(ln).enumerate().map(|(b, (t, l))| (t - l * (1.0 - x * same[b])).clamp(0.0, *t)).collect() };
+            let ratios: Vec<f64> = grid.iter().map(|&x| skills::rating(&at(x), &taps, keys, k) / press.max(1e-9)).collect();
+            res.set("press_grid", ratios);
+        }
+        (press, Some(rice))
     } else {
         (overall, None)
     };
@@ -486,8 +497,8 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
                 }
             };
             crate::tick::lap("note records");
-            // the press rating takes the net's reading of the chart as taps, as `model::apply` gives it that chart's own
-            // correction: the held chart's factor moved it off the Hold Off chart's rating (4K stairs −1.4 %, 2026-11-25)
+            // the press rating takes the net's reading of the chart as taps: the held chart's factor is the net's verdict on its
+            // holds (4K stairs with every third note held: ×0.89 against ×0.99 on its Hold Off copy, which read the press 6 % under it)
             let press_note = press_total.as_ref().map(|rice| {
                 let mut taps = written.clone();
                 taps.end.clone_from(&taps.t);
@@ -540,6 +551,11 @@ pub fn compute(chart: &Chart, rate: f64, sv: bool, prm: &Params) -> Result<Dict,
 /// `compute` for the card: one chart, its chart-only analyses on a second thread.
 pub fn compute_card(chart: &Chart, rate: f64, sv: bool, prm: &Params) -> Result<Dict, String> {
     compute_with(chart, rate, sv, &mut Shared { parallel: true, ..Shared::default() }, prm)
+}
+
+/// `compute` with the press rating at each physical-hold share of `grid` too (`Shared::press_grid`).
+pub fn compute_press_grid(chart: &Chart, rate: f64, sv: bool, grid: &[f64], prm: &Params) -> Result<Dict, String> {
+    compute_with(chart, rate, sv, &mut Shared { press_grid: Some(grid.to_vec()), ..Shared::default() }, prm)
 }
 
 /// `compute` for a stored row (`features::features_of`): without where the tech sits, which no row keeps.

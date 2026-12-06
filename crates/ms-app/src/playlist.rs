@@ -746,13 +746,17 @@ impl App {
         }
         let (mut clicked, mut copied, mut snoozed) = (None, None, None);
         let height = ui.available_height().max(40.);
-        let (shown, loaded, status) = (self.views[mode].shown.clone(), self.views[mode].loaded, self.status_text.clone());
+        let (shown, loaded, status) = (self.views[mode].shown.clone(), self.views[mode].loaded, self.status_lines());
         let units = (self.units.client.clone(), self.units.miss_ratio);
         let area = ScrollArea::vertical().id_salt(mode).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             if shown.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::px(24.));
                     let head = if loaded { "Nothing to suggest yet.".to_string() } else { format!("Loading {} suggestions…", if mode == "skills" { self.s.playlists[self.s.playlist].0.as_str() } else { mode_name(mode) }) };
+                    if !loaded {
+                        ui.add(egui::Spinner::new().size(theme::px(20.)));
+                        ui.add_space(theme::px(8.));
+                    }
                     theme::dim(ui, if status.is_empty() { head } else { format!("{head}\n\n{status}") });
                 });
             }
@@ -1057,7 +1061,7 @@ impl App {
         let enabled = self.next_enabled();
         ui.horizontal(|ui| {
             let next = theme::Btn::new("Next").primary();
-            let tip = if enabled { "Next pick from the open tab. A pick you haven't played is skipped: it stays away for about 12 h.".to_string() } else { self.status_text.clone() };
+            let tip = if enabled { "Next pick from the open tab. A pick you haven't played is skipped: it stays away for about 12 h.".to_string() } else { self.status_lines() };
             let r = ui.add_enabled(enabled, next).on_hover_text(format!("{tip}\nRight-click: skip this pick for 12 h."));
             if r.clicked() {
                 self.next();
@@ -1104,13 +1108,15 @@ impl App {
         ui.style_mut().always_scroll_the_only_direction = false;
         ui.add_space(theme::px(4.));
         // The one status line and bar for the whole window, at the bottom (user 2026-10-30: "Analysing" three times).
-        let analysing = if self.stats_open || self.bg_progress.is_some() { None } else { self.views[mode].analysing.clone() };
+        let counted = self.bg_progress(false);
+        let analysing = if self.stats_open || counted.is_some() { None } else { self.views[mode].analysing.clone() };
+        let jobs = self.job_lines();
         let paused = analysing.as_ref().filter(|_| self.busy.load(std::sync::atomic::Ordering::Relaxed)).map_or("", |_| "paused while you play");
         // the main window's "see the playlist window" note: here the status line already says why
         let flash = self.flash.as_ref().filter(|f| f.1 > std::time::Instant::now() && self.blocker.is_none()).map_or(String::new(), |f| f.0.clone());
-        let text: Vec<&str> = [flash.as_str(), self.status_text.as_str(), analysing.as_ref().map_or("", |a| a.0.as_str()), paused].into_iter().filter(|t| !t.is_empty()).collect();
+        let text: Vec<&str> = [flash.as_str(), self.status_text.as_str(), jobs.as_str(), analysing.as_ref().map_or("", |a| a.0.as_str()), paused].into_iter().filter(|t| !t.is_empty()).collect();
         let text = text.join(" · ").replace('\n', " · ");
-        let (done, total) = self.bg_progress.or(analysing.as_ref().map(|a| (a.1, a.2))).unwrap_or((0, 0));
+        let (done, total) = counted.map(|c| (c.1, c.2)).or(analysing.as_ref().map(|a| (a.1, a.2))).unwrap_or((0, 0));
         // the open list's own line (what it holds) above it, in the same card (user 2026-11-22: "both 1 bubble")
         let note = Some(&self.views[mode]).filter(|v| !self.stats_open && !v.settings && !v.note.is_empty()).map(|v| (v.note.clone(), v.note_tip.clone()));
         egui::Panel::bottom("rec-status").frame(egui::Frame::new().inner_margin(egui::Margin { top: 4, ..Default::default() })).show_separator_line(false).show(ui, |ui| {

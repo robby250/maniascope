@@ -104,7 +104,9 @@ fn on_the_dan_ladder_the_level_is_where_the_dan_songs_cross_their_pass_mark() {
 
 #[test]
 fn sparse_and_unmeasured_limits_are_not_numeric_ratings() {
-    let w = world("sparse", |o| 1. - 0.0005 * (o / 2.).powi(2), 240); // ≥ 99 % up to the hardest fixture chart (9★)
+    // ≥ 99.8 % up to the hardest fixture chart (9★) and over every dan song: 95 % sits near 40★, past the ladder's top tier
+    // (at 0.0005 it sat near 20★, inside the 7K Regular ladder, where the dan songs measure a level)
+    let w = world("sparse", |o| 1. - 0.0001 * (o / 2.).powi(2), 240);
     let profile = ms_rec::stats::build(&engine(&w), &w.db).unwrap();
     let g = &profile.pages[&7].groups["overall"];
     assert!(g.value.is_none() && g.extrapolated, "{:?}", g.value);
@@ -122,10 +124,10 @@ fn history_follows_the_monthly_level_and_marks_the_peak() {
     let page = &profile.pages[&7];
     let now = page.groups["overall"].value.unwrap();
     assert!(page.history.len() >= 2, "{:?}", page.history);
-    assert!((page.history.last().unwrap().1 - now).abs() < 1e-9);
+    assert!((page.history.last().unwrap().level - now).abs() < 1e-9);
     let peak = page.peak.unwrap();
-    assert_eq!(peak, (page.history[0].0, page.history[0].1));
-    assert!(page.history.iter().all(|h| h.2 >= 1.), "each month counts its plays");
+    assert_eq!(peak, (page.history[0].month, page.history[0].level));
+    assert!(page.history.iter().all(|h| h.plays >= 1.), "each month counts its plays");
     assert!(peak.1 > now);
     let shown = ms_rec::stats::current(&profile, &e.state_at(&w.db, 0.94, ms_data::store::now()).unwrap(), &e);
     assert!(!shown.pages[&7].session && shown.pages[&7].peak.unwrap().1 > shown.pages[&7].groups["overall"].value.unwrap());
@@ -241,4 +243,60 @@ fn the_card_matches_its_list_entry_and_a_custom_rate_shows_no_pp() {
     let fs = Engine::analyse(&data, 1.2, &e.prm).unwrap();
     e.store(&w.db, c.sha.as_ref().unwrap(), &fs).unwrap();
     assert!(!e.card(&w.db, &data, 1.2, 1., &n).unwrap().unwrap().ranked);
+}
+
+/// User 2026-12-06: switching custom playlists "should switch instantly": the playlist switched back to shows its rows at
+/// once, before its pool is rebuilt.
+#[test]
+fn a_playlist_switched_back_to_shows_its_rows_before_the_rebuild() {
+    let w = world("parked", spread, 240);
+    install(&w);
+    let r = run(&w, false);
+    let skills = |s: &str| Some(vec![s.to_string()]);
+    let config = |revision, s: &str| Task::Configure(Box::new(Config { mode: "skills".into(), revision, practice_skills: skills(s), ..Config::default() }));
+    let rows = |m: Out| match m {
+        Out::Pool { mode, shown, building, .. } if mode == "skills" => Some((shown.iter().filter_map(|p| p.identity()).collect::<Vec<_>>(), building)),
+        _ => None,
+    };
+    r.q.put(config(1, "stream"));
+    let first = r.wait("the stream playlist", |m| rows(m).filter(|(s, building)| !s.is_empty() && !building).map(|x| x.0));
+    r.q.put(config(2, "jack"));
+    r.wait("the jack playlist", |m| matches!(m, Out::Pool { ref mode, revision: 2, .. } if mode == "skills").then_some(()));
+    r.q.put(config(3, "stream"));
+    let (back, building) = r.wait("back on stream", |m| match m {
+        Out::Pool { revision: 3, .. } => rows(m),
+        _ => None,
+    });
+    assert!(building, "the first list comes before the rebuild");
+    assert_eq!(back, first, "its rows, at once");
+}
+
+#[test]
+fn a_keymode_joining_with_a_playlist_switch_reads_its_stored_analyses() {
+    // 4K charts analysed earlier: when 4K joins the catalogue after the 7K list loaded every stored row, the list counts
+    // them analysed from their stored rows, not as charts waiting for an analysis.
+    let w = world("joining", spread, 240);
+    install(&w);
+    let root = sandbox();
+    for i in 0..6 {
+        let (sha, md5) = (format!("{:064x}", 0x4000 + i), format!("{:032x}", 0x4000 + i));
+        let path = ms_data::paths::local_file(&sha, &root).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let chart = osu(4, 160. - 12. * i as f64, i);
+        std::fs::write(&path, &chart).unwrap();
+        let f = ms_calc::features::chart_features(&chart, &[1.], &ms_calc::features::standard_params()).unwrap().remove(0).1;
+        w.db.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@1.000|{}", ms_rec::engine::CALC_ID), ms_data::codec::encode(&ms_calc::val::Val::Dict(f))]).unwrap();
+        w.db.execute("INSERT OR REPLACE INTO installed VALUES (?,?,?,?,1,4,8,180,?,'a','v')", rusqlite::params![sha, 5000 + i, 5000 + i, md5, format!("four {i}")]).unwrap();
+    }
+    let r = run(&w, false);
+    let config = |revision, keys: i64| Task::Configure(Box::new(Config { mode: "skills".into(), revision, keys: [("skills".to_string(), vec![keys])].into(), ..Config::default() }));
+    let built = |revision: u64, keys: i64| move |m: Out| match m {
+        Out::Pool { ref mode, revision: v, building: false, progress, ref key_counts, .. } if mode == "skills" && v == revision && key_counts.keys().all(|k| *k == keys) => Some((progress, key_counts.clone())),
+        _ => None,
+    };
+    r.q.put(config(1, 7));
+    r.wait("the 7K list", built(1, 7));
+    r.q.put(config(2, 4));
+    let (progress, counts) = r.wait("the 4K list", built(2, 4));
+    assert_eq!((progress, counts), (None, [(4, 6)].into()), "all six analysed");
 }

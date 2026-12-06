@@ -62,7 +62,7 @@ fn fetch(h: &Hooks) -> Result<Public, String> {
         let speed = done as f64 / start.elapsed().as_secs_f64().max(1e-3);
         let left = if total > done { format!(" · ~{:.0} s left", (total - done) as f64 / speed) } else { String::new() };
         let of = if total > 0 { format!(" / {:.0}", total as f64 / 1e6) } else { String::new() };
-        (h.emit)(Out::Status { text: format!("Downloading population data (what other players score) · {:.0}{of} MB{left}", done as f64 / 1e6), progress: Some((done, total)), blocking: false, learning: None });
+        (h.emit)(Out::Status { text: format!("Downloading population data (what other players score) · {:.0}{of} MB{left}", done as f64 / 1e6), progress: Some((done, total)), blocking: false, learning: None, job: ms_rec::worker::Job::Start });
     }
     drop(file);
     let path = dir.join("public.msp");

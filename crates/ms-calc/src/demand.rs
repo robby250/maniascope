@@ -61,7 +61,20 @@ fn add_burst(comp: &mut [f64], nbins: usize, burst: &[(usize, f64)], max: usize)
 /// On the 181 dan charts with ≥ 20 % holds against the Hold Off chart's own rating (2026-11-22, per-hand removal, no LN
 /// skill in the row): mean +0.9 % at 0 (45 % of the charts under Hold Off), +2.1 % at 0.07 (29 %; 4K +0.8 %, 7K +3.4 %),
 /// +2.6 % at 0.1, +4.2 % at 0.2; about +2 % was asked.
-pub const PRESS_SAME: f64 = 0.07;
+pub const PRESS_SAME: f64 = 0.07; // `ln_same`'s unit; the share the press rating keeps is `press_kept`
+
+/// The share of the physical hold load (pressing while the same hand holds, `P::ln_same`) the press rating keeps, by keymode;
+/// the rest of the hold demand (releases, inverse, LN timing) stays out. User 2026-12-06: "keeping the LN hold while tapping
+/// other notes part of the diff and excluding release and the rest is a good approach", a part of it, rising with keys.
+/// `calib hold_share` (players whose LN is stronger than their regular level, same-difficulty charts) put it at 0.65 + 0.10 ×
+/// (keys − 4): with it the LN Stellium course read Reg Stellium++, over the user's ceiling (calib/dan_reading_targets.tsv,
+/// Reg Zenith+). 7K's 0.31 is the share that puts that course's songs' median at the ceiling (`calib dan_table` over scales
+/// of the line: 0.45 Stellium−, 0.31 Zenith+ at 13.50, pass marks counted, `dans::regular`); the keymode slope keeps the
+/// fit's 4K/7K ratio: 4K 0.21, 10K 0.41.
+pub fn press_kept(keys: usize) -> f64 {
+    (PRESS_KEPT.0 + PRESS_KEPT.1 * (keys as f64 - 4.)).clamp(0., 1.)
+}
+pub const PRESS_KEPT: (f64, f64) = (0.214, 0.032);
 
 #[inline]
 pub fn non_demand(p: P) -> bool {

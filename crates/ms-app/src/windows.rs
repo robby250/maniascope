@@ -590,7 +590,7 @@ impl App {
         changed |= theme::checkbox(ui, &mut d.title, "Title and artist").changed();
         changed |= theme::checkbox(ui, &mut d.version, "Difficulty and mapper").changed();
         changed |= theme::checkbox(ui, &mut d.info, "Keys, dan, rate, length, LN %").changed();
-        changed |= theme::checkbox(ui, &mut d.o2jam, "O2Jam level (7K)").on_hover_text("Right after the dan: the map's O2Jam level at the rate you play, read off this calculator's ratings (no extra calculation).").changed();
+        changed |= theme::checkbox(ui, &mut d.o2jam, "O2Jam level (7K)").on_hover_text("Right after the dan: the map's O2Jam level at the rate you play, read off this calculator's ratings (no extra calculation). Only on maps that also read on the LN dans.").changed();
         changed |= theme::checkbox(ui, &mut d.prediction, "Expected accuracy, form, PP gain").on_hover_text("Shown once you have 50 plays in the keymode. PP gain on the PP tab, or for a PP map the NPS list mixed in.").changed();
         changed |= theme::checkbox(ui, &mut d.rating, "Difficulty rating").changed();
         ui.horizontal(|ui| {

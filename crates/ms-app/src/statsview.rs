@@ -5,7 +5,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sc
 use ms_model::skills::{self, Skill};
 use ms_rec::catalog::SUPPORTED_KEYS;
 use ms_rec::dans;
-use ms_rec::stats::{FormHistory, Group, Page, TARGET};
+use ms_rec::stats::{FormHistory, Group, Month, Page, TARGET};
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FORM: [(&str, Color32); 4] = [("warm-up", Color32::from_rgb(89, 168, 230)), ("peak", Color32::from_rgb(87, 194, 110)), ("bad", Color32::from_rgb(230, 84, 74)), ("fading", Color32::from_rgb(230, 161, 59))];
@@ -237,13 +237,14 @@ fn skill_insights(keys: i64, page: &Page, parents: &[&Skill]) -> Vec<String> {
     out
 }
 
-fn history_chart(ui: &mut Ui, keys: i64, h: &[(i64, f64, f64)], peak: (i64, f64), page: &Page, hints: &mut u32) {
+fn history_chart(ui: &mut Ui, keys: i64, h: &[Month], peak: (i64, f64), page: &Page, hints: &mut u32) {
     let dan = 1.;
     let (r, response, fx, marked) = zoomable(ui, ("history", keys), theme::px(110.), |r| (r.left() + theme::px(8.), r.right() - theme::px(74.)));
-    let values: Vec<f64> = h.iter().map(|x| x.1).collect();
+    let values: Vec<f64> = h.iter().map(|x| x.level).collect();
     let lo = values.iter().copied().fold(f64::MAX, f64::min) * 0.97;
     let hi = values.iter().copied().fold(f64::MIN, f64::max) * 1.03;
-    let (m0, m1) = (h[0].0, h[h.len() - 1].0);
+    // up to this month (user 2026-12-06: "the graph should show until present day")
+    let (m0, m1) = (h[0].month, h[h.len() - 1].month.max(page.now.floor() as i64));
     let x = |m: i64| fx((m - m0) as f64 / (m1 - m0).max(1) as f64);
     let y = |v: f64| r.bottom() - 16. - (r.height() - 24.) * ((v - lo) / (hi - lo).max(1e-6)) as f32;
     let p = ui.painter();
@@ -263,36 +264,49 @@ fn history_chart(ui: &mut Ui, keys: i64, h: &[(i64, f64, f64)], peak: (i64, f64)
     for m in m0..=m1 {
         plot.vline(x(m), (r.bottom() - 18.)..=(r.bottom() - 14.), Stroke::new(1., TEXT.gamma_multiply(0.3)));
     }
-    // Months without enough plays: a dotted bridge from the last level before to the first after (user 2026-11-17).
-    for gap in h.windows(2).filter(|w| w[1].0 - w[0].0 > 1) {
-        plot.extend(egui::Shape::dashed_line(&[pos2(x(gap[0].0), y(gap[0].1)), pos2(x(gap[1].0), y(gap[1].1))], Stroke::new(1.5, ACCENT.gamma_multiply(0.6)), 2., 4.));
-    }
-    for run in h.chunk_by(|a, b| b.0 - a.0 == 1) {
-        if run.len() == 1 {
-            plot.circle_filled(pos2(x(run[0].0), y(run[0].1)), 2., ACCENT);
+    // Dotted: a gap of months without plays near the level, a step into or out of a rough month (few such plays), and
+    // the last month on to this one (user 2026-11-17, 2026-12-06).
+    let dotted = |a: (i64, f64), b: (i64, f64)| plot.extend(egui::Shape::dashed_line(&[pos2(x(a.0), y(a.1)), pos2(x(b.0), y(b.1))], Stroke::new(1.5, ACCENT.gamma_multiply(0.6)), 2., 4.));
+    for w in h.windows(2) {
+        let (a, b) = ((w[0].month, w[0].level), (w[1].month, w[1].level));
+        if w[1].month - w[0].month > 1 || w[0].rough || w[1].rough {
+            dotted(a, b);
         } else {
-            plot.add(egui::Shape::line(run.iter().map(|&(m, v, _)| pos2(x(m), y(v))).collect(), Stroke::new(2., ACCENT)));
+            plot.line_segment([pos2(x(a.0), y(a.1)), pos2(x(b.0), y(b.1))], Stroke::new(2., ACCENT));
+        }
+    }
+    let end = h[h.len() - 1];
+    if end.month < m1 {
+        dotted((end.month, end.level), (m1, end.level));
+    }
+    for e in h {
+        if e.rough {
+            plot.circle_stroke(pos2(x(e.month), y(e.level)), 2.5, Stroke::new(1.2, ACCENT.gamma_multiply(0.8)));
+        } else if h.len() == 1 || h.iter().all(|o| (o.month - e.month).abs() != 1 || o.rough) {
+            plot.circle_filled(pos2(x(e.month), y(e.level)), 2., ACCENT);
         }
     }
     plot.circle_stroke(pos2(x(peak.0), y(peak.1)), 4., Stroke::new(2., ACCENT));
-    let end = h[h.len() - 1];
-    plot.circle_filled(pos2(x(end.0), y(end.1)), 4., ACCENT);
+    if !end.rough {
+        plot.circle_filled(pos2(x(end.month), y(end.level)), 4., ACCENT);
+    }
     // Edge months of what is visible, once zoomed too.
-    let at = |px: f32| h.iter().min_by(|a, b| (x(a.0) - px).abs().total_cmp(&(x(b.0) - px).abs())).unwrap().0;
-    let (first, last) = (at(r.left() + 8.), at(r.right() - 74.));
+    let px_month = |px: f32| (m0..=m1).min_by(|a, b| (x(*a) - px).abs().total_cmp(&(x(*b) - px).abs())).unwrap_or(m0);
+    let (first, last) = (px_month(r.left() + 8.), px_month(r.right() - 74.));
     p.text(pos2(r.left() + 8., r.bottom() - 3.), Align2::LEFT_BOTTOM, month_name(first), small_font(), TEXT.gamma_multiply(0.55));
     p.text(pos2(r.right() - 74., r.bottom() - 3.), Align2::RIGHT_BOTTOM, month_name(last), small_font(), TEXT.gamma_multiply(0.55));
     if let Some((a, b)) = marked {
-        let inside: Vec<&(i64, f64, f64)> = h.iter().filter(|e| (a..=b).contains(&x(e.0))).collect();
+        let inside: Vec<&Month> = h.iter().filter(|e| (a..=b).contains(&x(e.month))).collect();
         if let (Some(f), Some(l)) = (inside.first(), inside.last()) {
-            mark(&plot, r, (a, b), format!("{:+.2} over these {} months", st(keys, l.1) - st(keys, f.1), l.0 - f.0 + 1));
+            mark(&plot, r, (a, b), format!("{:+.2} over these {} months", st(keys, l.level) - st(keys, f.level), l.month - f.month + 1));
         }
     }
     let hint = hint(ui, &response, hints);
     if let Some(hover) = response.hover_pos().filter(|_| !response.dragged()) {
         let near_peak = (x(peak.0) - hover.x).abs() <= 6.;
-        let i = h.iter().enumerate().min_by(|a, b| (x(a.1 .0) - hover.x).abs().total_cmp(&(x(b.1 .0) - hover.x).abs())).unwrap().0;
-        let (m, v, plays) = if near_peak { h.iter().copied().find(|e| e.0 == peak.0).unwrap_or(h[i]) } else { h[i] };
+        let i = h.iter().enumerate().min_by(|a, b| (x(a.1.month) - hover.x).abs().total_cmp(&(x(b.1.month) - hover.x).abs())).unwrap().0;
+        let e = if near_peak { h.iter().copied().find(|e| e.month == peak.0).unwrap_or(h[i]) } else { h[i] };
+        let (m, v) = (e.month, e.level);
         plot.vline(x(m), (r.top() + 4.)..=(r.bottom() - 16.), Stroke::new(1., TEXT.gamma_multiply(0.35)));
         plot.circle_filled(pos2(x(m), y(v)), 4., TEXT);
         let dan = dans::ability(keys, v, "overall").map_or(String::new(), |d| format!(" · ≈ {d}"));
@@ -300,8 +314,9 @@ fn history_chart(ui: &mut Ui, keys: i64, h: &[(i64, f64, f64)], peak: (i64, f64)
             let ago = (page.now - m as f64).round() as i64;
             format!("Peak {:.1} · {} · {}{dan}", st(keys, v), month_name(m), match ago { 0 => "this month".to_string(), 1 => "a month ago".to_string(), n => format!("{n} months ago") })
         } else {
-            let before = h.iter().rev().find(|e| e.0 < m).map_or(String::new(), |e| format!(" ({:+.2} on {})", st(keys, v) - st(keys, e.1), month_name(e.0)));
-            format!("{} · level {:.2}{before} · {plays:.0} plays{dan}", month_name(m), st(keys, v))
+            let before = h.iter().rev().find(|o| o.month < m).map_or(String::new(), |o| format!(" ({:+.2} on {})", st(keys, v) - st(keys, o.level), month_name(o.month)));
+            let rough = if e.rough { " near your level: rough (dotted)" } else { "" };
+            format!("{} · level {:.2}{before} · {:.0} plays{rough}{dan}", month_name(m), st(keys, v), e.plays)
         };
         response.on_hover_text_at_pointer(format!("{text}{hint}"));
     }
@@ -445,8 +460,9 @@ impl App {
             None => { ui.label(RichText::new(format!("{keys}K · not enough history yet")).family(egui::FontFamily::Name("bold".into()))); }
         });
         let peak = page.peak;
-        // Months with too few plays leave the history: its last month is not "now" after a break (user 2026-10-30).
-        let stale = page.history.last().is_some_and(|h| page.now - h.0 as f64 > 2.);
+        // The last month measured in full: after a break or easy plays only, "now" is a guess (user 2026-10-30).
+        let measured = page.history.iter().rev().find(|h| !h.rough);
+        let stale = measured.is_none_or(|h| page.now - h.month as f64 > 2.);
         let mut lines = Vec::new();
         if let (Some(v), Some(p)) = (value, peak) {
             if p.1 > v + 0.05 {
@@ -455,8 +471,8 @@ impl App {
                 lines.push("This is your peak so far.".to_string());
             }
         }
-        if let (Some(_), true, Some(last)) = (value, stale, page.history.last()) {
-            lines.push(format!("Last measured in {}: too few {keys}K plays since to tell your form now.", month_name(last.0)));
+        if let (Some(_), true, Some(last)) = (value, stale, measured) {
+            lines.push(format!("Last measured in {}: few {keys}K plays near your level since (dotted), so your form now is a rough guess.", month_name(last.month)));
         }
         match overall.and_then(|g| g.current).filter(|_| value.is_some() && page.session) {
             Some(c) => lines.push(format!("This session: {:.1} (○ on the bars)", st(keys, c))),
@@ -471,7 +487,7 @@ impl App {
         let rice = 1.;
         if page.history.len() >= 2 {
             let end = page.history[page.history.len() - 1];
-            history_chart(ui, keys, &page.history, peak.unwrap_or((end.0, end.1)), page, &mut self.s.chart_hints);
+            history_chart(ui, keys, &page.history, peak.unwrap_or((end.month, end.level)), page, &mut self.s.chart_hints);
         }
         if let Some(form) = page.form.as_ref().filter(|f| !f.sessions.is_empty()) {
             ui.label("Form, play by play (last sessions)");

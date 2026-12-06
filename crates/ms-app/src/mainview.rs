@@ -308,10 +308,10 @@ impl App {
         let dan = a.dan();
         let mut parts: Vec<(String, String)> = vec![(format!("{}K", a.keys), "Keymode".into())];
         if let Some(d) = dan {
-            parts.push((d, "The dan this map's difficulty matches. Every map reads on the tap dans by its notes as taps; one led by an LN skill or with 30% LN or more on the LN dans too; a 4K map with 10% of its notes in fast same-column runs reads on the Vibro dans too.".into()));
+            parts.push((d, "The dan this map's difficulty matches. Every map reads on the tap dans, its holds counted in part; one whose holds make it about a quarter of a dan harder on the LN dans too; a 4K map with 10% of its notes in fast same-column runs reads on the Vibro dans too.".into()));
         }
-        if let Some(l) = a.o2jam.filter(|_| self.s.display.o2jam) {
-            parts.push((format!("O2Jam Lv. {l:.0}"), format!("O2Jam level {l:.1} at this rate: our calc's ratings mapped onto O2Jam levels, fitted on 4,400 O2Jam charts, 2,600 osu! conversions of them and osu! maps named with their level (typically off by 5–6 levels). Trained mostly on LN-heavy O2Jam charts: pure rice charts may read off.")));
+        if let Some(l) = a.o2jam_shown().filter(|_| self.s.display.o2jam) {
+            parts.push((format!("O2Jam Lv. {l:.0}"), format!("O2Jam level {l:.1} at this rate: our calc's ratings mapped onto O2Jam levels, fitted on 4,400 O2Jam charts, 2,600 osu! conversions of them and osu! maps named with their level (typically off by 5–6 levels). Shown on maps that read on the LN dans: O2Jam's charts are LN charts, so a rice map's level has nothing to read off.")));
         }
         // The rate and the mods are the pills beside the title (`mods`, user 2026-11-21); an unknown rate is not said
         // (user 2026-11-22: "remove x1.00 (osu rate unknown) text from the card").
@@ -560,10 +560,7 @@ impl App {
         // reads the count over a thin bar (user 2026-11-13: "in the bottom in the empty space"); a few new maps show only
         // in the playlist window ("its annoying if it keeps showing up on main window").
         let tab = self.views.get(self.mode()).filter(|v| v.big).and_then(|v| v.analysing.clone());
-        let (note, done, total) = match self.bg_progress {
-            Some((d, t)) if self.bg_main => (self.status_text.lines().last().unwrap_or("").to_string(), d, t),
-            _ => tab.unwrap_or_default(),
-        };
+        let (note, done, total) = self.bg_progress(true).or(tab).unwrap_or_default();
         let busy = total > 0 && done < total;
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             if busy {

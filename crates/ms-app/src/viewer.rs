@@ -20,8 +20,13 @@ pub struct Entry {
 impl Analysis {
     /// The dan of the chart as shown (`ms_rec::dans::label`).
     pub fn dan(&self) -> Option<String> {
-        let ln_led = self.entries.first().and_then(|e| e.parts.first()).is_some_and(|p| ms_rec::dans::ln_skill(p));
-        ms_rec::dans::label(self.keys, self.overall, self.press, self.ln_notes / self.notes.max(1) as f64, ln_led, Some(&self.dan_vibro), self.seconds())
+        let secs = self.span.filter(|_| self.dan_course).map(|(a, b)| (b - a) / 1000. / self.rate);
+        ms_rec::dans::label(self.keys, self.overall, self.press, self.ln_notes / self.notes.max(1) as f64, secs, Some(&self.dan_mix).filter(|m| !m.is_empty()).map(Vec::as_slice), Some(&self.dan_vibro), self.course)
+    }
+
+    /// The O2Jam level, on the charts that read on the LN dans (`dans::ln_shown`).
+    pub fn o2jam_shown(&self) -> Option<f64> {
+        self.o2jam.filter(|_| ms_rec::dans::ln_shown(self.keys, self.overall, self.press))
     }
 }
 
@@ -59,17 +64,13 @@ pub struct Analysis {
     pub names: Vec<(String, String)>, // key, display name
     pub tech: Vec<Tech>,
     pub dan_vibro: ms_rec::dans::Vibro,
+    pub dan_mix: ms_rec::dans::Mix, // the skill mix its dans are read with (`dans::mix`)
     pub o2jam: Option<f64>, // O2Jam level (7K), from the scores above
+    pub dan_course: bool, // the file is a dan course, any set (`dans::is_course`): its dan reads with the length discount
+    pub course: Option<(&'static str, &'static str)>, // a tier's newest dan course at 1.0× without mods: (series, tier) (`dans::course`)
 }
 
 /// recdata.raw_nps: chord-inclusive heads over first-to-last head seconds.
-impl Analysis {
-    /// Played length: first note to last release, at the rate.
-    pub fn seconds(&self) -> f64 {
-        self.span.map_or(0., |(a, b)| (b - a) / 1000. / self.rate.max(0.01))
-    }
-}
-
 pub fn raw_nps(c: &Chart, rate: f64) -> Option<f64> {
     let span = c.t.last()? - c.t.first()?;
     (rate.is_finite() && rate > 0. && span > 0.).then(|| c.len() as f64 * rate * 1000. / span)
@@ -126,6 +127,7 @@ pub const RANDOM_ESTIMATE: &str = "RD?";
 
 pub fn analyse(path: &Path, rate: f64, mods: &str, prm: &Params) -> Result<Analysis, String> {
     let plain = std::fs::read(path).map_err(|e| e.to_string())?;
+    let sha: String = sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&plain)).iter().map(|b| format!("{b:02x}")).collect();
     // `RANDOM_ESTIMATE` (Random before its seed): the mean over the three fixed shuffles (plan 2026-11-20 D)
     let tags: Vec<String> = match mods.strip_suffix(RANDOM_ESTIMATE) {
         Some(rest) => ms_calc::mods::RANDOM_SEEDS.iter().map(|&s| ms_calc::mods::Mods { random: Some(Some(s)), ..ms_calc::mods::Mods::from_tag(rest.trim_end_matches('+')) }.tag()).collect(),
@@ -159,8 +161,11 @@ pub fn analyse(path: &Path, rate: f64, mods: &str, prm: &Params) -> Result<Analy
         path: path.to_path_buf(), rate, mods: mods.to_string(), keys, overall: sc.f("overall"), press: res.fget("press_overall", sc.f("overall")), notes: res.fget("notes", 0.) as usize, ln_notes: res.fget("ln_notes", 0.), nps: raw_nps(&chart, rate), peak_nps: peak_nps(&chart, rate), bid: beatmap_id(&data),
         span: (chart.len() >= 2).then(|| (chart.t[0], chart.last_end())), timeline: res.get("timeline").map_or_else(Vec::new, Val::list_f), entries, tags: describe(&res, &prm.k).1.into_iter().filter(|t| !t.starts_with("also ")).collect(), also: ms_calc::card::also(&res),
         bars: bars(&names, sc), names, tech,
+        dan_mix: ms_rec::dans::mix(|k| sc.fget(k, 0.)),
         dan_vibro: ms_rec::dans::Vibro { rating: sc.fget("vibro", 0.), ..ms_rec::dans::vibro_runs(&chart, rate, &prm.k) }, title: chart.title.clone(), artist: chart.artist.clone(), version: chart.version.clone(), creator: chart.creator.clone(),
         o2jam: ms_rec::o2jam::level(keys, |k| sc.fget(k, 0.), res.fget("ln_notes", 0.) / res.fget("notes", 1.).max(1.), if chart.len() >= 2 { (chart.last_end() - chart.t[0]) / 1000. / rate } else { 0. }, res.fget("notes", 0.)),
+        dan_course: mods.is_empty() && ms_rec::dans::is_course(&sha),
+        course: (rate == 1. && mods.is_empty()).then(|| ms_rec::dans::course(&sha)).flatten(),
     })
 }
 
@@ -270,10 +275,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// User 2026-11-22: "the regular dan should show for LN maps as if there are no holds", then: without a second analysis,
-    /// "very slightly harder than hold-off on average".
+    /// User 2026-11-22: "the regular dan should show for LN maps as if there are no holds", without a second analysis; 2026-12-06:
+    /// "regular to follow the difficulty rating BUT without LNs": the chart's rating with its hold load taken out of the same
+    /// analysis, under the chart's own families correction and the note model's reading of it as taps: at its Hold Off chart's
+    /// rating or slightly over ("very slightly harder than hold-off on average", 11-22).
     #[test]
-    fn the_regular_dan_of_a_chart_with_holds_reads_near_its_hold_off_rating_from_one_analysis() {
+    fn the_regular_dan_of_a_chart_with_holds_reads_its_rating_without_the_holds_from_one_analysis() {
         let dir = std::env::temp_dir().join(format!("ms-press-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ln.osu");
@@ -287,6 +294,7 @@ mod tests {
         let prm = standard_params();
         let (held, off) = (analyse(&path, 1., "", &prm).unwrap(), analyse(&path, 1., "HO", &prm).unwrap());
         assert_eq!(off.press, off.overall, "no holds: the press rating is the rating");
+        assert!(held.press < held.overall, "the holds' load out: {} {}", held.press, held.overall);
         assert!((-0.01..0.06).contains(&(held.press / off.overall - 1.)), "at the Hold Off chart's rating or slightly over: {} {}", held.press, off.overall);
         assert!((held.overall / held.press - 1.).abs() > 0.01, "holds change the rating: {} {}", held.overall, held.press);
         std::fs::remove_dir_all(&dir).unwrap();

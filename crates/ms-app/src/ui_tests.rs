@@ -30,7 +30,7 @@ fn pick(sha: char) -> Pick {
 }
 
 fn pool(a: &App, mode: &str, revision: u64, shown: Vec<Pick>) -> Out {
-    Out::Pool { mode: mode.into(), revision, selection_id: a.selection_id, phase: "warmup".into(), shown, note: "Synthetic UI check · target ~94%".into(), summary: "No actual prediction".into(), progress: None, key_counts: Default::default(), skill_counts: Default::default(), nps_pool: Default::default() }
+    Out::Pool { mode: mode.into(), revision, selection_id: a.selection_id, phase: "warmup".into(), shown, note: "Synthetic UI check · target ~94%".into(), summary: "No actual prediction".into(), progress: None, key_counts: Default::default(), skill_counts: Default::default(), nps_pool: Default::default(), building: false }
 }
 
 fn tasks(a: &App) -> Vec<Task> {
@@ -159,8 +159,8 @@ fn skip_warmup_shows_only_while_the_tab_warms_up() {
     h.get_by_label("Skip warmup").click();
     h.step();
     assert!(tasks(h.state()).iter().any(|t| matches!(t, Task::SkipWarmup)));
-    let Out::Pool { mode, revision, selection_id, shown, note, summary, progress, key_counts, skill_counts, nps_pool, .. } = pool(h.state(), "nps", h.state().revision, vec![pick('a')]) else { unreachable!() };
-    h.state_mut().on_rec(Out::Pool { mode, revision, selection_id, phase: "build".into(), shown, note, summary, progress, key_counts, skill_counts, nps_pool });
+    let Out::Pool { mode, revision, selection_id, shown, note, summary, progress, key_counts, skill_counts, nps_pool, building, .. } = pool(h.state(), "nps", h.state().revision, vec![pick('a')]) else { unreachable!() };
+    h.state_mut().on_rec(Out::Pool { mode, revision, selection_id, phase: "build".into(), shown, note, summary, progress, key_counts, skill_counts, nps_pool, building });
     h.step();
     assert!(h.query_by_label("Skip warmup").is_none());
 }
@@ -200,6 +200,14 @@ fn a_tab_without_its_first_list_says_it_is_loading_not_that_nothing_fits() {
     let mut h = harness(a);
     h.step();
     h.get_by_label_contains("Loading PP suggestions");
+    // another playlist picked: the worker's pool is rebuilt, and its empty list in the meantime says so (user 2026-12-06)
+    let mut p = pool(h.state(), "pp", revision, Vec::new());
+    if let Out::Pool { building, .. } = &mut p {
+        *building = true;
+    }
+    h.state_mut().on_rec(p);
+    h.step();
+    h.get_by_label_contains("Loading PP suggestions");
     let p = pool(h.state(), "pp", revision, Vec::new());
     h.state_mut().on_rec(p);
     h.step();
@@ -229,16 +237,16 @@ fn one_status_line_and_bar_the_workers_progress_first_else_this_tabs_analysis() 
     let mut a = app(prefs(), &ctx);
     a.sync_rec();
     let revision = a.revision;
-    a.on_rec(Out::Status { text: "Analysing 11 new or updated maps in the background · 0 done".into(), progress: Some((30, 120)), blocking: false, learning: Some(true) });
+    a.on_rec(Out::Status { text: "Analysing 11 new or updated maps in the background · 0 done".into(), progress: Some((30, 120)), blocking: false, learning: Some(true), job: ms_rec::worker::Job::Fill });
     let mut p = pool(&a, "nps", revision, vec![pick('a')]);
     if let Out::Pool { progress, .. } = &mut p {
         *progress = Some((5, 50));
     }
     a.on_rec(p);
-    assert_eq!(a.bg_progress, Some((30, 120)));
+    assert_eq!(a.bg_progress(false).map(|p| (p.1, p.2)), Some((30, 120)));
     assert!(a.stats_wait.as_ref().is_some_and(|w| w.0.contains("30 / 120")));
-    a.on_rec(Out::Status { text: String::new(), progress: None, blocking: false, learning: Some(false) });
-    assert!(a.stats_wait.is_none() && a.bg_progress.is_none());
+    a.on_rec(Out::Status { text: String::new(), progress: None, blocking: false, learning: Some(false), job: ms_rec::worker::Job::Fill });
+    assert!(a.stats_wait.is_none() && a.bg_progress(false).is_none());
     assert!(a.views["nps"].analysing.as_ref().is_some_and(|x| x.0.contains("5 / 50")));
     let done = pool(&a, "nps", revision, vec![pick('a')]);
     a.on_rec(done);
@@ -249,7 +257,7 @@ fn one_status_line_and_bar_the_workers_progress_first_else_this_tabs_analysis() 
 fn missing_population_data_is_explained_in_the_playlist_and_only_noted_in_the_main_window() {
     let ctx = egui::Context::default();
     let mut a = app(prefs(), &ctx);
-    a.on_rec(Out::Status { text: "Recommendations unavailable: could not download the population data".into(), progress: None, blocking: true, learning: None });
+    a.on_rec(Out::Status { text: "Recommendations unavailable: could not download the population data".into(), progress: None, blocking: true, learning: None, job: ms_rec::worker::Job::Note });
     a.on_rec(Out::Card { c: None, note: None, path: None, rate: None });
     assert!(a.status_text.contains("could not download"), "the playlist status line carries the reason");
     assert!(a.flash.as_ref().is_some_and(|f| f.0.contains("playlist window") && f.1 > Instant::now()), "the main window notes it for a while");
@@ -264,10 +272,10 @@ fn the_main_window_shows_the_analysis_bar_in_its_status_row_until_the_library_is
     let analysis = crate::viewer::Analysis {
         path: "x.osu".into(), rate: 1., mods: String::new(), keys: 7, title: "Black Lotus".into(), artist: "wa.".into(), version: "Another".into(), creator: "Blocko".into(),
         overall: 7.05, press: 7.05, notes: 2400, ln_notes: 0., nps: Some(28.1), span: Some((0., 105_000.)), timeline: (0..60).map(|i| 4. + (i as f64 / 6.).sin()).collect(),
-        entries: Vec::new(), tags: Vec::new(), also: Vec::new(), bars: Vec::new(), peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), o2jam: None,
+        entries: Vec::new(), tags: Vec::new(), also: Vec::new(), bars: Vec::new(), peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), dan_mix: Vec::new(), o2jam: None, dan_course: false, course: None,
     };
     a.shown = Some(crate::app::Selected { path: "x.osu".into(), rate: 1., mods: String::new(), result: Ok(std::sync::Arc::new(analysis)) });
-    a.on_rec(Out::Status { text: "Analysing maps · 104,075 / 104,226".into(), progress: Some((104_075, 104_226)), blocking: false, learning: None });
+    a.on_rec(Out::Status { text: "Analysing maps · 104,075 / 104,226".into(), progress: Some((104_075, 104_226)), blocking: false, learning: None, job: ms_rec::worker::Job::CarryRest });
     let (w, ht) = (430., 250.);
     let mut h = Harness::builder().with_size(egui::vec2(w, ht)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| a.main_ui(ui), a);
     h.step();
@@ -277,13 +285,20 @@ fn the_main_window_shows_the_analysis_bar_in_its_status_row_until_the_library_is
     let r = h.get_by_label_contains("Analysing maps").rect();
     // the status row: 22 px reserved under the graph, the 8 px window margin, the 3 px bar under the text (Nunito's line is 1 px taller)
     assert!(r.top() >= ht - 22. - 8. - 6. && r.bottom() <= ht - 8., "in the status row: {r:?}");
-    h.state_mut().on_rec(Out::Status { text: String::new(), progress: None, blocking: false, learning: None });
+    h.state_mut().on_rec(Out::Status { text: String::new(), progress: None, blocking: false, learning: None, job: ms_rec::worker::Job::CarryRest });
     h.step();
     assert!(h.query_by_label_contains("Analysing").is_none(), "gone once done");
     // a few new maps later: the playlist window's bar only (user 2026-11-13: "annoying if it keeps showing up")
-    h.state_mut().on_rec(Out::Status { text: "Analysing 3 new or updated maps in the background · 1 done".into(), progress: Some((1, 3)), blocking: false, learning: Some(false) });
+    h.state_mut().on_rec(Out::Status { text: "Analysing 3 new or updated maps in the background · 1 done".into(), progress: Some((1, 3)), blocking: false, learning: Some(false), job: ms_rec::worker::Job::Fill });
     h.step();
     assert!(h.query_by_label_contains("Analysing 3 new").is_none(), "not in the main window");
+    // jobs side by side keep their own bars: the library's re-rating stays on the main window while the background analysis and
+    // plain notes update (user 2026-12-06: it flashed on and off on the first start after an update)
+    h.state_mut().on_rec(Out::Status { text: "Updating the rest of your library in the background · 10 / 900 charts".into(), progress: Some((10, 900)), blocking: false, learning: None, job: ms_rec::worker::Job::CarryRest });
+    h.state_mut().on_rec(Out::Status { text: "Analysing 3 new or updated maps in the background · 2 done".into(), progress: Some((2, 3)), blocking: false, learning: Some(false), job: ms_rec::worker::Job::Fill });
+    h.state_mut().on_rec(Out::Status { text: "Up to date with osu!lazer".into(), progress: None, blocking: false, learning: None, job: ms_rec::worker::Job::Note });
+    h.step();
+    h.get_by_label_contains("Updating the rest of your library");
 }
 
 #[test]
@@ -296,7 +311,7 @@ fn the_difficulty_row_stays_one_row_and_runs_under_the_mod_pill() {
         let analysis = crate::viewer::Analysis {
             path: "x.osu".into(), rate: 1.01, mods: String::new(), keys: 4, title: "4k Speed Training Pack Vol.6".into(), artist: "Various Artists".into(), version: version.into(), creator: "Trixta".into(),
             overall: 7.05, press: 7.05, notes: 2400, ln_notes: 0., nps: Some(28.1), span: Some((0., 105_000.)), timeline: (0..60).map(|i| 4. + (i as f64 / 6.).sin()).collect(),
-            entries: Vec::new(), tags: Vec::new(), also: Vec::new(), bars: Vec::new(), peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), o2jam: None,
+            entries: Vec::new(), tags: Vec::new(), also: Vec::new(), bars: Vec::new(), peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), dan_mix: Vec::new(), o2jam: None, dan_course: false, course: None,
         };
         a.shown = Some(crate::app::Selected { path: "x.osu".into(), rate: 1.01, mods: String::new(), result: Ok(std::sync::Arc::new(analysis)) });
         a.obs.mods = Some(vec![serde_json::json!({"acronym": "DT", "settings": {"speed_change": 1.01}})]);
@@ -784,9 +799,9 @@ fn a_card_row_carries_its_modifier_tags_beside_the_name() {
     let entry = |name: &str, rating: f64, tags: &[&str]| crate::viewer::Entry { name: name.into(), rating, parts: Vec::new(), tags: tags.iter().map(|t| t.to_string()).collect() };
     let analysis = crate::viewer::Analysis {
         path: "x.osu".into(), rate: 1., mods: String::new(), keys: 7, title: "Cyber Shaman".into(), artist: "Cosmo".into(), version: "Local difficulty".into(), creator: "someone".into(),
-        overall: 6.1, press: 6.1, notes: 2400, ln_notes: 900., nps: Some(14.2), span: Some((0., 150_000.)), timeline: (0..60).map(|i| 4. + (i as f64 / 6.).sin()).collect(),
+        overall: 6.1, press: 4.5, notes: 2400, ln_notes: 900., nps: Some(14.2), span: Some((0., 150_000.)), timeline: (0..60).map(|i| 4. + (i as f64 / 6.).sin()).collect(),
         entries: vec![entry("LN Release", 6.0, &["Tech"]), entry("Stream", 5.6, &["Stamina"]), entry("Chordjack", 4.9, &[])], tags: Vec::new(), also: Vec::new(), bars: Vec::new(),
-        peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), o2jam: Some(84.4),
+        peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), dan_mix: Vec::new(), o2jam: Some(84.4), dan_course: false, course: None,
     };
     a.s.display.o2jam = true;
     a.shown = Some(crate::app::Selected { path: "x.osu".into(), rate: 1., mods: String::new(), result: Ok(std::sync::Arc::new(analysis)) });
@@ -794,6 +809,14 @@ fn a_card_row_carries_its_modifier_tags_beside_the_name() {
     let mut h = Harness::builder().with_size(egui::vec2(460., 260.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| a.main_ui(ui), a);
     h.step();
     h.get_by_label_contains("O2Jam Lv. 84"); // beside the dan, off by default (user 2026-11-13)
+    // a rice chart: no O2Jam level (user 2026-12-06, the LN dans' rule)
+    let rice = crate::viewer::Analysis {
+        path: "x.osu".into(), rate: 1., mods: String::new(), keys: 7, title: "Cyber Shaman".into(), artist: "Cosmo".into(), version: "Local difficulty".into(), creator: "someone".into(),
+        overall: 6.1, press: 6.1, notes: 2400, ln_notes: 0., nps: Some(14.2), span: Some((0., 150_000.)), timeline: Vec::new(),
+        entries: vec![entry("Stream", 5.6, &["Stamina"])], tags: Vec::new(), also: Vec::new(), bars: Vec::new(),
+        peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), dan_mix: Vec::new(), o2jam: Some(84.4), dan_course: false, course: None,
+    };
+    assert_eq!(rice.o2jam_shown(), None);
     h.get_by_label_contains("Tech LN Release"); // Tech before the name (user 2026-11-12); the second row is one painted galley, seen in the screenshot
     // MS_SHOT=path: a themed screenshot of this card (software Vulkan is enough).
     if let Ok(path) = std::env::var("MS_SHOT") {
@@ -851,7 +874,7 @@ fn closing_details_returns_the_window_to_its_compact_size() {
     let analysis = crate::viewer::Analysis {
         path: "x.osu".into(), rate: 1., mods: String::new(), keys: 7, title: "T".into(), artist: "A".into(), version: "V".into(), creator: "C".into(),
         overall: 5., press: 5., notes: 2400, ln_notes: 0., nps: Some(20.), span: Some((0., 105_000.)), timeline: vec![4.; 60],
-        entries: Vec::new(), tags: Vec::new(), also: Vec::new(), bars: (0..4).map(|i| (format!("s{i}"), format!("S{i}"), 0.5)).collect(), peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), o2jam: None,
+        entries: Vec::new(), tags: Vec::new(), also: Vec::new(), bars: (0..4).map(|i| (format!("s{i}"), format!("S{i}"), 0.5)).collect(), peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), dan_mix: Vec::new(), o2jam: None, dan_course: false, course: None,
     };
     a.shown = Some(crate::app::Selected { path: "x.osu".into(), rate: 1., mods: String::new(), result: Ok(std::sync::Arc::new(analysis)) });
     let mut h = Harness::builder().with_size(egui::vec2(430., 240.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| {
@@ -892,7 +915,7 @@ fn the_windows_for_a_look() {
         overall: 8.4, press: 8.4, notes: 2400, ln_notes: 900., nps: Some(31.1), span: Some((0., 308_000.)), timeline: (0..160).map(|i| 4. + 2. * (i as f64 / 9.).sin() + (i as f64 / 2.3).cos()).collect(),
         entries: vec![entry("Stream", 8.7, &[]), entry("Chordstream", 7.9, &["Stamina"]), entry("LN", 6.7, &[])], tags: Vec::new(), also: Vec::new(),
         bars: [("Stream", 8.74), ("Chordstream", 7.88), ("Bracket", 4.55), ("Jacks", 1.5), ("LN General", 6.75), ("Stamina", 9.9)].iter().map(|(n, v)| (n.to_lowercase(), n.to_string(), *v)).collect(),
-        peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), o2jam: None,
+        peak_nps: None, bid: None, names: Vec::new(), tech: Vec::new(), dan_vibro: Default::default(), dan_mix: Vec::new(), o2jam: None, dan_course: false, course: None,
     });
     let make = |details: bool, settings: bool, web: bool| {
         let ctx = egui::Context::default();

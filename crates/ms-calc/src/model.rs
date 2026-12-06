@@ -300,14 +300,6 @@ pub fn sr_vector(sk_raw: &[(String, f64)], st: &Dict, ex: &Dict, en: &Dict, rate
     values.into_iter().map(|v| if v.is_finite() { v } else { 0.0 }).collect()
 }
 
-/// The skill ratios of a chart's taps view (the press rating's row): no skill of the LN family, the others on the press level.
-/// By name ("ln…") LN Shields stayed in, and the row's LN column reads the strongest of the family (user 2026-11-22: AXION
-/// [Pew's Insane], led by LN Shields, read a lower regular dan than with Hold Off; correction ×1.006 against ×1.057).
-fn press_skills(sk: &[(String, f64)], scale: f64) -> Vec<(String, f64)> {
-    let ln = |k: &str| crate::skills::Sk::from_name(k).is_some_and(|s| crate::taxonomy::of(s).family == "ln");
-    sk.iter().map(|(k, v)| (k.clone(), if ln(k) { 0.0 } else { py::round_digits(v * scale, 4) })).collect()
-}
-
 /// difficulty_model.apply on the result dict.
 pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
     let keys = res.f("keys") as usize;
@@ -315,7 +307,6 @@ pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
     res.set("raw_overall", raw);
     let cf = vector(res, od);
     res.set("calibration_features", Val::floats(&cf));
-    let mut press_factor = None;
     if raw != 0.0 && res.has("structure") {
         let sk: Vec<(String, f64)> = res.dict("scores").unwrap().0.iter().map(|(k, v)| {
             let crate::val::Key::S(k) = k else { unreachable!() };
@@ -343,25 +334,6 @@ pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
             let f = crate::flow::Flow::stored(e).unwrap_or_default();
             let factor = joint_shift(joint, prm.forest(), keys as f64, &crate::flow::joint_row(&rv, res.fget("length", 0.0), raw, rate, f, &crate::flow::extra_inputs(&cf, e, od))).exp(); // `od`, not res["od"]: that is set below, so the window column read OD 8 (fixed 2026-11-04)
             res.dict_mut("execution").unwrap().set("joint_factor", factor);
-            // The press rating (compute: the chart's holds as taps, on the raw scale) takes the correction of that chart: this
-            // one's row with no hold in it (no LN skill, hold share, LN flow, presses under a hold) at the press level.
-            // dan charts with ≥ 20 % holds it lands within 2.7 % of the Hold Off chart's own correction on average; the chart's
-            // own factor missed by 9 % (4K +11 %, 10K −14 %), and before 2026-11-22 the press rating had no correction at all
-            // (a chart without holds read its raw rating on the regular dans).
-            let press_raw = res.fget("press_overall", raw);
-            if (press_raw - raw).abs() > 1e-12 && press_raw > 0.0 {
-                let skp = press_skills(&sk, raw / press_raw);
-                let (mut ex, mut cfp, mut fp) = (res.dict("execution").unwrap().clone(), cf.clone(), f);
-                ex.set("ln_flow", 0.0);
-                for name in ["ln", "od_ln"] {
-                    if let Some(v) = FEATURES.iter().position(|x| *x == name).and_then(|i| cfp.get_mut(i)) {
-                        *v = 0.0;
-                    }
-                }
-                (fp.fast_ln, fp.hold_tap) = (0.0, [0.0; 2]);
-                let rvp = sr_vector(&skp, res.dict("structure").unwrap_or(&empty), &ex, res.dict("endurance").unwrap_or(&empty), rate, res.fget("length", 0.0), notes, keys, 0.0, stam, &cfp);
-                press_factor = Some(joint_shift(joint, prm.forest(), keys as f64, &crate::flow::joint_row(&rvp, res.fget("length", 0.0), press_raw, rate, fp, &crate::flow::extra_inputs(&cfp, &ex, od))).exp());
-            }
         }
         res.dict_mut("execution").unwrap().set("residual_vector", Val::floats(&rv));
     }
@@ -369,9 +341,11 @@ pub fn apply(prm: &Params, res: &mut Dict, od: f64, rate: f64) {
     res.set("baseline_overall", base);
     let multiplier = if raw != 0.0 { final_from_base(base, res.dict("execution")) / 0.000001f64.max(raw) } else { 1.0 };
     res.dict_mut("scores").unwrap().map_values(|v| v * multiplier);
-    // the press rating on the ratings' scale: with its own correction, else (no holds, no families fit) the chart's
+    // The press rating takes the chart's own correction: the rating without its holds, not a second chart (user 2026-12-06:
+    // "regular to follow the difficulty rating BUT without LNs"). Its own families row (LN columns zeroed) read a 2.5 % LN 7K
+    // chordjack chart at ×0.46 of its rating, "Reg 1st−" at 7.75★.
     if let Some(press) = res.get("press_overall").map(Val::f) {
-        res.set("press_overall", press_factor.map_or(press * multiplier, |f| baseline_rating(prm, keys, press, res.dict("execution")) * f));
+        res.set("press_overall", press * multiplier);
     }
     if let Some(Val::List(tl)) = res.get_mut("timeline") {
         for v in tl.iter_mut() {
@@ -424,17 +398,8 @@ pub fn note_correction(prm: &Params, res: &mut Dict, net: &crate::notenet::Pop, 
 }
 
 #[cfg(test)]
-mod press_tests {
+mod note_tests {
     use super::*;
-
-    #[test]
-    fn the_taps_view_of_a_chart_keeps_no_skill_of_the_ln_family() {
-        let sk: Vec<(String, f64)> = [("stream", 0.5), ("ln", 0.6), ("ln_release", 0.4), ("shield", 0.6), ("technical", 0.7)].map(|(k, v)| (k.to_string(), v)).into();
-        let taps = press_skills(&sk, 1.2);
-        let at = |k: &str| taps.iter().find(|x| x.0 == k).unwrap().1;
-        assert_eq!((at("ln"), at("ln_release"), at("shield")), (0., 0., 0.), "LN Shields is an LN skill too");
-        assert_eq!((at("stream"), at("technical")), (0.6, 0.84));
-    }
 
     #[test]
     fn the_note_model_leaves_the_switch_strain_lift_alone() {
@@ -461,8 +426,9 @@ mod press_tests {
     }
 
     #[test]
-    fn the_note_weight_curve_over_keys_leaves_7k_and_every_keymode_at_0() {
+    fn the_note_weight_curve_over_keys_leaves_7k_alone_and_every_keymode_equal_at_0() {
         let mut prm = crate::features::standard_params();
+        prm.k.NOTE_W_K = 0.0;
         let flat: Vec<f64> = [4, 7, 10].iter().map(|&k| note_weight(&prm, 0.0, k)).collect();
         assert!(flat.iter().all(|w| *w == flat[0]), "{flat:?}");
         prm.k.NOTE_W_K = 1.0;

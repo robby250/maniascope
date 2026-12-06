@@ -14,7 +14,7 @@ use ms_rec::engine::Card;
 use ms_rec::history::{default_client, Shown};
 use ms_rec::navigation::{perform, same_map};
 use ms_rec::stats::Current;
-use ms_rec::worker::{spawn, Config, Done as Sent, Hooks, Out, Queue, Task, Verdict};
+use ms_rec::worker::{spawn, Config, Done as Sent, Hooks, Job, Out, Queue, Task, Verdict};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -138,9 +138,8 @@ pub struct App {
     pub result: Option<(Vec<Line>, String)>,
     pub status_text: String,
     pub delivery: Option<(String, String, Option<f32>, bool)>, // the pick on its way into osu!: identity, text, share, failed
-    pub bg_progress: Option<(usize, usize)>,
+    pub jobs: Vec<BgJob>, // the worker's running jobs, one line and bar each, in `Job` order
     pub blocker: Option<String>,
-    pub bg_main: bool, // the worker's counted job also shows in the main window: not a few new maps (user 2026-11-13)
     pub foot: String,
     pub recs_opened: Option<((f32, f32), Option<(f32, f32)>)>,
     pub open: Open,
@@ -196,7 +195,7 @@ impl App {
             s, rx, list_open, mail, q, halt, play, busy, game, client_name: Arc::new(Mutex::new(client.clone())), viewer: Arc::default(), backdrop, db,
             obs: Obs { note: "starting…".into(), ..Obs::default() }, shown: None, pending: None, generation: 0, requested: None, live: None, card: None, card_note: None,
             views: MODES.into_iter().map(|m| (m, view())).collect(), stats: None, cleanup: Default::default(), stats_open: false, stats_wait: None, chips_open: HashSet::new(), revision: 0, selection_id: 0,
-            units: Shown { client, miss_ratio }, result: None, status_text: String::new(), delivery: None, bg_progress: None, bg_main: false, blocker: None, foot: String::new(), recs_opened: None, open: Open::default(), save_at: None, page: None, tracking, debug,
+            units: Shown { client, miss_ratio }, result: None, status_text: String::new(), delivery: None, jobs: Vec::new(), blocker: None, foot: String::new(), recs_opened: None, open: Open::default(), save_at: None, page: None, tracking, debug,
             web: Default::default(), resized: None, extra: 0., extra_scale: 1., clipboard: arboard::Clipboard::new().ok(), flash: None, profile_asked: false, keys_checked: None,
         };
         app.auto_keys(true);
@@ -387,11 +386,11 @@ impl App {
     pub fn flush_pool(&mut self, mode: &'static str) {
         let (revision_now, selection) = (self.revision, self.selection_id);
         let view = self.views.get_mut(mode).expect("a tab");
-        let Some(Out::Pool { revision, selection_id, phase, shown, note, summary, progress, .. }) = view.pending.take() else { return };
+        let Some(Out::Pool { revision, selection_id, phase, shown, note, summary, progress, building, .. }) = view.pending.take() else { return };
         if revision != revision_now || selection_id < selection {
             return;
         }
-        view.loaded = true;
+        view.loaded = !building || !shown.is_empty();
         if !shown.is_empty() {
             self.blocker = None;
         }
@@ -428,24 +427,31 @@ impl App {
             Out::Stats(data) => self.stats = Some(data),
             Out::Cleanup(state) => self.cleanup.state = Some(state),
             Out::Delivery { identity, text, progress, failed } => self.delivery = (!text.is_empty()).then_some((identity, text, progress, failed)),
-            Out::Status { text, progress, blocking, learning } => {
+            Out::Status { text, progress, blocking, learning, job } => {
                 if blocking {
                     self.blocker = Some(text.clone());
                     // the playlist window carries the reason; the main window only notes it for a while
                     self.flash = Some(("Recommendations unavailable: see the playlist window".into(), Instant::now() + Duration::from_secs(15)));
                 }
-                // A later import/replay note must not hide why there are no recommendations at all.
-                let joined: Vec<&str> = self.blocker.iter().map(String::as_str).chain([text.as_str()]).filter(|t| !t.is_empty()).collect();
-                self.status_text = if joined.len() == 2 && joined[0] == joined[1] { joined[0].to_string() } else { joined.join("\n") };
                 let (done, total) = progress.unwrap_or((0, 0));
-                self.bg_progress = (total > 0).then_some((done, total));
-                self.bg_main = learning != Some(false);
+                if job == Job::Note {
+                    // A later import/replay note must not hide why there are no recommendations at all.
+                    let joined: Vec<&str> = self.blocker.iter().map(String::as_str).chain([text.as_str()]).filter(|t| !t.is_empty()).collect();
+                    self.status_text = if joined.len() == 2 && joined[0] == joined[1] { joined[0].to_string() } else { joined.join("\n") };
+                } else {
+                    self.jobs.retain(|j| j.job != job);
+                    if !text.is_empty() || total > 0 {
+                        // a few new maps show in the playlist window only (user 2026-11-13: "annoying if it keeps showing up on main window")
+                        let at = self.jobs.partition_point(|j| j.job < job);
+                        self.jobs.insert(at, BgJob { job, text: text.clone(), progress: (total > 0).then_some((done, total)), main: learning != Some(false) });
+                    }
+                }
                 if let Some(on) = learning { // Stats has no list to show meanwhile: it keeps its own banner
                     let eta = text.rsplit_once(" · ~").map(|x| format!(" · ~{}", x.1)).unwrap_or_default();
                     self.stats_wait = (on && total > 0).then(|| (format!("Learning your level from your plays · {} / {} charts analysed{eta}: your stats fill in as this runs", ms_rec::engine::commas(done), ms_rec::engine::commas(total)), done, total));
                 }
             }
-            Out::Pool { mode, revision, selection_id, phase, shown, note, summary, progress, key_counts, skill_counts, nps_pool } => {
+            Out::Pool { mode, revision, selection_id, phase, shown, note, summary, progress, key_counts, skill_counts, nps_pool, building } => {
                 if !self.profile_asked {
                     self.profile_asked = true;
                     self.q.put(Task::Profile); // a model is ready: the main window can compare maps with you
@@ -458,7 +464,7 @@ impl App {
                 view.key_counts.clone_from(&key_counts);
                 view.skill_counts.clone_from(&skill_counts);
                 view.nps_pool = nps_pool;
-                view.pending = Some(Out::Pool { mode, revision, selection_id, phase, shown, note, summary, progress, key_counts, skill_counts, nps_pool: Default::default() });
+                view.pending = Some(Out::Pool { mode, revision, selection_id, phase, shown, note, summary, progress, key_counts, skill_counts, nps_pool: Default::default(), building });
                 if !view.hover || !view.ready {
                     self.flush_pool(m);
                 }
@@ -760,7 +766,7 @@ impl App {
         let (mail, db_path) = (self.mail.clone(), rec_dir().join("rec.db"));
         let dir = ms_data::paths::data().join("share");
         let to = dir.join(format!("maniascope-replays-{}.zip", ms_data::store::now() as i64));
-        let say = move |text: String| mail.send(Msg::Rec(Out::Status { text, progress: None, blocking: false, learning: None }));
+        let say = move |text: String| mail.send(Msg::Rec(Out::Status { text, progress: None, blocking: false, learning: None, job: Job::Note }));
         say("Saving your replays for calibration…".into());
         std::thread::spawn(move || {
             let done = std::fs::create_dir_all(&dir).map_err(|e| e.to_string())
@@ -779,6 +785,31 @@ impl App {
     /// The keymode's Stats page, once the background profile is in.
     pub fn you(&self, keys: i64) -> Option<&ms_rec::stats::Page> {
         self.stats.as_ref()?.pages.get(&keys)
+    }
+}
+
+/// A running worker job's line and bar (`Out::Status` with a `Job` other than Note).
+pub struct BgJob {
+    pub job: Job,
+    pub text: String,
+    pub progress: Option<(usize, usize)>,
+    pub main: bool, // the main window shows it too
+}
+
+impl App {
+    /// The first counted job: (its line, done, total).
+    pub fn bg_progress(&self, main: bool) -> Option<(String, usize, usize)> {
+        self.jobs.iter().filter(|j| j.main || !main).find_map(|j| j.progress.map(|(d, t)| (j.text.clone(), d, t)))
+    }
+
+    /// The note and every job's line, one per row: what the empty list and a disabled Next say.
+    pub fn status_lines(&self) -> String {
+        std::iter::once(self.status_text.as_str()).chain(self.jobs.iter().map(|j| j.text.as_str())).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Every job's line, for the playlist window's status line.
+    pub fn job_lines(&self) -> String {
+        self.jobs.iter().map(|j| j.text.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 }
 

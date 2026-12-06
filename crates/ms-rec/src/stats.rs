@@ -23,14 +23,17 @@ pub const TARGET: f64 = 0.96; // user 2026-11-10: "we should put this at like 96
 // best of three draws on the player's attempt-to-attempt spread (E max of 3 N(0,1)), on a top-40 % day of the keymode's
 // fitted day-to-day form (FormPrior). Own 7K rice 10th+ → Gamma, LN Gamma → Azimuth−, 4K Gamma− → Gamma+; tester LN 9th− kept.
 const BEST_OF_3_Z: f64 = 0.846;
+
 const GOOD_DAY_Z: f64 = 0.253; // top-40 % day (user: "a tiny bit worse" than top 30 %)
 
 /// Per keymode, the sd of log lazer miss between completed attempts of one chart at one rate (pooled, degrees-of-freedom
 /// corrected): how much better than its average a good attempt goes. Keymodes with under 20 repeated charts take every
-/// keymode's pool.
+/// keymode's pool. Only recorded attempts (lazer, stable): the website keeps one best per map, so two website rows of a chart
+/// are a ~95 % and a ~99.9 % score years apart, not two tries (user 2026-12-06: 4K read Gamma, plays and offers Beta−;
+/// they made the 4K spread 0.59 against 7K's 0.29).
 fn attempt_sd(rows: &[&Evidence]) -> HashMap<i64, f64> {
     let mut groups: HashMap<(i64, &str, u64), Vec<f64>> = HashMap::default();
-    for r in rows.iter().filter(|r| r.completed && r.y_lazer < 0.) {
+    for r in rows.iter().filter(|r| r.completed && r.y_lazer < 0. && crate::evidence::recorded(&r.src)) {
         groups.entry((r.keys, r.chart.as_str(), r.rate.to_bits())).or_default().push(r.y_lazer);
     }
     let mut by: HashMap<i64, (f64, f64, usize)> = HashMap::default(); // squares, degrees of freedom, charts
@@ -51,6 +54,8 @@ fn attempt_sd(rows: &[&Evidence]) -> HashMap<i64, f64> {
 const FORM_SESSIONS: usize = 12;
 const BINS: usize = 10;                 // rating deciles of the keymode's charts a ★ level reads
 const HISTORY_BW: f64 = 1.;            // months: Gaussian smoothing of the monthly history (a peak month stays visible)
+const HISTORY_SUPPORT: f64 = 20.;      // smoothed plays near the level a month needs to be measured, not rough
+const HISTORY_ROUGH: f64 = 3.;         // under it a month is left out of the history
 const VIBRO: &str = "vibro";
 
 #[derive(Clone, Default)]
@@ -86,12 +91,21 @@ pub struct FormHistory {
     pub good_day: f64, // the form a good day adds to the shown level, log miss against the model (− = better): −GOOD_DAY_Z·√(day-to-day form variance)
 }
 
+/// One month of the level history (`Ctx::history`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Month {
+    pub month: i64,
+    pub level: f64,
+    pub plays: f64, // plays that month near the player's level
+    pub rough: bool, // fewer than HISTORY_SUPPORT (smoothed) such plays: drawn dotted
+}
+
 #[derive(Clone, Default)]
 pub struct Page {
     pub keys: i64,
     pub groups: BTreeMap<String, Group>,
     pub order: Vec<String>,
-    pub history: Vec<(i64, f64, f64)>, // month, level, plays that month
+    pub history: Vec<Month>,
     pub now: f64,
     pub form: Option<FormHistory>,
     pub evidence: (usize, usize, f64),
@@ -371,17 +385,19 @@ impl Ctx<'_> {
 
     /// [(month, ability)]: today's overall ability moved by how much better or worse each month's recorded plays went
     /// against their predictions. Lazer keeps every play; website/stable top-100s keep only bests and are left out, so a
-    /// new install shows little or no history. Months with less than 20 (smoothed) plays are left out.
-    fn history(&self, keys: i64, overall: Option<&Group>) -> Vec<(i64, f64, f64)> {
-        const SUPPORT: f64 = 20.;
+    /// new install shows little or no history. Months with less than HISTORY_SUPPORT (smoothed) plays near the player's
+    /// level are rough (shown dotted), under HISTORY_ROUGH left out (user 2026-12-06: 158 easy 4K plays in November and
+    /// the history still ended in May; "the graph should show until present day and show with dots if there's not enough
+    /// data").
+    fn history(&self, keys: i64, overall: Option<&Group>) -> Vec<Month> {
         let (Some(g), Some((start, se, sw, count))) = (overall.filter(|g| g.value.is_some()), self.fit.monthly.get(&keys)) else { return Vec::new() };
         let n = sw.len();
         let smooth = |i: usize, v: &[f64]| (0..n).map(|j| (-0.5 * ((i as f64 - j as f64) / HISTORY_BW).powi(2)).exp() * v[j]).sum::<f64>();
-        let months: Vec<usize> = (0..n).filter(|&i| smooth(i, count) >= SUPPORT && sw[i] > 0.).collect(); // plays, not their weights
+        let months: Vec<usize> = (0..n).filter(|&i| smooth(i, count) >= HISTORY_ROUGH && sw[i] > 0.).collect(); // plays, not their weights
         let Some(&last) = months.last() else { return Vec::new() };
         let level = |i: usize| smooth(i, se) / smooth(i, sw);
         let now = level(last); // the latest played month is today's ability
-        months.into_iter().map(|i| (start + i as i64, g.value.unwrap() * ((now - level(i)) / g.slope).exp(), count[i])).collect()
+        months.into_iter().map(|i| Month { month: start + i as i64, level: g.value.unwrap() * ((now - level(i)) / g.slope).exp(), plays: count[i], rough: smooth(i, count) < HISTORY_SUPPORT }).collect()
     }
 
     /// The last sessions play by play: accuracy points against the model's rested expectation (at 95 %), each play marked
@@ -536,7 +552,7 @@ pub fn build(rec: &Engine, db: &Db) -> Result<Profile> {
         }
         let history = ctx.history(keys, groups.get("overall"));
         pages.insert(keys, Page { keys, order: names, history: history.clone(), now: month, form, evidence: (local.len(), rows.len() - local.len(), rows.iter().map(|r| r.ts.unwrap_or(0.)).fold(0., f64::max)),
-                                  peak: history.iter().map(|&(m, v, _)| (m, v)).max_by(|a, b| a.1.total_cmp(&b.1)), maps: charts.len(), plays: rows.len(), groups, ..Page::default() });
+                                  peak: history.iter().filter(|h| !h.rough).map(|h| (h.month, h.level)).max_by(|a, b| a.1.total_cmp(&b.1)), maps: charts.len(), plays: rows.len(), groups, ..Page::default() });
     }
     // Only frozen pre-play predictions can support a model-error diagnosis. Collapse retries by exact chart, and require
     // several charts before a label.
@@ -595,7 +611,7 @@ pub fn current(profile: &Profile, n: &Now, rec: &Engine) -> Current {
             }
         }
         let shown = |v: f64| v;
-        page.history = old.history.iter().map(|&(m, v, n)| (m, shown(v), n)).collect();
+        page.history = old.history.iter().map(|&h| Month { level: shown(h.level), ..h }).collect();
         page.peak = old.peak.map(|(m, v)| (m, shown(v)));
         // Before a session is warm the session marker only shows the cold start, not the player's form.
         page.session = view.activation(keys, None) >= 1.5;
@@ -618,6 +634,16 @@ fn warm_up_marks(seconds: impl Iterator<Item = f64>) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::{rating_bins, reading, warm_up_marks, TARGET};
+
+    #[test]
+    fn attempt_spread_counts_recorded_tries_not_website_bests() {
+        let row = |src: &str, chart: &str, y: f64| crate::evidence::Evidence { y, y_lazer: y, keys: 4, t: 0., chart: chart.into(), sha: None, f: 0, src: src.into(), client: None,
+                                                    ts: Some(1.), b: None, rate: 1., key: "k".into(), rd: false, completed: true, ln: 0., overall: 1., family: "c".into() };
+        let mut rows: Vec<crate::evidence::Evidence> = (0..20).flat_map(|i| [row("realm", &format!("c{i}"), -3.), row("realm", &format!("c{i}"), -3.2)]).collect();
+        rows.extend((0..20).flat_map(|i| [row("public", &format!("w{i}"), -3.), row("public", &format!("w{i}"), -6.9)]));
+        let sd = super::attempt_sd(&rows.iter().collect::<Vec<_>>())[&4];
+        assert!((sd - 0.1f64.hypot(0.1)).abs() < 1e-9, "{sd}");
+    }
 
     #[test]
     fn a_session_warms_after_three_maps_or_eight_minutes() {
