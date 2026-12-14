@@ -157,6 +157,11 @@ pub fn cut() -> f64 {
     ms_calc::card::SHOW
 }
 
+/// The standing a picked skill needs to list a map under it (its tag, share slot and own target): near the lead, not just on
+/// the card (user 2026-12-12: a Handstream map with Chordjack at the card's 30 % was listed and targeted as Chordjack;
+/// "Near the lead", ~80 % of it offered). A map with no picked skill this close comes in as an "other map".
+pub const LISTED: f64 = 0.8;
+
 /// The dimensions a chart counts as (percentile ≥ `at`; skills::cut for "demanded").
 pub fn counted_at(f: &ms_calc::val::Dict, at: f64) -> Vec<&'static str> {
     standing(f).into_iter().filter(|v| v.2 >= at).map(|v| v.0).collect()

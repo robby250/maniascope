@@ -83,13 +83,37 @@ pub fn carry_threads() -> usize {
 
 /// Stored chart features moved to the calculator `to`, so a calibration change doesn't re-analyse the library. Charts it doesn't
 /// move keep their bytes. Rows are copied, as every older calculator's were left; a stopped run resumes.
+/// `from`: the source calculators, the first that holds a row wins. One key scan serves them all (two per source and call
+/// were 168 before the first list, 3.8 s on the 12-02 bench copy, plan 2026-12-08 Stage 4).
 /// `only`: the `sha@rate` names to carry (a fit reads only the played ones: 6,363 of 164,773 rows, plan 2026-11-13b S3); None: all.
-pub fn carry_feats(db: &Db, from: &str, to: &str, after: &ms_calc::params::Params, chart: &(dyn Fn(&str) -> Option<ms_calc::chart::Chart> + Sync), only: Option<&std::collections::HashSet<String>>) -> Result<usize> {
-    let there: std::collections::HashSet<String> = db.prepare("SELECT key FROM feats WHERE key LIKE ?")?.query_map([format!("%|{to}")], |r| r.get(0))?.collect::<Result<_>>()?;
-    let all: Vec<String> = db.prepare("SELECT key FROM feats WHERE key LIKE ? ORDER BY key")?.query_map([format!("%|{from}")], |r| r.get(0))?.collect::<Result<_>>()?;
-    // A launch during a crawl repeats the carry, and a second source calculator repeats most rows: only the missing cost anything.
-    let name = |k: &str| k.rsplit_once('|').map_or("", |n| n.0).to_string();
-    let keys: Vec<String> = all.into_iter().filter(|k| !there.contains(&format!("{}|{to}", name(k))) && only.is_none_or(|o| o.contains(&name(k)))).collect();
+pub fn carry_feats(db: &Db, from: &[&str], to: &str, after: &ms_calc::params::Params, chart: &(dyn Fn(&str) -> Option<ms_calc::chart::Chart> + Sync), only: Option<&std::collections::HashSet<String>>) -> Result<usize> {
+    let split = |k: &str| k.rsplit_once('|').map(|(n, c)| (n.to_string(), c.to_string()));
+    let mut there: std::collections::HashSet<String> = Default::default();
+    let mut by_calc: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for key in db.prepare("SELECT key FROM feats ORDER BY key")?.query_map([], |r| r.get::<_, String>(0))? {
+        let key = key?;
+        let Some((name, calc)) = split(&key) else { continue };
+        if calc == to {
+            there.insert(name);
+        } else if from.contains(&calc.as_str()) && only.is_none_or(|o| o.contains(&name)) {
+            by_calc.entry(calc).or_default().push(key);
+        }
+    }
+    let mut carried = 0;
+    for source in from {
+        // A launch during a crawl repeats the carry, and a second source calculator repeats most rows: only the missing cost anything.
+        let keys: Vec<String> = by_calc.remove(*source).unwrap_or_default().into_iter().filter(|k| split(k).is_some_and(|(n, _)| !there.contains(&n))).collect();
+        carried += keys.len();
+        for name in carry_keys(db, &keys, to, after, chart)? {
+            there.insert(name);
+        }
+    }
+    Ok(carried)
+}
+
+/// `keys` (one source calculator's, in key order) carried to `to`; the names written.
+fn carry_keys(db: &Db, keys: &[String], to: &str, after: &ms_calc::params::Params, chart: &(dyn Fn(&str) -> Option<ms_calc::chart::Chart> + Sync)) -> Result<Vec<String>> {
+    let mut written = Vec::new();
     // A chart's rates sit together in key order, so its file is read and its convert remade once.
     let sha_of = |k: &str| k.rsplit_once('|').map_or(k, |n| n.0).rsplit_once('@').map_or("", |n| n.0).to_string();
     let charts: Vec<&[String]> = keys.chunk_by(|a, b| sha_of(a) == sha_of(b)).collect();
@@ -125,10 +149,11 @@ pub fn carry_feats(db: &Db, from: &str, to: &str, after: &ms_calc::params::Param
         let tx = db.unchecked_transaction()?;
         for rows in moved.into_iter().flatten().flatten() {
             tx.execute("INSERT OR IGNORE INTO feats VALUES (?,?)", params![rows.0, rows.1])?;
+            written.push(rows.0.rsplit_once('|').map_or(String::new(), |n| n.0.to_string()));
         }
         tx.commit()?;
     }
-    Ok(keys.len())
+    Ok(written)
 }
 
 /// Stored rows of `calc` without `key` get it from their chart once (`add`), without analysing the chart again: a value added
@@ -640,8 +665,8 @@ mod tests {
             db.execute("INSERT INTO feats VALUES (?,?)", params![format!("{key}|old"), data]).unwrap();
         }
         let file = |sha: &str| (sha != "gone").then(ms_calc::chart::Chart::default);
-        assert_eq!(carry_feats(&db, "old", "new", &after, &file, None).unwrap(), 3);
-        assert_eq!(carry_feats(&db, "old", "new", &after, &file, None).unwrap(), 1, "a stopped run can repeat; the row without a file is tried again");
+        assert_eq!(carry_feats(&db, &["old"], "new", &after, &file, None).unwrap(), 3);
+        assert_eq!(carry_feats(&db, &["old"], "new", &after, &file, None).unwrap(), 1, "a stopped run can repeat; the row without a file is tried again");
         let gone: i64 = db.query_row("SELECT COUNT(*) FROM feats WHERE key='gone@1.000|new'", [], |r| r.get(0)).unwrap();
         assert_eq!(gone, 0, "no file, no rating: left out");
         let at = |key: &str| db.query_row("SELECT data FROM feats WHERE key=?", [key], |r| r.get::<_, Vec<u8>>(0)).unwrap();
@@ -660,7 +685,7 @@ mod tests {
         let mut old = Dict::new();
         old.set("keys", 7i64); old.set("overall", 5.); old.set("stars", 4.2);
         db.execute("INSERT INTO feats VALUES (?,?)", params!["b@1.000|old", crate::codec::encode(&Val::Dict(old))]).unwrap();
-        carry_feats(&db, "old", "new", &after, &|_| Some(c.clone()), None).unwrap();
+        carry_feats(&db, &["old"], "new", &after, &|_| Some(c.clone()), None).unwrap();
         let Val::Dict(moved) = crate::codec::decode(&at("b@1.000|new")).unwrap() else { panic!() };
         let fresh = ms_calc::features::features_of(&ms_calc::compute::compute(&c, 1., true, &after).unwrap(), &after);
         assert_eq!((moved.f("overall"), moved.f("stam"), moved.f("stars")), (fresh.f("overall"), fresh.f("stam"), 4.2));
@@ -668,7 +693,7 @@ mod tests {
         let mut current = fresh;
         current.set("overall", 5.); current.set("stam", 0.123);
         db.execute("INSERT INTO feats VALUES (?,?)", params!["d@1.000|old", crate::codec::encode(&Val::Dict(current))]).unwrap();
-        carry_feats(&db, "old", "new", &after, &|_| Some(c.clone()), None).unwrap();
+        carry_feats(&db, &["old"], "new", &after, &|_| Some(c.clone()), None).unwrap();
         let Val::Dict(moved) = crate::codec::decode(&at("d@1.000|new")).unwrap() else { panic!() };
         assert_eq!(moved.f("stam"), 0.123, "same rules: the stored analysis stays");
     }

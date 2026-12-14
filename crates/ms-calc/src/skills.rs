@@ -369,13 +369,11 @@ pub struct ArmState {
     window: f64,
     /// The notes' mean lag loss at the chart's rating.
     share: std::sync::OnceLock<f64>,
-    /// Each bin's level factor from the lag alone at the chart's rating (`settle`; empty = no lag), for W1 form 2 (`CJ_ARM`).
-    lift: std::sync::OnceLock<Vec<f64>>,
 }
 
 impl Clone for ArmState {
     fn clone(&self) -> ArmState {
-        ArmState { arm: self.arm.clone(), bin: self.bin.clone(), size: self.size.clone(), window: self.window, share: std::sync::OnceLock::new(), lift: std::sync::OnceLock::new() }
+        ArmState { arm: self.arm.clone(), bin: self.bin.clone(), size: self.size.clone(), window: self.window, share: std::sync::OnceLock::new() }
     }
 }
 
@@ -385,7 +383,7 @@ impl ArmState {
         let t0 = rows.first().map_or(0.0, |r| r.t);
         let top = bins.saturating_sub(1);
         ArmState { arm: crate::arm::Arm::new(rows, hand_mask, keys, k), bin: rows.iter().map(|r| (((r.t - t0) / k.BIN).max(0.0) as usize).min(top) as u32).collect(),
-            size: rows.iter().map(|r| (r.end - r.start) as f32).collect(), window, share: std::sync::OnceLock::new(), lift: std::sync::OnceLock::new() }
+            size: rows.iter().map(|r| (r.end - r.start) as f32).collect(), window, share: std::sync::OnceLock::new() }
     }
 
     pub fn share(&self) -> Option<f64> {
@@ -415,7 +413,6 @@ impl ArmState {
         };
         let (l0, q0) = at(rating);
         if l0 <= target * (1.0 + 1e-6) {
-            let _ = self.lift.set(Vec::new());
             let _ = self.share.set(b.n.iter().zip(&q0).map(|(n, q)| f64::from(n * (1.0 - q))).sum::<f64>() / den.max(1e-9));
             return rating;
         }
@@ -430,14 +427,11 @@ impl ArmState {
         }
         let s = (lo * hi).sqrt();
         let (q, scale) = (at(s).1, s.powf(-p));
-        let mut lift = vec![1.0f64; factor.len()];
         for ((&i, &x), &q) in b.at.iter().zip(&lp.x).zip(&q) {
             if q < 1.0 {
-                lift[i as usize] = 1.0 - f64::from(q.max(1e-3)).ln() / (f64::from(x) * scale).max(1e-9);
-                factor[i as usize] *= lift[i as usize];
+                factor[i as usize] *= 1.0 - f64::from(q.max(1e-3)).ln() / (f64::from(x) * scale).max(1e-9);
             }
         }
-        let _ = self.lift.set(lift);
         let _ = self.share.set(b.n.iter().zip(&q).map(|(n, q)| f64::from(n * (1.0 - q))).sum::<f64>() / den.max(1e-9));
         s
     }
@@ -501,94 +495,28 @@ pub fn local_levels(series: &[f64], window: f64, k: &Knobs) -> Vec<f64> {
 /// With any of the level curves on (ACC_POWER_LVL … FATIGUE_W_XL), a second pass reads the power, target, window and fatigue
 /// weight at the first pass's level (plan 2026-11-16 curves).
 pub fn rating(series: &[f64], judged: &Judged, keys: usize, k: &Knobs) -> f64 {
-    rate(series, judged, keys, Pool::Overall, k).0
-}
-
-/// `rating` of a skill series, pooled as its group (W2, plan 2026-12-04: learned pooling).
-pub fn rating_as(series: &[f64], judged: &Judged, keys: usize, pool: Pool, k: &Knobs) -> f64 {
-    rate(series, judged, keys, pool, k).0
-}
-
-/// How a skill's bins add up into its rating (W2): every group reads the same solve, with its own target share and power as
-/// × e^(T + TX·x) and × e^(P + PX·x), x = ln(keys/7) (all 0: the overall's). Speed skills, jacks, LN and technical skills may
-/// want a different share of the hardest notes: a jack chart is lost on its fastest bursts, a stream chart over its length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pool {
-    Overall,
-    Speed,
-    Jack,
-    Ln,
-    Tech,
-}
-
-impl Pool {
-    pub fn of(skill: &str) -> Pool {
-        match skill {
-            "chordjack" | "minijack" | "longjack" | "jackspeed" => Pool::Jack,
-            "ln" | "ln_release" | "ln_inverse" | "ln_tech" | "shield" => Pool::Ln,
-            "technical" | "patterntech" | "rhythmtech" | "vibro" | "sv" => Pool::Tech,
-            "stream" | "jumpstream" | "handstream" | "delay" | "chordstream" | "bracket" | "jumptrill" | "splittrill" | "trill1h" | "anchor" => Pool::Speed,
-            _ => Pool::Overall,
-        }
-    }
-
-    /// (target ×, power ×) of the group at `keys`.
-    fn scale(self, keys: usize, k: &Knobs) -> (f64, f64) {
-        let x = (keys as f64 / 7.0).ln();
-        let [t, tx, p, px] = match self {
-            Pool::Overall => return (1.0, 1.0),
-            Pool::Speed => k.POOL_SPEED,
-            Pool::Jack => k.POOL_JACK,
-            Pool::Ln => k.POOL_LN,
-            Pool::Tech => k.POOL_TECH,
-        };
-        ((t + tx * x).exp(), (p + px * x).exp())
-    }
-}
-
-/// W2 form B's curve at `keys`: POOL_Q × e^(POOL_QX·ln(keys/7)) (one shape, its strength a curve over keymodes).
-fn pool_quantile(keys: usize, k: &Knobs) -> [f64; 5] {
-    let s = (k.POOL_QX * (keys as f64 / 7.0).ln()).exp();
-    k.POOL_Q.map(|c| c * s)
-}
-
-/// The weights of the 10 s and 60 s trailing means in a bin's local level (W2 A1), at `keys`: (1 − a − b)·m₂ + a·m₁₀ + b·m₆₀.
-fn pool_mix(keys: usize, k: &Knobs) -> [f64; 2] {
-    let x = (keys as f64 / 7.0).ln();
-    [k.POOL_M10 * (k.POOL_M10X * x).exp(), k.POOL_M60 * (k.POOL_M60X * x).exp()]
+    rate(series, judged, keys, k).0
 }
 
 /// `rating`, and the play's state it found kept on `judged` for every later rating of the chart (plan 2026-11-28, R39):
 /// whether a bin is played shifted and where it sits in the play are the play's, not one skill's (the overall's series
 /// reads it; without the level curves only).
 pub fn rating_fixing(series: &[f64], judged: &Judged, keys: usize, k: &Knobs) -> f64 {
-    let (r, st) = rate(series, judged, keys, Pool::Overall, k);
+    let (r, st) = rate(series, judged, keys, k);
     if let Some(st) = st.filter(|_| flat(k)) {
         let _ = judged.state.set(st);
     }
     r
 }
 
-fn rate(series: &[f64], judged: &Judged, keys: usize, pool: Pool, k: &Knobs) -> (f64, Option<Vec<f64>>) {
-    let (tm, pm) = pool.scale(keys, k);
-    let mix = pool_mix(keys, k);
-    let p0 = k.ACC_POWER * pm;
+fn rate(series: &[f64], judged: &Judged, keys: usize, k: &Knobs) -> (f64, Option<Vec<f64>>) {
+    let p0 = k.ACC_POWER;
     let unit = pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p0);
-    let mut bins = Bins::of(series, k.LOCAL_WINDOW, &judged.notes, p0, mix, k);
-    let qw = pool_quantile(keys, k);
-    bins.weigh(&judged.notes, qw);
-    // the state and the fatigue factor are at ACC_POWER: a group with its own power reads them at its own
+    let bins = Bins::of(series, k.LOCAL_WINDOW, &judged.notes, p0, k);
     if let Some(state) = judged.state.get() {
-        let state = jack_lift(state, judged, keys, pool, k);
-        return (solve(&bins.scaled(unit, &at_power(&state, pm)), &judged.notes, p0, (k.ACC_TARGET * tm).clamp(1e-3, 0.5), None), None);
+        return (solve(&bins.scaled(unit, state), &judged.notes, p0, k.ACC_TARGET.clamp(1e-3, 0.5), None), None);
     }
-    let target0 = if tm == 1.0 { k.ACC_TARGET } else { (k.ACC_TARGET * tm).clamp(1e-3, 0.5) }; // `search`'s target when the group is the overall's
-    let first = solve(&bins.scaled(unit, &at_power(judged.factor(keys, k), pm)), &judged.notes, p0, target0, None);
-    if pool != Pool::Overall && (tm != 1.0 || pm != 1.0) {
-        // a skill read without the overall's state (no rating_fixing before it, or the level curves on): its group's first pass
-        // ponytail: with the level curves on, a group with its own target/power skips their second pass; give it one if both ship
-        return (first, None);
-    }
+    let first = solve(&bins.scaled(unit, judged.factor(keys, k)), &judged.notes, p0, k.ACC_TARGET, None);
     if (flat(k) && k.POS_W == 0.0 && (k.ARM_W == 0.0 || judged.arm.is_none())) || !(first > 0.0) {
         return (first, None);
     }
@@ -605,7 +533,7 @@ fn rate(series: &[f64], judged: &Judged, keys: usize, pool: Pool, k: &Knobs) -> 
     // the second pass: the first's bins at the same window and power, re-scaled; Newton from the first rating
     let other;
     let (b2, unit2) = if window == k.LOCAL_WINDOW && p == k.ACC_POWER { (&bins, unit) } else {
-        other = { let mut o = Bins::of(series, window, &judged.notes, p, mix, k); o.weigh(&judged.notes, qw); o };
+        other = Bins::of(series, window, &judged.notes, p, k);
         (&other, pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p))
     };
     let lp = b2.scaled(unit2, &factor);
@@ -615,24 +543,6 @@ fn rate(series: &[f64], judged: &Judged, keys: usize, pool: Pool, k: &Knobs) -> 
         r = a.settle(b2, &lp, &judged.notes, p, target, r, keys, k, &mut factor);
     }
     (r, Some(factor))
-}
-
-/// W1 form 2 (plan 2026-12-04, R33): the jack group reads the arm's lag factor once more, ^CJ_ARM·(keys/7)^CJ_ARMX, so a chord
-/// jack chart past the arm limit gains on its jack skills faster with rate than the overall does (the lag grows with rate there).
-fn jack_lift<'a>(state: &'a [f64], judged: &Judged, keys: usize, pool: Pool, k: &Knobs) -> std::borrow::Cow<'a, [f64]> {
-    let lift = judged.arm.as_ref().and_then(|a| a.lift.get()).filter(|l| !l.is_empty() && pool == Pool::Jack && k.CJ_ARM != 0.0);
-    match lift {
-        Some(l) => {
-            let e = k.CJ_ARM * (keys as f64 / 7.0).powf(k.CJ_ARMX);
-            state.iter().zip(l).map(|(s, l)| s * l.powf(e)).collect::<Vec<f64>>().into()
-        }
-        None => state.into(),
-    }
-}
-
-/// Factors made at ACC_POWER, read at ACC_POWER × `pm`.
-fn at_power(f: &[f64], pm: f64) -> std::borrow::Cow<'_, [f64]> {
-    if pm == 1.0 { f.into() } else { f.iter().map(|v| v.powf(pm)).collect::<Vec<f64>>().into() }
 }
 
 fn flat(k: &Knobs) -> bool {
@@ -699,7 +609,7 @@ fn ln32(x: f32) -> f32 {
 
 /// `powered` at power `p` with each bin's fatigue factor (1 + w·fatigue)^p given.
 fn powered_with(series: &[f64], window: f64, notes: &[f64], factor: &[f64], p: f64, k: &Knobs) -> Levels {
-    Bins::of(series, window, notes, p, [0.0; 2], k).scaled(pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p), factor)
+    Bins::of(series, window, notes, p, k).scaled(pow(k.STAR_A * (k.SCALE / k.LOCAL_TOL).powf(k.STAR_B), p), factor)
 }
 
 /// The judged bins with a level (index, mean demand^(STAR_B·p/2), notes) before their scale: one pass of the rating's
@@ -708,29 +618,17 @@ struct Bins {
     at: Vec<u32>,
     e: Vec<f32>,
     n: Vec<f32>,
-    /// W2 form B: each bin's weight in the loss by where its level sits among the chart's notes (`weigh`); empty = all 1
-    w: Vec<f32>,
 }
 
 impl Bins {
-    /// `mix`: the weights of the 10 s and 60 s trailing means beside the window's (`pool_mix`; [0, 0] reads the window alone).
-    fn of(series: &[f64], window: f64, notes: &[f64], p: f64, mix: [f64; 2], k: &Knobs) -> Bins {
+    fn of(series: &[f64], window: f64, notes: &[f64], p: f64, k: &Knobs) -> Bins {
         let w = 1usize.max((window / k.BIN) as usize);
-        let mut out = Bins { at: Vec::with_capacity(series.len()), e: Vec::with_capacity(series.len()), n: Vec::with_capacity(series.len()), w: Vec::new() };
+        let mut out = Bins { at: Vec::with_capacity(series.len()), e: Vec::with_capacity(series.len()), n: Vec::with_capacity(series.len()) };
         let mut acc = 0.0f64;
-        let mixed = mix != [0.0; 2];
-        let (w10, w60) = (1usize.max((10.0 / k.BIN) as usize), 1usize.max((60.0 / k.BIN) as usize));
-        let (mut a10, mut a60) = (0.0f64, 0.0f64);
         for i in 0..series.len() {
             acc = 0f64.max(acc + series[i] - if i >= w { series[i - w] } else { 0.0 });
             let n = notes.get(i).copied().unwrap_or(0.0);
-            let m = if mixed {
-                a10 = 0f64.max(a10 + series[i] - if i >= w10 { series[i - w10] } else { 0.0 });
-                a60 = 0f64.max(a60 + series[i] - if i >= w60 { series[i - w60] } else { 0.0 });
-                ((1.0 - mix[0] - mix[1]) * acc / w as f64 + mix[0] * a10 / w10 as f64 + mix[1] * a60 / w60 as f64).max(0.0)
-            } else {
-                acc / w as f64
-            };
+            let m = acc / w as f64;
             if acc > 0.0 && n > 0.0 && m > 0.0 {
                 out.at.push(i as u32);
                 out.e.push((m as f32).max(f32::MIN_POSITIVE));
@@ -744,41 +642,7 @@ impl Bins {
 
     /// level^p = (unit·factor)·e, as `raise` multiplies it
     fn scaled(&self, unit: f64, factor: &[f64]) -> Levels {
-        let n = if self.w.is_empty() { self.n.clone() } else { self.n.iter().zip(&self.w).map(|(n, w)| n * w).collect() };
-        Levels { x: self.at.iter().zip(&self.e).map(|(&i, &e)| (unit * factor[i as usize]) as f32 * e).collect(), n }
-    }
-
-    /// W2 form B (plan 2026-12-04, learned pooling): weight each bin's judgements by ln w = `curve` read piecewise-linearly at
-    /// the bin's note quantile (0, .25, .5, .75, 1: its notes' middle among all the chart's judgements ordered by demand level,
-    /// the notes of bins without demand lowest), normalised so the judgements' total is unchanged (the loss stays a share of
-    /// every note). One rule over all bins: the shape decides whether the hardest stretch or the body of the chart sets the
-    /// rating, where the target and power (form A) only move one point of it.
-    fn weigh(&mut self, notes: &[f64], curve: [f64; 5]) {
-        if curve == [0.0; 5] || self.n.is_empty() {
-            return;
-        }
-        let total: f64 = notes.iter().sum();
-        let inside: f64 = self.n.iter().map(|&n| f64::from(n)).sum();
-        let zero = (total - inside).max(0.0);
-        let ln_w = |q: f64| {
-            let t = (q.clamp(0.0, 1.0) * 4.0).min(3.999_999);
-            let j = t as usize;
-            curve[j] + (curve[j + 1] - curve[j]) * (t - j as f64)
-        };
-        let mut order: Vec<usize> = (0..self.e.len()).collect();
-        order.sort_by(|&a, &b| self.e[a].total_cmp(&self.e[b]));
-        let mut w = vec![0.0f64; self.e.len()];
-        // bins of one level share their group's middle quantile (time order must not split a tie)
-        let mut below = zero;
-        for group in order.chunk_by(|&a, &b| self.e[a] == self.e[b]) {
-            let n: f64 = group.iter().map(|&i| f64::from(self.n[i])).sum();
-            let wi = ln_w((below + 0.5 * n) / total.max(1e-9)).exp();
-            group.iter().for_each(|&i| w[i] = wi);
-            below += n;
-        }
-        let weighted = w.iter().zip(&self.n).map(|(w, &n)| w * f64::from(n)).sum::<f64>() + zero * ln_w(0.5 * zero / total.max(1e-9)).exp();
-        let norm = total / weighted.max(1e-12);
-        self.w = w.iter().map(|w| (w * norm) as f32).collect();
+        Levels { x: self.at.iter().zip(&self.e).map(|(&i, &e)| (unit * factor[i as usize]) as f32 * e).collect(), n: self.n.clone() }
     }
 }
 
@@ -899,47 +763,6 @@ mod rating_tests {
     }
 
     #[test]
-    fn pooling_groups_and_the_window_mix_move_only_what_they_name() {
-        // W2: a spiky series (a 4 s burst every 20 s) and an even one of the same mean
-        let j = Judged::with(vec![1.0; 400], Vec::new());
-        let spiky: Vec<f64> = (0..400).map(|i| if i % 40 < 8 { 5.0 } else { 0.25 }).collect();
-        let mean = spiky.iter().sum::<f64>() / 400.0;
-        let even = vec![mean; 400];
-        let off = Knobs::default();
-        // every pooling knob at 0, or a group's knobs on another group: bit-identical
-        assert_eq!(rating_as(&spiky, &j, 7, Pool::Speed, &off).to_bits(), rating(&spiky, &j, 7, &off).to_bits());
-        let jack = Knobs { POOL_JACK: [-0.5, 0.0, 0.3, 0.0], ..Knobs::default() };
-        assert_eq!(rating_as(&spiky, &j, 7, Pool::Speed, &jack).to_bits(), rating_as(&spiky, &j, 7, Pool::Speed, &off).to_bits());
-        // a smaller target share reads the hardest bins: the spiky chart rises against the even one
-        let gap = |p: Pool, k: &Knobs| rating_as(&spiky, &j, 7, p, k) / rating_as(&even, &j, 7, p, k);
-        assert!(gap(Pool::Jack, &jack) > gap(Pool::Jack, &off) * 1.02, "{} {}", gap(Pool::Jack, &jack), gap(Pool::Jack, &off));
-        // the 10 s / 60 s mix smooths the bursts: the spiky chart falls toward the even one, which stays (its means agree)
-        let mix = Knobs { POOL_M10: 0.3, POOL_M60: 0.3, ..Knobs::default() };
-        assert!(gap(Pool::Overall, &mix) < gap(Pool::Overall, &off) * 0.98, "{} {}", gap(Pool::Overall, &mix), gap(Pool::Overall, &off));
-        assert!((rating(&even[..], &j, 7, &mix) / rating(&even, &j, 7, &off) - 1.0).abs() < 0.05);
-    }
-
-    #[test]
-    fn the_quantile_weights_move_a_spiky_chart_and_leave_an_even_one() {
-        // W2 form B: weight rising with the bin's note quantile puts the bursts first, falling puts the body first
-        let j = Judged::with(vec![1.0; 400], Vec::new());
-        let spiky: Vec<f64> = (0..400).map(|i| if i % 40 < 8 { 5.0 } else { 0.25 }).collect();
-        let even = vec![spiky.iter().sum::<f64>() / 400.0; 400];
-        let off = Knobs::default();
-        let up = Knobs { POOL_Q: [-1.0, -0.5, 0.0, 0.5, 1.0], ..Knobs::default() };
-        let down = Knobs { POOL_Q: [1.0, 0.5, 0.0, -0.5, -1.0], ..Knobs::default() };
-        assert_eq!(rating(&spiky, &j, 7, &Knobs { POOL_QX: 2.0, ..off.clone() }).to_bits(), rating(&spiky, &j, 7, &off).to_bits());
-        let gap = |k: &Knobs| rating(&spiky, &j, 7, k) / rating(&even, &j, 7, k);
-        assert!(gap(&up) > gap(&off) * 1.02 && gap(&down) < gap(&off) * 0.98, "{} {} {}", gap(&up), gap(&off), gap(&down));
-        // the even chart has only its start ramp (the trailing mean filling) to reweigh
-        let moved = |c: &[f64]| (rating(c, &j, 7, &up) / rating(c, &j, 7, &off)).ln().abs();
-        assert!(moved(&even) < 0.1 * moved(&spiky), "{} {}", moved(&even), moved(&spiky));
-        // the curve's strength over keymodes: at POOL_QX 1, 10K reads it × 10/7
-        let at10 = |qx: f64| rating(&spiky, &j, 10, &Knobs { POOL_QX: qx, ..up.clone() });
-        assert!(at10(1.0) > at10(0.0));
-    }
-
-    #[test]
     fn later_ratings_read_the_play_state_the_first_found() {
         // place only (the same factor for every series): the kept state rates a series as its own two passes do
         let k = Knobs { POS_W: 0.2, ..Knobs::default() };
@@ -976,31 +799,6 @@ mod rating_tests {
         };
         assert!((rated(0.25, true) / rated(0.25, false) - 1.0).abs() < 1e-5, "4 rows/s (the second pass solves where the first searched): under any limit: {} {}", rated(0.25, true), rated(0.25, false));
         assert!(rated(0.09, true) > 1.2 * rated(0.09, false), "11 rows/s: {} {}", rated(0.09, true), rated(0.09, false));
-    }
-
-    #[test]
-    fn the_jack_group_reads_the_arm_lag_again_and_more_the_faster_the_chart() {
-        // W1 form 2: past the arm limit the jack skills gain with CJ_ARM, and gain more at a faster rate; under it, nothing moves
-        let jack = |gap: f64, cj: f64| {
-            let k = Knobs { ARM_W: 1.0, CJ_ARM: cj, ..Knobs::default() };
-            let rows = full_chords(gap, 60.0);
-            let bins = (60.0 / k.BIN) as usize;
-            let mut j = Judged::with(vec![7.0 / gap * k.BIN; bins], Vec::new());
-            j.arm = Some(ArmState::new(&rows, crate::demand::hand_masks(7, true), 7, bins, 0.04, &k));
-            let overall = rating_fixing(&vec![40.0; bins], &j, 7, &k);
-            let series = vec![30.0; bins];
-            (overall, rating_as(&series, &j, 7, Pool::Jack, &k), rating_as(&series, &j, 7, Pool::Speed, &k))
-        };
-        let (o0, j0, s0) = jack(0.25, 0.0);
-        let (o1, j1, s1) = jack(0.25, 1.0);
-        assert_eq!((o0.to_bits(), j0.to_bits(), s0.to_bits()), (o1.to_bits(), j1.to_bits(), s1.to_bits()), "under the limit");
-        let lift = |gap: f64| {
-            let ((o0, j0, s0), (o1, j1, s1)) = (jack(gap, 0.0), jack(gap, 1.0));
-            assert_eq!((o0.to_bits(), s0.to_bits()), (o1.to_bits(), s1.to_bits()), "the overall and other groups keep theirs");
-            j1 / j0
-        };
-        let (slow, fast) = (lift(0.1), lift(0.09));
-        assert!(slow > 1.0 && fast > slow, "{slow} {fast}");
     }
 
     #[test]

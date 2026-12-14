@@ -122,31 +122,13 @@ pub fn forecast_chart(state: Option<Value>, sha: Option<&str>, md5: Option<&str>
     Some(state)
 }
 
-/// The top own score on a chart and the chance a play now passes it.
+/// The top-pp own play on a chart, any rate and mods, and the chance a play now passes its pp.
 #[derive(Clone)]
 pub struct Beat {
     pub stats: ms_data::store::Stats,
-    pub score: Option<i64>,
     pub rate: f64,
+    pub pp: f64,
     pub chance: f64,
-    pub multipliers: (f64, f64), // osu!mania's score multiplier of this play's mods and of the top score's
-}
-
-/// osu!mania's score multiplier of a mod list played at `rate` (the mods' product). lazer: `ManiaScoreMultiplierCalculator`,
-/// checked on the user's 9,053 lazer scores against unmodded ones at the same accuracy (2026-11-22): HT 0.9× 0.50, 0.8× 0.40,
-/// 0.7× 0.30, 0.6× 0.20, 0.5× 0.10; NF 0.50; AS 0.49; CS·HT 0.8× 0.36; DT 1.0–1.5× 1.00 (lazer's source now gives a sped-up
-/// play more: not in these scores, so not here); MR, RD 1. stable: Easy, No Fail and Half Time halve.
-pub fn score_multiplier(mods: &[Value], rate: f64, stable: bool) -> f64 {
-    mods.iter().filter_map(|m| m["acronym"].as_str()).map(|a| match a {
-        "EZ" | "NF" => 0.5,
-        "HT" | "DC" if stable => 0.5,
-        "HT" | "DC" if rate < 1. => 0.6 + (rate * 10. + 1e-9).floor() / 10. - 1.,
-        _ if stable => 1.,
-        "DA" | "WU" | "WD" | "AS" => 0.5,
-        "NR" | "CS" | "HO" => 0.9,
-        k if k.strip_suffix('K').is_some_and(|n| n.parse::<u8>().is_ok()) => 0.9, // the key mods, since lazer 2025.718
-        _ => 1.,
-    }).product()
 }
 
 #[derive(Clone, Default)]
@@ -330,7 +312,10 @@ impl Engine {
         let f = &self.r.fitted;
         let s = Scoring { pp_model: &f.pp.model, pp_tables: &n.tables, display: f.display.as_ref().map(|d| (&*d.model, &n.view_tables)), shown: f.shown, session: &n.session, ledger: &self.r.ledger,
                           ranks: &self.r.ranks, references: &self.r.references, settings: &self.settings, typical: &typ, installed: &self.r.installed, public: &self.public, now: n.session.now, stable: f.stable };
-        Ok(score(&variants, &s, threads))
+        let stable = ms_data::store::kv_get(db, "client").is_some_and(|c| c == "stable");
+        let today = crate::pernote::today();
+        let pernote = self.pernote.as_ref();
+        Ok(score(&variants, &s, threads, &mut |sha, rate| pernote.and_then(|p| p.accuracy(db, sha, None, round_digits(rate, 3), stable, today))))
     }
 
     /// The PP list's rows, best first in the session's weighted shuffle: (phase, the eligible maps, note). The worker's list
@@ -379,7 +364,9 @@ impl Engine {
         if let Some(p) = self.pernote.as_ref() {
             let stable = ms_data::store::kv_get(db, "client").is_some_and(|c| c == "stable");
             if let Some(acc) = p.accuracy(db, sha, data, round_digits(rate, 3), stable, crate::pernote::today()) {
+                let before = e.shown.clone();
                 self.model().blend(&mut e.shown, feats, acc);
+                crate::pp::blend_pp(&mut e.pp, &before, &e.shown);
             }
         }
         Some(e)
@@ -390,8 +377,7 @@ impl Engine {
     }
 
     /// Stats for the chart the game has selected, at its rate: the same numbers a list entry shows.
-    /// `multiplier`: `score_multiplier` of the mods this play would have.
-    pub fn card(&mut self, db: &Db, data: &[u8], rate: f64, multiplier: f64, n: &Now) -> Result<Option<Card>> {
+    pub fn card(&mut self, db: &Db, data: &[u8], rate: f64, n: &Now) -> Result<Option<Card>> {
         let (sha, md5) = hashes(data);
         // a modded chart goes by its sha, as its plays do (evidence_rows): its affinity and reads are found under it
         let chart = if crate::modcharts::source_of(db, &sha).is_some() { sha.clone() } else { md5.clone() };
@@ -415,20 +401,28 @@ impl Engine {
             sha.clone() // a store file is named by its sha
         };
         let pp = ranked.then(|| estimates(&e.pp, stars.unwrap(), hits, bid, &self.r.ledger, self.r.fitted.stable));
-        // The score on top of osu!'s local list, whatever its rate and mods, and the chance this play's score passes it
-        // (user 2026-11-22). osu!mania scores a play by its mods (`score_multiplier`: 0.92× at 94.7 % = 408k where 1× gives
-        // ~830k), so a play that scores less against a top that scored more has to do that much better: the accuracy
-        // needed comes from the top's own score-for-accuracy, score ∝ multiplier · accuracy^p.
-        let best: Option<(String, f64, Option<f64>, Option<i64>, Option<String>)> = db.query_row("SELECT stats,acc,rate,total,mods FROM scores WHERE src!='public' AND (sha256=?1 OR md5=?2) AND stats IS NOT NULL ORDER BY total DESC, acc DESC LIMIT 1",
-            rusqlite::params![sha, md5], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok();
-        let beat = best.and_then(|(stats, acc, top_rate, total, mods)| {
-            // a stable score keeps its mods as osu!'s bit mask
-            let mods: Value = mods.and_then(|m| serde_json::from_str(&m).ok()).unwrap_or(Value::Null);
-            let list = mods.as_i64().map(ms_data::share::stable_mods).unwrap_or_else(|| mods.clone());
-            let (now, then) = (multiplier, score_multiplier(list.as_array().map_or(&[][..], Vec::as_slice), top_rate.unwrap_or(1.), mods.is_i64()));
-            let share = total.map_or(0., |t| t as f64 / 1e6 / then); // of a full score at its multiplier
-            let needed = if now == then || !(0.01..0.999).contains(&share) || !(0.01..0.9999).contains(&acc) { if now >= then { acc } else { 1. } } else { (share * then / now).powf(acc.ln() / share.ln()).min(1.) };
-            Some(Beat { stats: ms_data::store::parse_stats(&stats)?, score: total, rate: top_rate.unwrap_or(1.), chance: crate::pp::beat_chance(&e.pp, needed, self.r.fitted.stable), multipliers: (now, then) })
+        // Off the ranked pp: the own play with the most pp on this chart, each at its own rate's osu! ★, and the chance this
+        // play's pp at this rate passes it (user 2026-12-12: "% chance to beat the pp of the top pp registered play", as on
+        // ranked maps, at any rate such as 1.1× DT; was its score).
+        let beat = stars.filter(|_| !ranked).and_then(|now_stars| {
+            let scale = pp::pp_scale(now_stars, hits);
+            let mut stmt = db.prepare("SELECT stats,acc,rate FROM scores WHERE src!='public' AND (sha256=?1 OR md5=?2) AND stats IS NOT NULL AND acc IS NOT NULL").ok()?;
+            let plays: Vec<(String, f64, Option<f64>)> = stmt.query_map(rusqlite::params![sha, md5], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.filter_map(std::result::Result::ok).collect();
+            let mut scales: Vec<(f64, f64)> = vec![(round_digits(rate, 3), scale)];
+            let mut scale_at = |r: f64| {
+                let r = round_digits(r, 3);
+                if let Some(s) = scales.iter().find(|x| x.0 == r) {
+                    return Some(s.1);
+                }
+                let s = ms_calc::features::stars_at(data, r).map(|(st, h)| pp::pp_scale(st, f64::from(h)))?;
+                scales.push((r, s));
+                Some(s)
+            };
+            let (stats, top_rate, top) = plays.into_iter().filter_map(|(stats, acc, r)| {
+                let r = r.unwrap_or(1.);
+                Some((stats, r, scale_at(r)? * (5. * acc - 4.).max(0.)))
+            }).max_by(|a, b| a.2.total_cmp(&b.2))?;
+            Some(Beat { stats: ms_data::store::parse_stats(&stats)?, rate: top_rate, pp: top, chance: crate::pp::beat_chance(&e.pp, (top / scale.max(1e-9) + 4.) / 5., self.r.fitted.stable) })
         });
         let plays_like = self.plays_like(&f, b, rate);
         let nps = f.dict("nps").and_then(|d| d.get("nps")).filter(|v| !v.is_none()).map(Val::f); // None under two notes (structure.rs)
@@ -493,9 +487,8 @@ pub fn plays_like_ratio(pop: &ms_model::predict::Pop, k: i64, overall: f64, b: i
 /// `only`: the `sha@rate` names to carry (`played_names`); None: every stored row.
 pub fn carry_rows(db: &ms_data::store::Db, only: Option<&std::collections::HashSet<String>>) -> std::result::Result<(), String> {
     let charts = Charts::new(db).map_err(|e| e.to_string())?;
-    for from in CARRIED_CALCS.iter().rev() { // newest first: the first source carried wins
-        ms_data::store::carry_feats(db, from, CALC_ID, &ms_calc::features::standard_params(), &|sha| charts.counted(sha), only).map_err(|e| e.to_string())?;
-    }
+    let from: Vec<&str> = CARRIED_CALCS.iter().rev().copied().collect(); // newest first: the first source carried wins
+    ms_data::store::carry_feats(db, &from, CALC_ID, &ms_calc::features::standard_params(), &|sha| charts.counted(sha), only).map_err(|e| e.to_string())?;
     let missing = charts.missing.load(std::sync::atomic::Ordering::Relaxed);
     if missing > 0 {
         eprintln!("{missing} charts without a file left out (analysed again once the file is back)");
@@ -604,21 +597,6 @@ impl Charts {
 mod tests {
     use super::*;
     use ms_model::predict::{ByKeys, Pop};
-
-    #[test]
-    fn osu_mania_pays_a_play_by_its_mods() {
-        // the user's own lazer scores against unmodded ones at the same accuracy (2026-11-22): the medians
-        let lazer = |mods: &[&str], rate: f64| score_multiplier(&mods.iter().map(|m| json!({"acronym": m})).collect::<Vec<_>>(), rate, false);
-        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        for (rate, seen) in [(0.92, 0.5), (0.9, 0.5), (0.85, 0.4), (0.8, 0.4), (0.75, 0.3), (0.7, 0.3), (0.6, 0.2), (0.5, 0.1)] {
-            assert!(close(lazer(&["HT"], rate), seen), "{rate}: {}", lazer(&["HT"], rate));
-        }
-        assert!(close(lazer(&["DT"], 1.3), 1.) && close(lazer(&["NF"], 1.), 0.5) && close(lazer(&["HT", "NF"], 0.8), 0.2) && close(lazer(&["CS", "HT"], 0.8), 0.36));
-        assert!(close(lazer(&[], 1.), 1.) && close(lazer(&["MR", "RD", "IN", "HD"], 1.), 1.) && close(lazer(&["10K"], 1.), 0.9));
-        // stable halves under Half Time whatever the rate, and knows no key-mod cut on a keymode's own map
-        let stable = |mods: &[&str]| score_multiplier(&mods.iter().map(|m| json!({"acronym": m})).collect::<Vec<_>>(), 0.75, true);
-        assert!(close(stable(&["HT"]), 0.5) && close(stable(&["HT", "EZ"]), 0.25) && close(stable(&["DT"]), 1.));
-    }
 
     fn pop() -> Pop {
         let mut p = Pop { slope: ByKeys { map: [(0, 2.), (4, 2.)].into_iter().collect() }, knee: 4., ..Pop::default() };

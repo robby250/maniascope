@@ -745,7 +745,6 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut hrow_recent: [std::collections::VecDeque<f64>; 2] = Default::default();
     let jack_share = k.JACK_SHARE * (k.JACK_SHARE_A * x + k.JACK_SHARE_B * x * x).exp();
     let jack_p = k.JACK_P * (keys as f64 / 4.0).powf(k.JACK_P_KEYS);
-    let cj_p = k.CJ_P * (keys as f64 / 7.0).powf(k.CJ_PX);
     // the share of a partly jacked row's other notes called chordjack: × jacked/size (plan 2026-11-26 Stage 4)
     let jf_m = k.JF_M * (keys as f64 / 7.0).powf(k.JF_MX);
     let w_altj = k.W_ALTJ * (keys as f64 / 7.0).powf(k.ALTJ_KEYS);
@@ -764,7 +763,6 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     // max(1, x)^p is exactly 1 for x ≤ 1: no pow call.
     let above_one = |x: f64, p: f64| if x > 1.0 { x.powf(p) } else { 1.0 };
     let hand_of = hand_of(keys, centre_left);
-    let fingers: [usize; 2] = std::array::from_fn(|h| hand_of.iter().take(keys).filter(|&&x| x as usize == h).count());
     let n = g.times.len();
     let times = &g.times;
     let ends = &g.ends;
@@ -971,11 +969,6 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                 let vj = 1.0 / gap.max(0.02);
                 jack_arm[h] = rest * arm_at * (vj / arm_v).powf(k.JACK_ARM_Q.max(0.0));
                 jack_effort[h] = rest * vj * (vj / 12.0).powf(jack_p);
-                if cj_p != 0.0 && n_jack[h] >= 2 {
-                    // the wider the jacked chord, the steeper its speed curve (R33): × (v / CJ_V)^(CJ_P·width)
-                    let width = ((n_jack[h] - 1) as f64 / (fingers[h].max(2) - 1) as f64).min(1.0);
-                    jack_effort[h] *= (vj / k.CJ_V).powf(cj_p * width);
-                }
                 inserted[h] = k.W_IJACK + (1.0 - k.W_IJACK) * smooth(vj, 7.0, 11.0);
                 // an alternating re-strike: the other hand struck between (jumptrills, split trills). Plan 2026-11-26 3c: own and
                 // top replays lose more than the demand says on these from ~7 hand rows/s (10K 1.30 vs 1.05, 7K top 1.66 vs .88)
@@ -1714,20 +1707,6 @@ mod release_tests {
     }
 
     #[test]
-    fn a_wide_chord_jack_steepens_with_speed_and_a_single_jack_does_not() {
-        // 7K: the same chord jacked every row (three of each hand's fingers) and a single-column jack, at 9 and 13.5 rows/s (1.5×)
-        let chart = |cols: &[u8], gap: f64| -> Vec<(f64, f64, u8)> { (0..200).flat_map(|i| { let t = 1000.0 + gap * i as f64; cols.iter().map(move |&c| (t, t, c)) }).collect() };
-        let (wide, single): (&[u8], &[u8]) = (&[0, 1, 2, 4, 5, 6], &[1]);
-        let on = Knobs { CJ_P: 0.8, ..Knobs::default() };
-        let off = Knobs::default();
-        let rise = |cols: &[u8], k: &Knobs| total_k(7, &chart(cols, 111.1 / 1.5), k) / total_k(7, &chart(cols, 111.1), k);
-        assert!(rise(wide, &on) > rise(wide, &off) * 1.05, "on {} off {}", rise(wide, &on), rise(wide, &off));
-        assert_eq!(rise(single, &on).to_bits(), rise(single, &off).to_bits());
-        let off0 = Knobs { CJ_P: 0.0, CJ_PX: 1.0, CJ_V: 9.0, ..Knobs::default() };
-        assert_eq!(total_k(7, &chart(wide, 111.1), &off0).to_bits(), total_k(7, &chart(wide, 111.1), &off).to_bits());
-    }
-
-    #[test]
     fn a_hole_walking_inside_a_hand_strains_more_than_one_alternating_hands() {
         // 7K at 8 rows/s: st_3's hole walking through the left hand against x-Aria's hole alternating between the hands (each
         // hand a 2-cycle), and a repeated full chord that never switches
@@ -1735,8 +1714,8 @@ mod release_tests {
             (0..200).flat_map(|i| { let (m, t) = (shape(i), 1000.0 + 125.0 * i as f64); (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c)) }).collect()
         };
         let (walk, alternate, full) = (chart(&|i| 0x7f & !(1 << (i % 4))), chart(&|i| 0x7f & !(if i % 2 == 0 { 2 } else { 32 })), chart(&|_| 0x7f));
-        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 0.3, SW_KEEP: 0.5, SW_CYCLE: 0.3, ..Knobs::default() };
-        let gain = |n: &[(f64, f64, u8)]| total_k(7, n, &on) / total_k(7, n, &Knobs { W_MIX: 0.0, ..Knobs::default() });
+        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 0.3, SW_KEEP: 0.5, SW_CYCLE: 0.3, SW_SHARE: 1.0, SW_RET: 0.0, SW_POW: 1.0, ..Knobs::default() };
+        let gain = |n: &[(f64, f64, u8)]| 1.0 + run_k(7, n, &on).mix; // the strain is the run's lift (`Run::mix`, applied after the families fit)
         assert!(gain(&walk) > gain(&alternate) * 1.05, "walk {} alternate {}", gain(&walk), gain(&alternate));
         assert_eq!(gain(&full), 1.0);
     }
@@ -1748,8 +1727,8 @@ mod release_tests {
         let walk = |secs: f64| -> Vec<(f64, f64, u8)> {
             (0..(secs * 8.0) as usize).flat_map(|i| { let (m, t) = (0x7fu32 & !(1 << (i % 4)), 1000.0 + 125.0 * i as f64); (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c)) }).collect()
         };
-        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 60.0, ..Knobs::default() };
-        let per_note = |n: &[(f64, f64, u8)]| (total_k(7, n, &on) - total_k(7, n, &Knobs { W_MIX: 0.0, ..Knobs::default() })) / n.len() as f64;
+        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 60.0, SW_SHARE: 1.0, SW_RET: 0.0, SW_POW: 1.0, ..Knobs::default() };
+        let per_note = |n: &[(f64, f64, u8)]| run_k(7, n, &on).mix;
         assert!(per_note(&walk(60.0)) > 2.0 * per_note(&walk(10.0)), "{} {}", per_note(&walk(60.0)), per_note(&walk(10.0)));
     }
 
@@ -1759,8 +1738,8 @@ mod release_tests {
         let chart = |order: [u32; 4]| -> Vec<(f64, f64, u8)> {
             (0..240).flat_map(|i| { let (m, t) = (0x7fu32 & !(1 << order[i % 4]), 1000.0 + 125.0 * i as f64); (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c)) }).collect()
         };
-        let k = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 10.0, SW_WALK: 2.0, ..Knobs::default() };
-        let gain = |n: &[(f64, f64, u8)]| total_k(7, n, &k) / total_k(7, n, &Knobs { SW_WALK: 1.0, ..k });
+        let k = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 10.0, SW_WALK: 2.0, SW_SHARE: 1.0, SW_RET: 0.0, SW_POW: 1.0, ..Knobs::default() };
+        let gain = |n: &[(f64, f64, u8)]| (1.0 + run_k(7, n, &k).mix) / (1.0 + run_k(7, n, &Knobs { SW_WALK: 1.0, ..k }).mix);
         assert!(gain(&chart([0, 1, 2, 3])) > gain(&chart([0, 2, 1, 3])) * 1.02);
     }
 
@@ -1780,8 +1759,8 @@ mod release_tests {
             let (m, t) = (0x7fu32 & !(1 << (i % 4)), 1000.0 + 125.0 * i as f64 + if i >= 240 { 1000.0 } else { 0.0 });
             (0..7u8).filter(move |c| m >> c & 1 == 1).map(move |c| (t, t, c))
         }).collect();
-        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 60.0, ..Knobs::default() };
-        assert!(total_k(7, &walk, &Knobs { SW_BREAK: 0.5, ..on }) < total_k(7, &walk, &on));
+        let on = Knobs { W_MIX: 2.0, MIX_V: 6.0, SW_REC: 60.0, SW_SHARE: 1.0, SW_RET: 0.0, SW_POW: 1.0, ..Knobs::default() };
+        assert!(run_k(7, &walk, &Knobs { SW_BREAK: 0.5, ..on }).mix < run_k(7, &walk, &on).mix);
     }
 
     #[test]

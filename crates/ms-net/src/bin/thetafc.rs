@@ -56,6 +56,10 @@ fn main() {
         at += 16 + 4 * n;
     }
     let all_hist = args.iter().any(|a| a == "--all-history");
+    // the ewma's structure (pernote::WINDOW and its weights), searchable: --window days, --decay days, --near days within
+    // which a play weighs --near-w times (defaults: the shipped 15, 3, 0.125, 4)
+    let num = |n: &str, d: f64| args.iter().position(|a| a == n).map_or(d, |i| args[i + 1].parse::<f64>().unwrap());
+    let (window, decay, near, near_w) = (num("--window", 15.), num("--decay", 3.), num("--near", 0.125), num("--near-w", 4.));
     let mut theta = theta;
     if all_hist {
         // a held-out play's θ once it has happened: the θ whose mean predicted loss equals its actual loss, the chart model fixed
@@ -91,9 +95,9 @@ fn main() {
             let mut out = theta.clone();
             for &q in &train {
                 let (mut sw, mut sm, mut n) = (0f64, 0f64, 0usize);
-                for &r in train.iter().filter(|&&r| player[r] == player[q] && when[r] < when[q] && when[q] - when[r] <= 15. && keys[r] == keys[q]) {
+                for &r in train.iter().filter(|&&r| player[r] == player[q] && when[r] < when[q] && when[q] - when[r] <= window && keys[r] == keys[q]) {
                     let dt = when[q] - when[r];
-                    let w = (-dt / 3.).exp() * if dt < 0.125 { 4. } else { 1. };
+                    let w = (-dt / decay).exp() * if dt < near { near_w } else { 1. };
                     sw += w; sm += w * theta[r] as f64; n += 1;
                 }
                 if n >= 3 { let e = sm / sw; out[q] = (e + (theta[q] as f64 - e).clamp(-k, k)) as f32; }
@@ -104,9 +108,9 @@ fn main() {
     // features of play p from earlier train plays (and earlier plays of the same chart, either half)
     let ewma_at = |p: usize, k: u64| -> Option<f64> {
         let (mut sw, mut sm, mut n) = (0f64, 0f64, 0usize);
-        for &q in train.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && when[p] - when[q] <= 15. && keys[q] == k) {
+        for &q in train.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && when[p] - when[q] <= window && keys[q] == k) {
             let dt = when[p] - when[q];
-            let w = (-dt / 3.).exp() * if dt < 0.125 { 4. } else { 1. };
+            let w = (-dt / decay).exp() * if dt < near { near_w } else { 1. };
             sw += w; sm += w * theta[q] as f64; n += 1;
         }
         (n >= 3).then(|| sm / sw)
@@ -117,7 +121,7 @@ fn main() {
         let mut last_any: Option<f64> = None;
         let mut form: Vec<f64> = Vec::new(); // this session's earlier train plays, any keymode: θ − that keymode's ewma now
         let mut retry: Option<f64> = None;
-        for &q in train.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && when[p] - when[q] <= 15.) {
+        for &q in train.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && when[p] - when[q] <= window) {
             if keys[q] == keys[p] { last_any = Some(when[p] - when[q]); if sess[q] == sess[p] { last_sess = Some(theta[q] as f64); } }
             if sess[q] == sess[p] { if let Some(eq) = ewma_at(p, keys[q]) { form.push(theta[q] as f64 - eq); } }
             if sess[q] == sess[p] && sha[q] == sha[p] { retry = Some(theta[q] as f64 - e); }
@@ -126,8 +130,8 @@ fn main() {
         // similar-difficulty plays (same keymode, 15 days): θ − e weighted by closeness in ln rating; and how far this chart sits
         // over the recent plays' usual rating
         let (mut sw2, mut sm2, mut sl, mut n2) = (0f64, 0f64, 0f64, 0f64);
-        for &q in train.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && when[p] - when[q] <= 15. && keys[q] == keys[p]) {
-            let w = (-(when[p] - when[q]) / 3.).exp();
+        for &q in train.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && when[p] - when[q] <= window && keys[q] == keys[p]) {
+            let w = (-(when[p] - when[q]) / decay).exp();
             let near = (-(lr[q] - lr[p]).abs() / 0.1).exp();
             sw2 += w * near; sm2 += w * near * (theta[q] as f64 - e);
             sl += w * lr[q]; n2 += w;
@@ -136,7 +140,7 @@ fn main() {
         let above = lr[p] - sl / n2.max(1e-9);
         let seen = order.iter().filter(|&&q| player[q] == player[p] && when[q] < when[p] && sha[q] == sha[p]).count() as f64;
         Some(vec![e, last_sess.map_or(0., |l| l - e), last_sess.map_or(0., |_| 1.), ((when[p] - sess_start[p]) * 1440.).ln_1p(),
-                  (idx_in[p] as f64).ln_1p(), last_any.unwrap_or(15.).ln_1p(), seen.ln_1p(),
+                  (idx_in[p] as f64).ln_1p(), last_any.unwrap_or(window).ln_1p(), seen.ln_1p(),
                   if recent.is_empty() { 0. } else { recent.iter().sum::<f64>() / recent.len() as f64 }, retry.unwrap_or(0.), retry.map_or(0., |_| 1.), similar, above, above * above,
                   last_sess.map_or(0., |l| l - e) * ((when[p] - sess_start[p]) * 1440.).ln_1p(), e * e, (e - lr[p]), last_sess.map_or(0., |l| (l - e).abs())])
     };
@@ -161,6 +165,7 @@ fn main() {
     let per_keys = args.iter().any(|a| a == "--per-keys");
     // --write OUT.tsv: every scored play per feature set (set, sha, played, keys, predicted accuracy, actual)
     let out_tsv = args.iter().position(|a| a == "--write").map(|i| std::cell::RefCell::new(std::io::BufWriter::new(std::fs::File::create(&args[i + 1]).unwrap())));
+    let mut ship: Option<Vec<f64>> = None;
     for (name, cols) in sets {
         let groups: Vec<Option<u64>> = if per_keys { vec![Some(4), Some(7), Some(10), None] } else { vec![None] };
         let mut err: Vec<(u64, f64)> = Vec::new();
@@ -191,8 +196,82 @@ fn main() {
             }
         }
         let line = |k: u64| { let e: Vec<f64> = err.iter().filter(|x| k == 0 || x.0 == k).map(|x| x.1).collect();
-            format!("{:.3} ({})", e.iter().map(|x| x.abs()).sum::<f64>() / e.len().max(1) as f64, e.len()) };
+            format!("{:.4} ({})", e.iter().map(|x| x.abs()).sum::<f64>() / e.len().max(1) as f64, e.len()) };
         let coef: Vec<String> = cols.iter().zip(&w[1..]).map(|(&c, v)| format!("{} {v:+.3}", names[c])).collect();
         println!("{name:22} held-out MAE all {}  4K {}  7K {}  10K {}  | const {:+.3} {}", line(0), line(4), line(7), line(10), w[0], coef.join(", "));
+        if name == "ship: last+retry+form" && !per_keys {
+            ship = Some(w.clone());
+        }
+    }
+    // The chart's memory across sessions (user 2026-12-12, Aegleseeker: 7 offers at 94.4–94.8 %, finishes at 93.6–94.5 %): the
+    // shrunk, rate-weighted mean of (θ − its forecast) over this chart's plays in earlier sessions, any age. Its strength is fitted on
+    // held-out songs (the net never saw them, as with every new play in the app), two folds by chart; κ and the rate bandwidth
+    // searched.
+    let Some(ship) = ship else { return };
+    if args.iter().any(|a| a == "--sets-only") { return; }
+    let cols = [1usize, 2, 7, 8, 9];
+    let rate: Vec<f64> = plays.iter().map(|p| p["rate"].as_f64().unwrap_or(1.)).collect();
+    // each earlier play against the forecast it had, form terms included (pernote::PerNote::memory; 2026-12-14: against the plain
+    // ewma it missed a chart offered on good days that comes out at the usual level)
+    let resid: HashMap<usize, f64> = train.iter().filter_map(|&q| {
+        let f = feats(q)?;
+        Some((q, theta[q] as f64 - f[0] - std::iter::once(1.).chain(cols.iter().map(|&c| f[c])).zip(&ship).map(|(a, b)| a * b).sum::<f64>()))
+    }).collect();
+    let base: Vec<(usize, f64, f64)> = held.iter().map(|(p, f)| {
+        let x: Vec<f64> = std::iter::once(1.).chain(cols.iter().map(|&c| f[c])).collect();
+        (*p, f[0] + x.iter().zip(&ship).map(|(a, b)| a * b).sum::<f64>(), 0.)
+    }).collect();
+    let fold = |p: usize| sha[p].bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 2;
+    let mae = |pred: &dyn Fn(usize, f64) -> f64, k: u64| -> (f64, usize) {
+        let e: Vec<f64> = base.iter().filter(|x| k == 0 || keys[x.0] == k).map(|&(p, th, _)| {
+            let (act, dd) = &judged[&p];
+            let th = pred(p, th);
+            (100. * (act - dd.iter().map(|z| 1. / (1. + (-(*z as f64 - th)).exp())).sum::<f64>() / dd.len() as f64)).abs()
+        }).collect();
+        (e.iter().sum::<f64>() / e.len().max(1) as f64, e.len())
+    };
+    let with_prior = base.iter().filter(|x| order.iter().any(|&q| player[q] == player[x.0] && sha[q] == sha[x.0] && sess[q] != sess[x.0] && when[q] < when[x.0] && resid.contains_key(&q))).count();
+    println!("chart memory: {with_prior} of {} held-out plays have the chart in an earlier session", base.len());
+    // --chart-recency t:DAYS,n:PLAYS,…: an earlier play's weight halves per DAYS of age, or per PLAYS of the chart played after it
+    let recency: Vec<(char, f64)> = args.iter().position(|a| a == "--chart-recency").map_or(vec![('t', 1e9)], |i| args[i + 1].split(',')
+        .map(|x| (x.as_bytes()[0] as char, x[2..].parse::<f64>().unwrap())).collect());
+    for &(form, half) in &recency {
+    for bw in [0.03f64, 0.05, 0.1, 0.2] {
+        for kappa in [1f64, 2., 4., 8., 16.] {
+            let memo: HashMap<usize, f64> = base.iter().map(|&(p, ..)| {
+                let (mut sw, mut sr) = (0., 0.);
+                let earlier: Vec<usize> = order.iter().copied().filter(|&q| player[q] == player[p] && sha[q] == sha[p] && sess[q] != sess[p] && when[q] < when[p]).collect();
+                for &q in &earlier {
+                    if let Some(r) = resid.get(&q) {
+                        let age = if form == 't' { when[p] - when[q] } else { earlier.iter().filter(|&&o| when[o] > when[q]).count() as f64 };
+                        let w = (-0.5 * ((rate[q] / rate[p]).ln() / bw).powi(2)).exp() * 0.5f64.powf(age / half);
+                        sw += w;
+                        sr += w * r;
+                    }
+                }
+                (p, sr / (sw + kappa))
+            }).collect();
+            // β by least squares on the other fold: (θ − forecast) on the memory
+            let beta = |f: u32| { let (mut xy, mut xx) = (0., 0.); for &(p, th, _) in base.iter().filter(|x| fold(x.0) != f) { let m = memo[&p]; xy += m * (theta[p] as f64 - th); xx += m * m; } xy / xx.max(1e-12) };
+            let b = [beta(0), beta(1)];
+            let pred = |p: usize, th: f64| th + b[fold(p) as usize] * memo[&p];
+            let all = |k: u64| { let (m, n) = mae(&pred, k); format!("{m:.3} ({n})") };
+            println!("chart memory {form}:{half} bw {bw:<5} κ {kappa:<4} β {:.3}/{:.3}  held-out MAE all {}  4K {}  7K {}  10K {}  (without: {:.3})", b[0], b[1], all(0), all(4), all(7), all(10), mae(&|_, th| th, 0).0);
+            // --chart-kappa K --chart-bw B with --coef: β on every held-out play at the chosen point, into the coefficients file
+            let arg = |n: &str| args.iter().position(|a| a == n).map(|i| args[i + 1].parse::<f64>().unwrap());
+            if let (Some(i), Some(k), Some(w)) = (args.iter().position(|a| a == "--coef"), arg("--chart-kappa"), arg("--chart-bw")) {
+                if k == kappa && (w == bw || (w >= 1e9 && bw >= 1e9)) {
+                    let (mut xy, mut xx) = (0., 0.);
+                    for &(p, th, _) in &base {
+                        xy += memo[&p] * (theta[p] as f64 - th);
+                        xx += memo[&p] * memo[&p];
+                    }
+                    let mut c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&args[i + 1]).unwrap()).unwrap();
+                    (c["chart"], c["chart_kappa"], c["chart_bw"]) = (serde_json::json!(xy / xx), serde_json::json!(kappa), serde_json::json!(bw));
+                    std::fs::write(&args[i + 1], c.to_string()).unwrap();
+                }
+            }
+        }
+    }
     }
 }

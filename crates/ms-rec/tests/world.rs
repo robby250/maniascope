@@ -233,7 +233,7 @@ fn the_card_matches_its_list_entry_and_a_custom_rate_shows_no_pp() {
     let c = rows.iter().find(|c| c.rate == 1. && c.gain.unwrap_or(0.) > 0. && shas.iter().any(|s| Some(&s.1) == c.md5.as_ref())).expect("an improvable chart");
     let path = ms_data::paths::local_file(c.sha.as_ref().unwrap(), &sandbox()).unwrap();
     let data = std::fs::read(&path).unwrap();
-    let card = e.card(&w.db, &data, c.rate, 1., &n).unwrap().unwrap();
+    let card = e.card(&w.db, &data, c.rate, &n).unwrap().unwrap();
     let close = |a: f64, b: f64| (a - b).abs() < 1e-6 * b.abs().max(1.);
     assert!(close(card.acc_mid, c.pred.acc_mid), "{} {}", card.acc_mid, c.pred.acc_mid);
     let (lo, hi, _, gain, chance) = card.pp.unwrap();
@@ -242,7 +242,19 @@ fn the_card_matches_its_list_entry_and_a_custom_rate_shows_no_pp() {
     assert!(c.pp_pred.as_ref().unwrap().mu != c.pred.mu);
     let fs = Engine::analyse(&data, 1.2, &e.prm).unwrap();
     e.store(&w.db, c.sha.as_ref().unwrap(), &fs).unwrap();
-    assert!(!e.card(&w.db, &data, 1.2, 1., &n).unwrap().unwrap().ranked);
+    // Off the ranked pp the chance is to pass the pp of the top-pp own play, each play at its own rate (user 2026-12-12).
+    for (key, rate, acc) in [("beat-a", 1., 0.95), ("beat-b", 1.1, 0.9)] {
+        w.db.execute("INSERT INTO scores(key,src,sha256,md5,rate,stats,acc) VALUES (?1,'lazer',?2,?3,?4,'[900,50,10,0,0,0]',?5)", rusqlite::params![key, c.sha, c.md5, rate, acc]).unwrap();
+    }
+    let custom = e.card(&w.db, &data, 1.2, &n).unwrap().unwrap();
+    assert!(!custom.ranked);
+    let pp_of = |rate: f64, acc: f64| { let (st, h) = ms_calc::features::stars_at(&data, rate).unwrap(); ms_rec::pp::pp_scale(st, f64::from(h)) * (5. * acc - 4.) };
+    let b = custom.beat.unwrap();
+    let plays: Vec<(f64, f64)> = w.db.prepare("SELECT COALESCE(rate,1),acc FROM scores WHERE src!='public' AND (sha256=?1 OR md5=?2) AND stats IS NOT NULL AND acc IS NOT NULL").unwrap()
+        .query_map(rusqlite::params![c.sha, c.md5], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let (rate, top) = plays.iter().map(|&(r, a)| (r, pp_of(r, a))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert!(close(b.pp, top) && b.rate == rate, "{} {top}", b.pp);
+    assert!((0. ..=1.).contains(&b.chance));
 }
 
 /// User 2026-12-06: switching custom playlists "should switch instantly": the playlist switched back to shows its rows at

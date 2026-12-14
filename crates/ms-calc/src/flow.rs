@@ -111,6 +111,8 @@ pub const TAIL: [&str; 50] = [
     "win_10", "win_30", "win_60", "sec_cv",
     "run_chord_max", "run_chord_90", "run_col_max", "run_col_90", "run_rep_max", "run_rep_90", "shapes_max", "shapes_90",
     "net_50", "net_90", "net_max", "net_far",
+    // New inputs go last: a bundle's columns are indices into the row, so one inserted before others moves every later column
+    // (2026-12-09: an input put before W4 rerated 722a's dans4k by its shipped bundle).
 ];
 
 /// The skills whose spread `rich_inputs` reads ("total" is the overall's series).

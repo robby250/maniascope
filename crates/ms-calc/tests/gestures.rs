@@ -193,9 +193,9 @@ fn sv_and_constant_scroll_share_the_final_difficulty() {
         c.sv = vec![(0., 1.), (4000., 0.4), (5000., 1.8), (6000., 1.)];
         let prm = standard_params();
         let (full, constant) = (compute(&c, 1., true, &prm).unwrap(), compute(&c, 1., false, &prm).unwrap());
-        assert!((full.f("no_sv_overall") - score(&constant, "overall")).abs() < 1e-9);
+        assert!((full.f("no_sv_overall") - score(&constant, "overall")).abs() < 1e-9, "gap {gap}: no-SV {} vs constant {}", full.f("no_sv_overall"), score(&constant, "overall"));
         assert!(score(&full, "overall") >= score(&constant, "overall") - 1e-9);
-        let rating = final_rating(&prm, 4, full.f("raw_overall"), full.dict("execution"));
+        let rating = final_rating(&prm, 4, full.f("raw_overall"), full.dict("execution")) * full.fget("note_factor", 1.); // as `features` rebuilds it
         assert!((rating / score(&full, "overall") - 1.).abs() < 1e-12);
     }
 }

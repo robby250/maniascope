@@ -854,7 +854,7 @@ fn no_text_or_button_runs_past_any_settings_page() {
     for mode in ["nps", "skills", "pp"] {
         for width in [440., 360.] {
             let ctx = egui::Context::default();
-            let mut a = app(json!({"recommendation_mode": mode, "skills_keys": [7]}), &ctx);
+            let mut a = app(json!({"recommendation_mode": mode, "skills_keys": [7], "pp_keys": [6, 7, 8]}), &ctx);
             a.views.get_mut(mode).unwrap().settings = true;
             let mut h = Harness::builder().with_size(egui::vec2(width, 2400.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| a.playlist_ui(ui), a);
             h.step();

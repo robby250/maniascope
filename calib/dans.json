@@ -8285,469 +8285,469 @@
     ]
   },
   "courses": {
-    "db7606b4b2f8dd5257a8d7f90f1d98700fbd9101da8239add19f7a8afac11158": {
-      "series": "7K LN",
-      "tier": "6th"
-    },
-    "f2c4afb36da06755e64e71c8e05c252c5f5937962aded47eec641f6277681b14": {
-      "series": "4K Vibro",
-      "tier": "Vibro 4"
-    },
-    "1b9fc6879b787a7209294c622c77c6c18a7f29b9e5c95b5cb026b362b638738e": {
-      "series": "10K Regular",
-      "tier": "Lv.9"
-    },
-    "b68cf40da359afc4766d270a59561c8f6fe507a5a075be619ed13dd19aff1144": {
-      "series": "4K LN",
-      "tier": "11"
-    },
-    "e8c370d732a3184b20fa500485e6ec019f93d10399bb42f270e170feb44e1b46": {
-      "series": "4K LN",
-      "tier": "6"
-    },
-    "e0cdd48a5d0c0c484649109e3bbe67939c9867af404b4548bf3e1bfd2fa24285": {
-      "series": "4K REFORM",
-      "tier": "Reform 3"
-    },
-    "50846172498780da5e303d03b0f68814c439e7b274da2ba5ba5da703c0f0d536": {
-      "series": "4K REFORM",
-      "tier": "Eta"
-    },
-    "1bc890b43a37ab82533b536c252f4af79929c603a6aa62aaf4cc8556c251dd36": {
-      "series": "6K Regular",
-      "tier": "10th"
-    },
-    "052db81f1dd5366b2c57fbb8e6fa5d6a5486972ac77084d1db759d0b134cd5a8": {
-      "series": "7K LN",
-      "tier": "5th"
-    },
-    "15f1e51840cac4303abaf12ca9ec30305a12c6bf236bba9e8ba3d1987defb2d8": {
+    "8a922a80f3246af2f19a4b6a4dee3c48a7cfccf44ac84849c7ca1ddd90cfec8f": {
       "series": "7K Regular",
-      "tier": "5th"
-    },
-    "fd96784af98e2716c247979ef43791524d6ad3e75ad7357bdd38148b265cd417": {
-      "series": "7K Regular",
-      "tier": "Gamma"
-    },
-    "372b567673042d21da0fa1c73faefa4af69cd3e8b2e475b442ca684754a76ecc": {
-      "series": "10K Regular",
-      "tier": "Lv.1"
-    },
-    "db75e563be0a36a392d0dc6219231a0185256232bca747e6224bda22aae5e71c": {
-      "series": "10K Regular",
-      "tier": "Lv.0"
-    },
-    "bc759738546b8351f3714a2389f535fdbe2c4900340c78408da25ddd9f8d4ca5": {
-      "series": "10K Regular",
-      "tier": "Lv.4"
-    },
-    "d6f723fe11ad10144262f5453556011278efb8675c3a49ff43dddba58eea59b2": {
-      "series": "4K LN",
-      "tier": "16"
-    },
-    "ebf2ed752203ed5466a0f8f7fa88dc3c75536e246e7811bd117e24e08aee7e6a": {
-      "series": "4K REFORM",
-      "tier": "Reform 1"
-    },
-    "0b4122f3b8a6cd42875b8f160e2dbcaa96ee93c7083226bd60e16ef07d2a4e72": {
-      "series": "6K Regular",
-      "tier": "Extra Final"
-    },
-    "b0fee3cbb7c16c6a69bca276ab1d92133462cf8a36f3dd6079d3555c0c8dcb5d": {
-      "series": "4K Vibro",
-      "tier": "Vibro 2"
-    },
-    "da3500338ee2bb440117fe8b7aee1ec1544ceadb05899337035c9c29a5f41994": {
-      "series": "4K REFORM",
-      "tier": "Alpha"
-    },
-    "d076bdfc091ae8d8007db7ee6fa728ea5364eeee14e0903a69507c10d93c8e36": {
-      "series": "4K LN",
-      "tier": "3"
-    },
-    "139cce69cbf72bbe5e22072bcc260aca9f48ca470018cc4e3a940c9d9c82f9e5": {
-      "series": "10K Regular",
-      "tier": "Lv.10"
-    },
-    "d20fe98af89aeb8fd1b6c4773b90f31c924bb0e4f736ec3bd61786e23c005945": {
-      "series": "4K REFORM",
-      "tier": "Reform 8"
-    },
-    "5aa6019481ada4c4e2888db84d8165043ba282a478b7b435fb65693936e23fc9": {
-      "series": "6K Regular",
-      "tier": "Extra 3rd"
-    },
-    "93d365f8e090c478ffa32663b5545904629f02e2f9aa85fb74790d81438ec83c": {
-      "series": "4K Vibro",
-      "tier": "Vibro 7"
-    },
-    "641ad4b7e2e73d0c2e391b6c2c028c360c82979a6a15d8fb6732cf2bc981af96": {
-      "series": "6K Regular",
-      "tier": "Extra 9th"
-    },
-    "fc8c91868c2f0c6b1858633eba0a7221c90a805af5fbdba8ce5f89699d514647": {
-      "series": "7K LN",
-      "tier": "Gamma"
-    },
-    "7a42095453df952b05eaf105f6299e4a318c477dba877e607fe7c0efaa81592b": {
-      "series": "4K REFORM",
-      "tier": "Reform 6"
-    },
-    "2f92f919eedeaad4cad67f6c7fe6d768412bdbc437261dc75714b68f4d658f6d": {
-      "series": "4K Vibro",
-      "tier": "Vibro W"
-    },
-    "f68404495de19903413dbb503e6c42626d0d1b8c458167829a0834b71a038285": {
-      "series": "6K Regular",
-      "tier": "Extra 1st"
-    },
-    "8117996d5b8b894642e51c0e1e91a41001ae589faa0d7f6ef0893cf5a7e5b400": {
-      "series": "7K LN",
-      "tier": "2nd"
-    },
-    "6e1b7d51745a4ac8096505faeeff2f26017fef48cb9f48e5b754de6518e3de3b": {
-      "series": "6K Regular",
-      "tier": "3rd"
-    },
-    "7fc82f13de5a8db56b739569e55013e4ebdc49df69985f082cf28dc60ac4466a": {
-      "series": "7K Regular",
-      "tier": "3rd"
-    },
-    "5539f74bfac88a6b3465dbe7d411a51b31a94f8c4ebd39238f114bb1640b24cc": {
-      "series": "7K LN",
-      "tier": "1st"
-    },
-    "9e9d59bdc8a2c38713d12954f20fc6b904582d6f2293299b535f2af2ea27d2a7": {
-      "series": "4K LN",
-      "tier": "10"
-    },
-    "820efd38839415a8d247334a929348853d1357f0c49b764046694fdc19a20e84": {
-      "series": "4K REFORM",
-      "tier": "Zeta"
-    },
-    "9d23ad3f3f4d1d0b2a1f4189e8f37257b2a40de5e4736dc50e1c25d995f52caa": {
-      "series": "4K Vibro",
-      "tier": "Vibro 5"
-    },
-    "8a0c241210fd75c8697545895ec068896cb34840c12ae3d85fcc8075201b08b0": {
-      "series": "6K Regular",
-      "tier": "Extra 6th"
-    },
-    "904f3c8a7335e552657876272debd39ad0037d25d35beedf3f21109c8c7d3916": {
-      "series": "7K LN",
-      "tier": "3rd"
-    },
-    "6b72a16c548c4c8e77959a5664bcab6ad80c712d7a45db620cc1695d277e22ca": {
-      "series": "10K Regular",
-      "tier": "Lv.8"
-    },
-    "68f30db44d73757e0ba29ea8a255e43baf358a9b47d921aed7e5beffd9eb9a63": {
-      "series": "4K REFORM",
-      "tier": "Epsilon"
-    },
-    "02bf168e5a42278c250d205f2722b6bc7c0a30669e22d5e5147c4ad594495d39": {
-      "series": "4K REFORM",
-      "tier": "Gamma"
-    },
-    "e0becce0135b8a0fc7af11752876ff850388e6ba8689ecdd39be054836799833": {
-      "series": "4K LN",
-      "tier": "17"
-    },
-    "87870841347df8ba0f5221e49eb67fef3c26b959b55ba760e4a566528b5386a8": {
-      "series": "7K Regular",
-      "tier": "1st"
-    },
-    "63a53d59745bde138fdb078df807d7caf043cc84ed90492f24c487386d94cc9f": {
-      "series": "10K Regular",
-      "tier": "Lv.2"
-    },
-    "5f0af1bc3e950bab03b37b939c72cd6af35507cafed5f611b227831a6318c6bd": {
-      "series": "4K LN",
-      "tier": "2"
-    },
-    "e5860f540875060e83a6a9db27351d4db6b5d477fe45defe8ae7e648abc8e5f9": {
-      "series": "4K REFORM",
-      "tier": "Kappa"
-    },
-    "3190c6f53025541e044b286b3a54fc289a5560b3c5e1d0e73ff8e353624cd98f": {
-      "series": "6K Regular",
-      "tier": "0th"
-    },
-    "a239515f8bdce8860c64351c5c4e90f1c88009fabf8e6f7e21cc3c15ac7dde69": {
-      "series": "6K Regular",
-      "tier": "4th"
-    },
-    "a194ff9f275eed2050d1c42a281fa1083b00d925628860638bcfd2535d4eceb6": {
-      "series": "6K Regular",
-      "tier": "Extra 8th"
-    },
-    "1062858deb873d06bdfedaae4ded9ca9e66fd01e7dcb8ea1eb4a0ad2ea9599e8": {
-      "series": "4K REFORM",
-      "tier": "Intro 3"
-    },
-    "731a60b53a1150695b2d839675c24974264b681b3aec2193ec0f532008ed5b3c": {
-      "series": "7K Regular",
-      "tier": "Zenith"
-    },
-    "357aa1b4b62fa6d96af81fad1fe885ca4dd9a6e6035abcf891a6b80126234a1d": {
-      "series": "6K Regular",
-      "tier": "9th"
-    },
-    "d47372f728841f8981a6ec63d0118b60fd061c10c92a01efa2f477d36b23e297": {
-      "series": "7K Regular",
-      "tier": "4th"
-    },
-    "5c8340db74be5d3b7357ec0b2625968d60d54c55b83aaf84ef20793e94248ead": {
-      "series": "4K REFORM",
-      "tier": "Reform 7"
-    },
-    "eeae10eb4805574f4779a336dc2f32ac52a5337fa3f3c91eb25fdf237acf0506": {
-      "series": "7K LN",
-      "tier": "Stellium"
-    },
-    "2ecc72a986fb3dafa3fc3973f650e70ce6163db2b67cfb64e1db0aa5da32d09b": {
-      "series": "6K Regular",
-      "tier": "Extra 4th"
-    },
-    "33d7491f94461452f1007456bcaa124f5e73576a812fda5ef2a920b0abbdeac6": {
-      "series": "7K LN",
       "tier": "8th"
-    },
-    "306965d5a2b7990f60568682f44b5f0b556b5f44fb2b97b92775495902bcc4ee": {
-      "series": "4K REFORM",
-      "tier": "Reform 5"
-    },
-    "7dac3baa2b2e1c52026d43ea231f4ce1bbb38bcb239e1cdb702e906bc67df9e4": {
-      "series": "4K REFORM",
-      "tier": "Reform 9"
-    },
-    "6e8822877dafe52914814a8fe84cc3884502e0d5bcc895b99ded174312dc83d1": {
-      "series": "4K Vibro",
-      "tier": "Vibro 10"
-    },
-    "5d46d88b141282b6d0451a7f6c0914c07c679ac99ecb10c244ce40eee130f563": {
-      "series": "6K Regular",
-      "tier": "1st"
-    },
-    "fdf774afb771c76f8d667d14cdb6d89fc8e3b04e7c99196bb0426a15f3ca9ccb": {
-      "series": "4K Vibro",
-      "tier": "Vibro 1"
-    },
-    "13afb364c0b136782efe4148ba3fbfceba90357e003d3d4d0f3902ac3e977faa": {
-      "series": "7K LN",
-      "tier": "0th"
-    },
-    "ae8ef8364d5d05fccf2ed5d6571bcfe05bfe7ccbdb1a42bf3a8fb0b8cff01f77": {
-      "series": "4K LN",
-      "tier": "9"
-    },
-    "617cf00df0b929168a4b7473de3fd8afabf178f1c3abd713fd222f7eef48c264": {
-      "series": "10K Regular",
-      "tier": "Virtuoso"
-    },
-    "990bd1cc0176d20cef1d667b187dd3e54c4d9dc656470f07270eb8e779812687": {
-      "series": "4K REFORM",
-      "tier": "Intro 1"
-    },
-    "0a23f4c677abd430ce76ed1794be47d3bfa379817d94dbcb903c26770a35c2a0": {
-      "series": "4K REFORM",
-      "tier": "Reform 10"
-    },
-    "e4b39118a21d281a4b3058e823db96ced8c0e2735cea29f1555ad12d50e2b344": {
-      "series": "10K Regular",
-      "tier": "Lv.5"
-    },
-    "7ccd874d656637f75c100056d9f7e179a89e71a003bfd43460b05995a0b210eb": {
-      "series": "4K LN",
-      "tier": "15"
-    },
-    "c380870761f5fd6291d65753f5f56467d10b2260d515ca755d76a37f09ac9ab8": {
-      "series": "4K REFORM",
-      "tier": "Iota"
-    },
-    "fb3047b00bc9709b321c156486cc7d51cbb75e19bac83ea5dc97cd449b00211a": {
-      "series": "4K Vibro",
-      "tier": "Vibro 9"
     },
     "60dcca88070590d1b53cc4b6f7e82dc50a9ef77c31f31dfa5bb22aeb2d808d5d": {
       "series": "7K Regular",
       "tier": "0th"
     },
-    "1fe2376bbdd714bac03420ca0a0d99fccaeb0b998883a1054a199d807e2c3527": {
-      "series": "4K REFORM",
-      "tier": "Intro 2"
-    },
-    "c9153781895ee7a43cf6e9046ee75ace49a989f012e9f695f107fb5769ca4431": {
+    "3674262a04387d3bb9892323a0b009967e9b3a62222ba1cd33d36dee743cfa90": {
       "series": "4K LN",
-      "tier": "14"
-    },
-    "b07836df6fc593c50156baaa944bf6b078a744daefe1faaa08f4ffc2e1c3979f": {
-      "series": "7K Regular",
-      "tier": "6th"
-    },
-    "e25bae0312752936aa11a862d152960885ad0e14e47e521264b3c31fd1982ef3": {
-      "series": "4K LN",
-      "tier": "1"
-    },
-    "e98d8b78d4581dadc61e7dc6b362059b0d1344a447cc7470374db03a6131c304": {
-      "series": "7K Regular",
-      "tier": "9th"
-    },
-    "5349da08c84ecd4229640f7cda696e4ea22262eb6928bdf29e8847919910b8ba": {
-      "series": "6K Regular",
-      "tier": "Extra 2nd"
-    },
-    "728c023beb75e4295620e6172d9030ebe47d13dcf98bd8f5a4aa922930b72fe4": {
-      "series": "6K Regular",
-      "tier": "Extra 5th"
-    },
-    "c6a624bdf9d469786524e6661682bfeeed56064e2b5388761060ae8200301ca6": {
-      "series": "4K LN",
-      "tier": "12"
-    },
-    "fe011c76e1f8080d130fc262379feb008a16df74d63a336d3d75f9df56f2285b": {
-      "series": "4K LN",
-      "tier": "7"
-    },
-    "d01b93efa936a0510cff7523e35880e2f9b8f939002990df76a02ca84b5f6f38": {
-      "series": "7K Regular",
-      "tier": "10th"
-    },
-    "dc5bd9f735604977378cf5ce29f034721711c41b29752ad5587a3909b52008fc": {
-      "series": "7K LN",
-      "tier": "9th"
-    },
-    "fa35c6ab0e7729de2634d5c03e42512b061affc9ad27d17538fee1b2d1b0070f": {
-      "series": "4K LN",
-      "tier": "4"
-    },
-    "cad08f9a2fc8dca84ed59f057f7d87342f3ce8e93db04d76b98847588132e2d2": {
-      "series": "6K Regular",
-      "tier": "Extra 7th"
-    },
-    "74eab4af944a0a03b58cec1e29bb9a19ad828b93b86715c3561874a18d238f4e": {
-      "series": "4K REFORM",
-      "tier": "Theta"
-    },
-    "5e1fa2bc9f15f965475ffd7d25fd10583012800e334051e3f574247683228d83": {
-      "series": "7K LN",
-      "tier": "7th"
-    },
-    "faa9659b4afd48634024a85d3301248cccef384adb787eb93ad16c70dcb3988b": {
-      "series": "4K LN",
-      "tier": "8"
-    },
-    "cd0fec32121b1bcee5b76e1e0a975dd28d71c5cc51fc2fed21c58e9f7d607390": {
-      "series": "4K LN",
-      "tier": "13"
-    },
-    "45bada09913ebb28b8c4f798557ab6bec806aa3ccf7160a3050619b31e0006ce": {
-      "series": "4K Vibro",
-      "tier": "Vibro 3"
-    },
-    "0140e9f3acd6843fd1619274b851b97f038e35da24ace322bbc1e11e64f099dc": {
-      "series": "4K Vibro",
-      "tier": "Vibro 8"
-    },
-    "969a4f5414e43e31cfd09b2781dd40f52cc226eb92c75d7ab8e8bdd205f8e960": {
-      "series": "6K Regular",
-      "tier": "7th"
-    },
-    "397e6802a997c4ddb5078b47d3d74b6ab833c07a4dd268556784ac42a9368407": {
-      "series": "10K Regular",
-      "tier": "Lv.3"
-    },
-    "b96fbb4f19bf5d09dda9c87c042be1b1130b9bd06ce7315417f981e6a041bd56": {
-      "series": "10K Regular",
-      "tier": "Lv.7"
-    },
-    "29039b91543283f95e26c214feecebbd706cf1b549f1740acc3a15db188b3812": {
-      "series": "6K Regular",
-      "tier": "2nd"
-    },
-    "5116770b5f49886b27301b95ba562a8588e93849f7d28c136e4264dc306d1de4": {
-      "series": "6K Regular",
-      "tier": "8th"
-    },
-    "2316a46544d3193802e4072e0055d696fb6fdda7659276bc99488c11a0a2c798": {
-      "series": "10K Regular",
-      "tier": "Lv.6"
-    },
-    "cd83982a7b895cf7dfb52b3b27cf3ac38d8f9d33867e41c63eceef15ad646733": {
-      "series": "4K Vibro",
-      "tier": "Vibro 6"
-    },
-    "249c0ba35905aa4af074703e1ed1606dc37c27f31bfea390ec63e4fab2d8d53e": {
-      "series": "7K Regular",
-      "tier": "Azimuth"
-    },
-    "4b4ec7f836019741f1f628b26060f849679afc48cf4e2a246ef1e37fb9136538": {
-      "series": "7K LN",
-      "tier": "10th"
-    },
-    "f87a66bcd6952a6646c83bde8c61cdc9542042fc8e0140eeb3641d44bec0c729": {
-      "series": "4K REFORM",
-      "tier": "Reform 4"
-    },
-    "bde480e304a383a5fe60015813c8dd5d1cda733a34e0aafa552c712c4cad73e5": {
-      "series": "7K Regular",
-      "tier": "7th"
+      "tier": "5"
     },
     "dcb943705122e6662b0cedfbf7878f1226eb746744723db26560b6a620b97a4c": {
       "series": "4K REFORM",
       "tier": "Beta"
     },
-    "57d70ed4e3069e4119f857e3c1de0ce60c4e4f55b0b61a254e6ac35282203896": {
-      "series": "7K Regular",
-      "tier": "2nd"
-    },
-    "2999a5f2136bb1effec8c6ee8a379ec1e3d5cd8f752cff2ac4308709443227a7": {
-      "series": "7K Regular",
-      "tier": "Stellium"
-    },
-    "3674262a04387d3bb9892323a0b009967e9b3a62222ba1cd33d36dee743cfa90": {
+    "d076bdfc091ae8d8007db7ee6fa728ea5364eeee14e0903a69507c10d93c8e36": {
       "series": "4K LN",
-      "tier": "5"
-    },
-    "6d748efbfd587df1fa6bbc71f343313c03ae8fb7d8b59ac29c8c9e428ff80e87": {
-      "series": "6K Regular",
-      "tier": "6th"
+      "tier": "3"
     },
     "962d8a2dda8c5f65bc13339ccbb4338dc74d706cadd3f5ba17ad581a9155f2af": {
       "series": "4K REFORM",
       "tier": "Reform 2"
     },
-    "6e2fc7442467815475e5d3dd7fda269b0bd255b6d37e1e3553ed72e799ce93a2": {
-      "series": "4K Vibro",
-      "tier": "Vibro O"
+    "bde480e304a383a5fe60015813c8dd5d1cda733a34e0aafa552c712c4cad73e5": {
+      "series": "7K Regular",
+      "tier": "7th"
     },
-    "527af26e5024cb8ccf7f1801c9ad43659b3dc60ac07bd983b9085251edf9b429": {
-      "series": "10K Regular",
-      "tier": "Lv.XI"
+    "249c0ba35905aa4af074703e1ed1606dc37c27f31bfea390ec63e4fab2d8d53e": {
+      "series": "7K Regular",
+      "tier": "Azimuth"
+    },
+    "29039b91543283f95e26c214feecebbd706cf1b549f1740acc3a15db188b3812": {
+      "series": "6K Regular",
+      "tier": "2nd"
+    },
+    "8117996d5b8b894642e51c0e1e91a41001ae589faa0d7f6ef0893cf5a7e5b400": {
+      "series": "7K LN",
+      "tier": "2nd"
+    },
+    "6e8822877dafe52914814a8fe84cc3884502e0d5bcc895b99ded174312dc83d1": {
+      "series": "4K Vibro",
+      "tier": "Vibro 10"
+    },
+    "d20fe98af89aeb8fd1b6c4773b90f31c924bb0e4f736ec3bd61786e23c005945": {
+      "series": "4K REFORM",
+      "tier": "Reform 8"
+    },
+    "cd0fec32121b1bcee5b76e1e0a975dd28d71c5cc51fc2fed21c58e9f7d607390": {
+      "series": "4K LN",
+      "tier": "13"
+    },
+    "da3500338ee2bb440117fe8b7aee1ec1544ceadb05899337035c9c29a5f41994": {
+      "series": "4K REFORM",
+      "tier": "Alpha"
     },
     "3aa82a9f7a2344f2d11319823c84a87c42a19ad9fae3eee457e3f635b1492635": {
       "series": "4K REFORM",
       "tier": "Delta"
     },
-    "8a922a80f3246af2f19a4b6a4dee3c48a7cfccf44ac84849c7ca1ddd90cfec8f": {
+    "ae8ef8364d5d05fccf2ed5d6571bcfe05bfe7ccbdb1a42bf3a8fb0b8cff01f77": {
+      "series": "4K LN",
+      "tier": "9"
+    },
+    "db75e563be0a36a392d0dc6219231a0185256232bca747e6224bda22aae5e71c": {
+      "series": "10K Regular",
+      "tier": "Lv.0"
+    },
+    "6d748efbfd587df1fa6bbc71f343313c03ae8fb7d8b59ac29c8c9e428ff80e87": {
+      "series": "6K Regular",
+      "tier": "6th"
+    },
+    "5e1fa2bc9f15f965475ffd7d25fd10583012800e334051e3f574247683228d83": {
+      "series": "7K LN",
+      "tier": "7th"
+    },
+    "b07836df6fc593c50156baaa944bf6b078a744daefe1faaa08f4ffc2e1c3979f": {
       "series": "7K Regular",
-      "tier": "8th"
+      "tier": "6th"
+    },
+    "139cce69cbf72bbe5e22072bcc260aca9f48ca470018cc4e3a940c9d9c82f9e5": {
+      "series": "10K Regular",
+      "tier": "Lv.10"
+    },
+    "a239515f8bdce8860c64351c5c4e90f1c88009fabf8e6f7e21cc3c15ac7dde69": {
+      "series": "6K Regular",
+      "tier": "4th"
+    },
+    "5349da08c84ecd4229640f7cda696e4ea22262eb6928bdf29e8847919910b8ba": {
+      "series": "6K Regular",
+      "tier": "Extra 2nd"
+    },
+    "9d23ad3f3f4d1d0b2a1f4189e8f37257b2a40de5e4736dc50e1c25d995f52caa": {
+      "series": "4K Vibro",
+      "tier": "Vibro 5"
+    },
+    "87870841347df8ba0f5221e49eb67fef3c26b959b55ba760e4a566528b5386a8": {
+      "series": "7K Regular",
+      "tier": "1st"
+    },
+    "5f0af1bc3e950bab03b37b939c72cd6af35507cafed5f611b227831a6318c6bd": {
+      "series": "4K LN",
+      "tier": "2"
+    },
+    "8a0c241210fd75c8697545895ec068896cb34840c12ae3d85fcc8075201b08b0": {
+      "series": "6K Regular",
+      "tier": "Extra 6th"
+    },
+    "1062858deb873d06bdfedaae4ded9ca9e66fd01e7dcb8ea1eb4a0ad2ea9599e8": {
+      "series": "4K REFORM",
+      "tier": "Intro 3"
+    },
+    "6e2fc7442467815475e5d3dd7fda269b0bd255b6d37e1e3553ed72e799ce93a2": {
+      "series": "4K Vibro",
+      "tier": "Vibro O"
+    },
+    "1bc890b43a37ab82533b536c252f4af79929c603a6aa62aaf4cc8556c251dd36": {
+      "series": "6K Regular",
+      "tier": "10th"
+    },
+    "372b567673042d21da0fa1c73faefa4af69cd3e8b2e475b442ca684754a76ecc": {
+      "series": "10K Regular",
+      "tier": "Lv.1"
+    },
+    "fb3047b00bc9709b321c156486cc7d51cbb75e19bac83ea5dc97cd449b00211a": {
+      "series": "4K Vibro",
+      "tier": "Vibro 9"
+    },
+    "904f3c8a7335e552657876272debd39ad0037d25d35beedf3f21109c8c7d3916": {
+      "series": "7K LN",
+      "tier": "3rd"
+    },
+    "6e1b7d51745a4ac8096505faeeff2f26017fef48cb9f48e5b754de6518e3de3b": {
+      "series": "6K Regular",
+      "tier": "3rd"
+    },
+    "dc5bd9f735604977378cf5ce29f034721711c41b29752ad5587a3909b52008fc": {
+      "series": "7K LN",
+      "tier": "9th"
+    },
+    "fc8c91868c2f0c6b1858633eba0a7221c90a805af5fbdba8ce5f89699d514647": {
+      "series": "7K LN",
+      "tier": "Gamma"
     },
     "dec7aba861e374beb071ac9a3b36838dee1e74839146b2cf3093354b02eaac02": {
       "series": "6K Regular",
       "tier": "5th"
     },
+    "eeae10eb4805574f4779a336dc2f32ac52a5337fa3f3c91eb25fdf237acf0506": {
+      "series": "7K LN",
+      "tier": "Stellium"
+    },
+    "50846172498780da5e303d03b0f68814c439e7b274da2ba5ba5da703c0f0d536": {
+      "series": "4K REFORM",
+      "tier": "Eta"
+    },
+    "fe011c76e1f8080d130fc262379feb008a16df74d63a336d3d75f9df56f2285b": {
+      "series": "4K LN",
+      "tier": "7"
+    },
+    "e0cdd48a5d0c0c484649109e3bbe67939c9867af404b4548bf3e1bfd2fa24285": {
+      "series": "4K REFORM",
+      "tier": "Reform 3"
+    },
+    "cd83982a7b895cf7dfb52b3b27cf3ac38d8f9d33867e41c63eceef15ad646733": {
+      "series": "4K Vibro",
+      "tier": "Vibro 6"
+    },
+    "969a4f5414e43e31cfd09b2781dd40f52cc226eb92c75d7ab8e8bdd205f8e960": {
+      "series": "6K Regular",
+      "tier": "7th"
+    },
+    "b96fbb4f19bf5d09dda9c87c042be1b1130b9bd06ce7315417f981e6a041bd56": {
+      "series": "10K Regular",
+      "tier": "Lv.7"
+    },
+    "36cf8d4a5160258f00363b19debac9b1ce57052bcbc35d0e8f96aa50e51f4ad4": {
+      "series": "7K LN",
+      "tier": "Zenith"
+    },
+    "7ccd874d656637f75c100056d9f7e179a89e71a003bfd43460b05995a0b210eb": {
+      "series": "4K LN",
+      "tier": "15"
+    },
+    "617cf00df0b929168a4b7473de3fd8afabf178f1c3abd713fd222f7eef48c264": {
+      "series": "10K Regular",
+      "tier": "Virtuoso"
+    },
+    "e0becce0135b8a0fc7af11752876ff850388e6ba8689ecdd39be054836799833": {
+      "series": "4K LN",
+      "tier": "17"
+    },
+    "5d46d88b141282b6d0451a7f6c0914c07c679ac99ecb10c244ce40eee130f563": {
+      "series": "6K Regular",
+      "tier": "1st"
+    },
+    "f68404495de19903413dbb503e6c42626d0d1b8c458167829a0834b71a038285": {
+      "series": "6K Regular",
+      "tier": "Extra 1st"
+    },
+    "45bada09913ebb28b8c4f798557ab6bec806aa3ccf7160a3050619b31e0006ce": {
+      "series": "4K Vibro",
+      "tier": "Vibro 3"
+    },
+    "68f30db44d73757e0ba29ea8a255e43baf358a9b47d921aed7e5beffd9eb9a63": {
+      "series": "4K REFORM",
+      "tier": "Epsilon"
+    },
+    "faa9659b4afd48634024a85d3301248cccef384adb787eb93ad16c70dcb3988b": {
+      "series": "4K LN",
+      "tier": "8"
+    },
+    "7dac3baa2b2e1c52026d43ea231f4ce1bbb38bcb239e1cdb702e906bc67df9e4": {
+      "series": "4K REFORM",
+      "tier": "Reform 9"
+    },
+    "1fe2376bbdd714bac03420ca0a0d99fccaeb0b998883a1054a199d807e2c3527": {
+      "series": "4K REFORM",
+      "tier": "Intro 2"
+    },
+    "5539f74bfac88a6b3465dbe7d411a51b31a94f8c4ebd39238f114bb1640b24cc": {
+      "series": "7K LN",
+      "tier": "1st"
+    },
+    "bc759738546b8351f3714a2389f535fdbe2c4900340c78408da25ddd9f8d4ca5": {
+      "series": "10K Regular",
+      "tier": "Lv.4"
+    },
+    "990bd1cc0176d20cef1d667b187dd3e54c4d9dc656470f07270eb8e779812687": {
+      "series": "4K REFORM",
+      "tier": "Intro 1"
+    },
+    "5c8340db74be5d3b7357ec0b2625968d60d54c55b83aaf84ef20793e94248ead": {
+      "series": "4K REFORM",
+      "tier": "Reform 7"
+    },
+    "fd96784af98e2716c247979ef43791524d6ad3e75ad7357bdd38148b265cd417": {
+      "series": "7K Regular",
+      "tier": "Gamma"
+    },
+    "2f92f919eedeaad4cad67f6c7fe6d768412bdbc437261dc75714b68f4d658f6d": {
+      "series": "4K Vibro",
+      "tier": "Vibro W"
+    },
+    "fdf774afb771c76f8d667d14cdb6d89fc8e3b04e7c99196bb0426a15f3ca9ccb": {
+      "series": "4K Vibro",
+      "tier": "Vibro 1"
+    },
+    "397e6802a997c4ddb5078b47d3d74b6ab833c07a4dd268556784ac42a9368407": {
+      "series": "10K Regular",
+      "tier": "Lv.3"
+    },
+    "3190c6f53025541e044b286b3a54fc289a5560b3c5e1d0e73ff8e353624cd98f": {
+      "series": "6K Regular",
+      "tier": "0th"
+    },
+    "c380870761f5fd6291d65753f5f56467d10b2260d515ca755d76a37f09ac9ab8": {
+      "series": "4K REFORM",
+      "tier": "Iota"
+    },
+    "57d70ed4e3069e4119f857e3c1de0ce60c4e4f55b0b61a254e6ac35282203896": {
+      "series": "7K Regular",
+      "tier": "2nd"
+    },
+    "13afb364c0b136782efe4148ba3fbfceba90357e003d3d4d0f3902ac3e977faa": {
+      "series": "7K LN",
+      "tier": "0th"
+    },
+    "4b4ec7f836019741f1f628b26060f849679afc48cf4e2a246ef1e37fb9136538": {
+      "series": "7K LN",
+      "tier": "10th"
+    },
+    "5116770b5f49886b27301b95ba562a8588e93849f7d28c136e4264dc306d1de4": {
+      "series": "6K Regular",
+      "tier": "8th"
+    },
+    "db7606b4b2f8dd5257a8d7f90f1d98700fbd9101da8239add19f7a8afac11158": {
+      "series": "7K LN",
+      "tier": "6th"
+    },
+    "d01b93efa936a0510cff7523e35880e2f9b8f939002990df76a02ca84b5f6f38": {
+      "series": "7K Regular",
+      "tier": "10th"
+    },
+    "d6f723fe11ad10144262f5453556011278efb8675c3a49ff43dddba58eea59b2": {
+      "series": "4K LN",
+      "tier": "16"
+    },
+    "02bf168e5a42278c250d205f2722b6bc7c0a30669e22d5e5147c4ad594495d39": {
+      "series": "4K REFORM",
+      "tier": "Gamma"
+    },
+    "f87a66bcd6952a6646c83bde8c61cdc9542042fc8e0140eeb3641d44bec0c729": {
+      "series": "4K REFORM",
+      "tier": "Reform 4"
+    },
+    "306965d5a2b7990f60568682f44b5f0b556b5f44fb2b97b92775495902bcc4ee": {
+      "series": "4K REFORM",
+      "tier": "Reform 5"
+    },
+    "15f1e51840cac4303abaf12ca9ec30305a12c6bf236bba9e8ba3d1987defb2d8": {
+      "series": "7K Regular",
+      "tier": "5th"
+    },
+    "6b72a16c548c4c8e77959a5664bcab6ad80c712d7a45db620cc1695d277e22ca": {
+      "series": "10K Regular",
+      "tier": "Lv.8"
+    },
+    "e5860f540875060e83a6a9db27351d4db6b5d477fe45defe8ae7e648abc8e5f9": {
+      "series": "4K REFORM",
+      "tier": "Kappa"
+    },
+    "fa35c6ab0e7729de2634d5c03e42512b061affc9ad27d17538fee1b2d1b0070f": {
+      "series": "4K LN",
+      "tier": "4"
+    },
+    "731a60b53a1150695b2d839675c24974264b681b3aec2193ec0f532008ed5b3c": {
+      "series": "7K Regular",
+      "tier": "Zenith"
+    },
+    "820efd38839415a8d247334a929348853d1357f0c49b764046694fdc19a20e84": {
+      "series": "4K REFORM",
+      "tier": "Zeta"
+    },
+    "cad08f9a2fc8dca84ed59f057f7d87342f3ce8e93db04d76b98847588132e2d2": {
+      "series": "6K Regular",
+      "tier": "Extra 7th"
+    },
+    "1b9fc6879b787a7209294c622c77c6c18a7f29b9e5c95b5cb026b362b638738e": {
+      "series": "10K Regular",
+      "tier": "Lv.9"
+    },
+    "527af26e5024cb8ccf7f1801c9ad43659b3dc60ac07bd983b9085251edf9b429": {
+      "series": "10K Regular",
+      "tier": "Lv.XI"
+    },
     "466cb83e38210692055dc6a2cea8c65b459c9df128629a8d79f4c26414d7f7ea": {
       "series": "7K LN",
       "tier": "4th"
+    },
+    "357aa1b4b62fa6d96af81fad1fe885ca4dd9a6e6035abcf891a6b80126234a1d": {
+      "series": "6K Regular",
+      "tier": "9th"
+    },
+    "c6a624bdf9d469786524e6661682bfeeed56064e2b5388761060ae8200301ca6": {
+      "series": "4K LN",
+      "tier": "12"
+    },
+    "63a53d59745bde138fdb078df807d7caf043cc84ed90492f24c487386d94cc9f": {
+      "series": "10K Regular",
+      "tier": "Lv.2"
+    },
+    "7fc82f13de5a8db56b739569e55013e4ebdc49df69985f082cf28dc60ac4466a": {
+      "series": "7K Regular",
+      "tier": "3rd"
+    },
+    "d47372f728841f8981a6ec63d0118b60fd061c10c92a01efa2f477d36b23e297": {
+      "series": "7K Regular",
+      "tier": "4th"
+    },
+    "9e9d59bdc8a2c38713d12954f20fc6b904582d6f2293299b535f2af2ea27d2a7": {
+      "series": "4K LN",
+      "tier": "10"
+    },
+    "a194ff9f275eed2050d1c42a281fa1083b00d925628860638bcfd2535d4eceb6": {
+      "series": "6K Regular",
+      "tier": "Extra 8th"
+    },
+    "052db81f1dd5366b2c57fbb8e6fa5d6a5486972ac77084d1db759d0b134cd5a8": {
+      "series": "7K LN",
+      "tier": "5th"
     },
     "aa0d4309220836df3ec5628eb0987ace446660216d2820783021911d56f26085": {
       "series": "7K LN",
       "tier": "Azimuth"
     },
-    "36cf8d4a5160258f00363b19debac9b1ce57052bcbc35d0e8f96aa50e51f4ad4": {
+    "0140e9f3acd6843fd1619274b851b97f038e35da24ace322bbc1e11e64f099dc": {
+      "series": "4K Vibro",
+      "tier": "Vibro 8"
+    },
+    "33d7491f94461452f1007456bcaa124f5e73576a812fda5ef2a920b0abbdeac6": {
       "series": "7K LN",
-      "tier": "Zenith"
+      "tier": "8th"
+    },
+    "ebf2ed752203ed5466a0f8f7fa88dc3c75536e246e7811bd117e24e08aee7e6a": {
+      "series": "4K REFORM",
+      "tier": "Reform 1"
+    },
+    "2ecc72a986fb3dafa3fc3973f650e70ce6163db2b67cfb64e1db0aa5da32d09b": {
+      "series": "6K Regular",
+      "tier": "Extra 4th"
+    },
+    "e98d8b78d4581dadc61e7dc6b362059b0d1344a447cc7470374db03a6131c304": {
+      "series": "7K Regular",
+      "tier": "9th"
+    },
+    "e4b39118a21d281a4b3058e823db96ced8c0e2735cea29f1555ad12d50e2b344": {
+      "series": "10K Regular",
+      "tier": "Lv.5"
+    },
+    "c9153781895ee7a43cf6e9046ee75ace49a989f012e9f695f107fb5769ca4431": {
+      "series": "4K LN",
+      "tier": "14"
+    },
+    "93d365f8e090c478ffa32663b5545904629f02e2f9aa85fb74790d81438ec83c": {
+      "series": "4K Vibro",
+      "tier": "Vibro 7"
+    },
+    "b0fee3cbb7c16c6a69bca276ab1d92133462cf8a36f3dd6079d3555c0c8dcb5d": {
+      "series": "4K Vibro",
+      "tier": "Vibro 2"
+    },
+    "0a23f4c677abd430ce76ed1794be47d3bfa379817d94dbcb903c26770a35c2a0": {
+      "series": "4K REFORM",
+      "tier": "Reform 10"
+    },
+    "5aa6019481ada4c4e2888db84d8165043ba282a478b7b435fb65693936e23fc9": {
+      "series": "6K Regular",
+      "tier": "Extra 3rd"
+    },
+    "b68cf40da359afc4766d270a59561c8f6fe507a5a075be619ed13dd19aff1144": {
+      "series": "4K LN",
+      "tier": "11"
+    },
+    "7a42095453df952b05eaf105f6299e4a318c477dba877e607fe7c0efaa81592b": {
+      "series": "4K REFORM",
+      "tier": "Reform 6"
+    },
+    "74eab4af944a0a03b58cec1e29bb9a19ad828b93b86715c3561874a18d238f4e": {
+      "series": "4K REFORM",
+      "tier": "Theta"
+    },
+    "2316a46544d3193802e4072e0055d696fb6fdda7659276bc99488c11a0a2c798": {
+      "series": "10K Regular",
+      "tier": "Lv.6"
+    },
+    "641ad4b7e2e73d0c2e391b6c2c028c360c82979a6a15d8fb6732cf2bc981af96": {
+      "series": "6K Regular",
+      "tier": "Extra 9th"
+    },
+    "0b4122f3b8a6cd42875b8f160e2dbcaa96ee93c7083226bd60e16ef07d2a4e72": {
+      "series": "6K Regular",
+      "tier": "Extra Final"
+    },
+    "f2c4afb36da06755e64e71c8e05c252c5f5937962aded47eec641f6277681b14": {
+      "series": "4K Vibro",
+      "tier": "Vibro 4"
+    },
+    "728c023beb75e4295620e6172d9030ebe47d13dcf98bd8f5a4aa922930b72fe4": {
+      "series": "6K Regular",
+      "tier": "Extra 5th"
+    },
+    "2999a5f2136bb1effec8c6ee8a379ec1e3d5cd8f752cff2ac4308709443227a7": {
+      "series": "7K Regular",
+      "tier": "Stellium"
+    },
+    "e8c370d732a3184b20fa500485e6ec019f93d10399bb42f270e170feb44e1b46": {
+      "series": "4K LN",
+      "tier": "6"
+    },
+    "e25bae0312752936aa11a862d152960885ad0e14e47e521264b3c31fd1982ef3": {
+      "series": "4K LN",
+      "tier": "1"
     }
   },
   "course_files": [
@@ -9174,7 +9174,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -9449,7 +9449,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -9718,7 +9718,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.1": [
@@ -9994,7 +9994,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -10270,7 +10270,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -10545,7 +10545,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.2": [
@@ -10822,7 +10822,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -11092,7 +11092,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -11373,7 +11373,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.3": [
@@ -11654,7 +11654,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -11933,7 +11933,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -12214,7 +12214,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.4": [
@@ -12495,7 +12495,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -12954,7 +12954,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -13234,7 +13234,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.5": [
@@ -13516,7 +13516,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -13796,7 +13796,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -14077,7 +14077,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.6": [
@@ -14537,7 +14537,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -14818,7 +14818,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -15096,7 +15096,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.7": [
@@ -15377,7 +15377,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -15658,7 +15658,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -15936,7 +15936,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.8": [
@@ -16216,7 +16216,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -16675,7 +16675,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -16953,7 +16953,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.9": [
@@ -17233,7 +17233,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -17515,7 +17515,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -17975,7 +17975,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.10": [
@@ -18256,7 +18256,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -18537,7 +18537,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -18997,7 +18997,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Lv.XI": [
@@ -19277,7 +19277,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -19559,7 +19559,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -19840,7 +19840,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Virtuoso": [
@@ -20123,7 +20123,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -20584,7 +20584,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 10,
@@ -21042,7 +21042,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ]
     },
@@ -21324,7 +21324,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.844651112625878,
           "hits": 893
         },
@@ -21599,7 +21599,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 1.9864884927774666,
           "hits": 527
         },
@@ -21873,7 +21873,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 1.4461236669426543,
           "hits": 282
         },
@@ -22152,7 +22152,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.183136845542956,
           "hits": 1020
         }
@@ -22435,7 +22435,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.5946441760564123,
           "hits": 1133
         },
@@ -22714,7 +22714,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.600871977795325,
           "hits": 1426
         },
@@ -22994,7 +22994,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.4675529772492464,
           "hits": 705
         },
@@ -23453,7 +23453,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.0713110138319104,
           "hits": 1610
         }
@@ -23735,7 +23735,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.9280153891634315,
           "hits": 1305
         },
@@ -24012,7 +24012,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.397014929625232,
           "hits": 1270
         },
@@ -24290,7 +24290,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.1924062461675744,
           "hits": 886
         },
@@ -24572,7 +24572,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.656190873597658,
           "hits": 1701
         }
@@ -24856,7 +24856,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.3476681118087934,
           "hits": 1469
         },
@@ -25137,7 +25137,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.1956250925759924,
           "hits": 1605
         },
@@ -25415,7 +25415,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.176513034273544,
           "hits": 781
         },
@@ -25698,7 +25698,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.9568652869664214,
           "hits": 2159
         }
@@ -25984,7 +25984,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.574460025934248,
           "hits": 2827
         },
@@ -26268,7 +26268,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.6716167069728383,
           "hits": 1613
         },
@@ -26551,7 +26551,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.9987328060347487,
           "hits": 1913
         },
@@ -26838,7 +26838,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.845423749690738,
           "hits": 1881
         }
@@ -27123,7 +27123,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.592659206963335,
           "hits": 2324
         },
@@ -27398,7 +27398,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.807986507116986,
           "hits": 1368
         },
@@ -27681,7 +27681,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.9252498648242042,
           "hits": 1891
         },
@@ -27967,7 +27967,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.357858091886504,
           "hits": 2421
         }
@@ -28252,7 +28252,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.693526323410943,
           "hits": 2076
         },
@@ -28537,7 +28537,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.25752093600596,
           "hits": 1971
         },
@@ -28813,7 +28813,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.4962945333876645,
           "hits": 1664
         },
@@ -29100,7 +29100,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.17191228052813,
           "hits": 2393
         }
@@ -29385,7 +29385,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.603031825030319,
           "hits": 2694
         },
@@ -29668,7 +29668,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.897415377707384,
           "hits": 2330
         },
@@ -29951,7 +29951,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.595100055904807,
           "hits": 2486
         },
@@ -30238,7 +30238,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.937366842205293,
           "hits": 2532
         }
@@ -30521,7 +30521,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.038719580592167,
           "hits": 4100
         },
@@ -30984,7 +30984,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.8815495047926785,
           "hits": 2593
         },
@@ -31268,7 +31268,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.804682612816288,
           "hits": 2402
         },
@@ -31554,7 +31554,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.206007027672364,
           "hits": 3897
         }
@@ -31840,7 +31840,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.408142537135264,
           "hits": 3943
         },
@@ -32125,7 +32125,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.90897227608062,
           "hits": 3120
         },
@@ -32411,7 +32411,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.112943118302887,
           "hits": 3903
         },
@@ -32694,7 +32694,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.851668849089466,
           "hits": 3635
         }
@@ -32982,7 +32982,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.55857193786075,
           "hits": 3507
         },
@@ -33267,7 +33267,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.72314061090528,
           "hits": 2512
         },
@@ -33551,7 +33551,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.90306480873927,
           "hits": 4430
         },
@@ -33837,7 +33837,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.1134094521901385,
           "hits": 4513
         }
@@ -34126,7 +34126,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.904695950810405,
           "hits": 2986
         },
@@ -34413,7 +34413,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.602344849101841,
           "hits": 6409
         },
@@ -34698,7 +34698,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.576470460210642,
           "hits": 3552
         },
@@ -34985,7 +34985,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.764380924881677,
           "hits": 4390
         }
@@ -35274,7 +35274,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.468229351029666,
           "hits": 4726
         },
@@ -35561,7 +35561,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.158987023463092,
           "hits": 4203
         },
@@ -35847,7 +35847,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.982337607209423,
           "hits": 3619
         },
@@ -36132,7 +36132,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.04401873626183,
           "hits": 4963
         }
@@ -36418,7 +36418,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.942350133778429,
           "hits": 5052
         },
@@ -36703,7 +36703,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.693636818972822,
           "hits": 2975
         },
@@ -37165,7 +37165,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.717723729924316,
           "hits": 3590
         },
@@ -37454,7 +37454,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.370286469816087,
           "hits": 6600
         }
@@ -37743,7 +37743,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.121502706798136,
           "hits": 4415
         },
@@ -38028,7 +38028,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.868215420986384,
           "hits": 4320
         },
@@ -38314,7 +38314,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.486794990609521,
           "hits": 4318
         },
@@ -38601,7 +38601,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.572985737889677,
           "hits": 3951
         }
@@ -39066,7 +39066,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.168308116743361,
           "hits": 6153
         },
@@ -39352,7 +39352,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.290639399565593,
           "hits": 5661
         },
@@ -39638,7 +39638,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.923157539108942,
           "hits": 5904
         },
@@ -39925,7 +39925,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.890638981779572,
           "hits": 5963
         }
@@ -40213,7 +40213,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -40498,7 +40498,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -40783,7 +40783,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -41068,7 +41068,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ]
     },
@@ -41343,7 +41343,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -41617,7 +41617,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -41888,7 +41888,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -42157,7 +42157,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Intro 2": [
@@ -42435,7 +42435,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -42706,7 +42706,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -42981,7 +42981,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -43257,7 +43257,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -43533,7 +43533,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -43804,7 +43804,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -44079,7 +44079,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -44355,7 +44355,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Intro 3": [
@@ -44631,7 +44631,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -44903,7 +44903,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -45180,7 +45180,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -45456,7 +45456,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -45730,7 +45730,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -46002,7 +46002,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -46279,7 +46279,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         },
         {
           "keys": 4,
@@ -46555,7 +46555,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803"
+          "rules": "b88c01164e9a"
         }
       ],
       "Reform 1": [
@@ -46835,7 +46835,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.069362570691745,
           "hits": 900
         },
@@ -47118,7 +47118,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.0553907645041725,
           "hits": 1014
         },
@@ -47395,7 +47395,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.105248782841014,
           "hits": 1184
         },
@@ -47668,7 +47668,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.022714812413578,
           "hits": 747
         }
@@ -47950,7 +47950,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.257607680715543,
           "hits": 1159
         },
@@ -48408,7 +48408,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.2088779892263606,
           "hits": 978
         },
@@ -48688,7 +48688,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.6515676891765247,
           "hits": 1490
         },
@@ -48970,7 +48970,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.1353941580199307,
           "hits": 920
         }
@@ -49251,7 +49251,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.3492528236340737,
           "hits": 1015
         },
@@ -49534,7 +49534,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.201154493424576,
           "hits": 1042
         },
@@ -49818,7 +49818,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.42316161910036,
           "hits": 1078
         },
@@ -50101,7 +50101,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.5348075166519197,
           "hits": 1277
         },
@@ -50558,7 +50558,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.9474063400288157,
           "hits": 803
         }
@@ -50841,7 +50841,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.1028068879335486,
           "hits": 926
         },
@@ -51118,7 +51118,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.5558685757642547,
           "hits": 1283
         },
@@ -51398,7 +51398,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.204284223800156,
           "hits": 2112
         },
@@ -51680,7 +51680,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.9778174218774875,
           "hits": 1639
         }
@@ -51964,7 +51964,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.60494888454588,
           "hits": 1312
         },
@@ -52242,7 +52242,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.203139502705156,
           "hits": 1632
         },
@@ -52524,7 +52524,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.558384651964238,
           "hits": 2064
         },
@@ -52808,7 +52808,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.474963920417541,
           "hits": 1776
         }
@@ -53095,7 +53095,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.05442426109137,
           "hits": 1493
         },
@@ -53380,7 +53380,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.638328336021023,
           "hits": 1383
         },
@@ -53663,7 +53663,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.637233290085823,
           "hits": 2200
         },
@@ -53948,7 +53948,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.783212825416403,
           "hits": 1272
         }
@@ -54236,7 +54236,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.476096157539384,
           "hits": 2119
         },
@@ -54517,7 +54517,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.400866877927696,
           "hits": 1122
         },
@@ -54801,7 +54801,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.341210046645211,
           "hits": 2875
         },
@@ -55084,7 +55084,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.469334643391832,
           "hits": 1824
         }
@@ -55365,7 +55365,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.450946041879923,
           "hits": 2177
         },
@@ -55650,7 +55650,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.511539973754504,
           "hits": 2341
         },
@@ -55931,7 +55931,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.572939196696278,
           "hits": 1613
         },
@@ -56213,7 +56213,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.018565024566523,
           "hits": 1608
         },
@@ -56497,7 +56497,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.77403513132027,
           "hits": 1380
         }
@@ -56782,7 +56782,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.85856885386917,
           "hits": 2116
         },
@@ -57053,7 +57053,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.344015564517681,
           "hits": 1674
         },
@@ -57330,7 +57330,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.991206434411332,
           "hits": 2272
         },
@@ -57617,7 +57617,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.8493797993615235,
           "hits": 2119
         }
@@ -57900,7 +57900,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.627812660169308,
           "hits": 1918
         },
@@ -58178,7 +58178,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.0917388370266625,
           "hits": 1522
         },
@@ -58462,7 +58462,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.861587232780137,
           "hits": 1795
         },
@@ -58742,7 +58742,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.633211166214001,
           "hits": 2392
         },
@@ -59024,7 +59024,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.232073304095181,
           "hits": 1460
         }
@@ -59310,7 +59310,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.909451131964422,
           "hits": 2294
         },
@@ -59593,7 +59593,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.34677779129377,
           "hits": 2432
         },
@@ -59876,7 +59876,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.442192842246713,
           "hits": 3356
         },
@@ -60162,7 +60162,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.520049472256969,
           "hits": 2046
         },
@@ -60439,7 +60439,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.097905101568436,
           "hits": 1528
         }
@@ -60725,7 +60725,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.462832004502881,
           "hits": 2307
         },
@@ -61006,7 +61006,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.403225960695685,
           "hits": 1740
         },
@@ -61280,7 +61280,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.6148604074068285,
           "hits": 1919
         },
@@ -61566,7 +61566,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.50909846128388,
           "hits": 2343
         },
@@ -61845,7 +61845,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.790861162393795,
           "hits": 2308
         }
@@ -62133,7 +62133,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.548173460459432,
           "hits": 2003
         },
@@ -62416,7 +62416,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.752921697250339,
           "hits": 1460
         },
@@ -62700,7 +62700,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.373028498824662,
           "hits": 3983
         },
@@ -62983,7 +62983,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.757712015632736,
           "hits": 1999
         },
@@ -63269,7 +63269,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.945333542539848,
           "hits": 1803
         }
@@ -63549,7 +63549,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.823672774901239,
           "hits": 2018
         },
@@ -63831,7 +63831,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.550551049531603,
           "hits": 3268
         },
@@ -64115,7 +64115,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.1761351786512755,
           "hits": 2643
         },
@@ -64400,7 +64400,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.936342991653402,
           "hits": 2714
         }
@@ -64681,7 +64681,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.479503036274455,
           "hits": 2128
         },
@@ -64959,7 +64959,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.7475648071864756,
           "hits": 2194
         },
@@ -65244,7 +65244,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.803753327647507,
           "hits": 2830
         },
@@ -65531,7 +65531,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.187767092362206,
           "hits": 2554
         }
@@ -65819,7 +65819,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.650466571634507,
           "hits": 3446
         },
@@ -66274,7 +66274,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.201293331119933,
           "hits": 3291
         },
@@ -66557,7 +66557,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.468154098631109,
           "hits": 3342
         },
@@ -66838,7 +66838,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.567716485098714,
           "hits": 3452
         },
@@ -67120,7 +67120,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.528869506976593,
           "hits": 3419
         }
@@ -67410,7 +67410,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.00304724981851,
           "hits": 3864
         },
@@ -67697,7 +67697,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.81282391851424,
           "hits": 3867
         },
@@ -67979,7 +67979,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.5386179231555195,
           "hits": 3869
         },
@@ -68261,7 +68261,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.657110885025999,
           "hits": 3890
         }
@@ -68542,7 +68542,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.475165362166306,
           "hits": 3822
         },
@@ -68817,7 +68817,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.859584164983946,
           "hits": 3209
         },
@@ -69098,7 +69098,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.814711021120145,
           "hits": 3550
         },
@@ -69381,7 +69381,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.697353249171483,
           "hits": 3707
         }
@@ -69667,7 +69667,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.098111863279664,
           "hits": 5924
         },
@@ -69945,7 +69945,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.71954317690257,
           "hits": 5550
         },
@@ -70224,7 +70224,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.038942857789227,
           "hits": 5928
         },
@@ -70505,7 +70505,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.213240202447652,
           "hits": 5094
         }
@@ -70793,7 +70793,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 11.676317937787683,
           "hits": 5362
         },
@@ -71076,7 +71076,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.897633752396455,
           "hits": 5190
         },
@@ -71361,7 +71361,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.993421412559025,
           "hits": 5608
         },
@@ -71646,7 +71646,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.81161424027146,
           "hits": 5598
         }
@@ -72105,7 +72105,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.483242120518539,
           "hits": 932
         }
@@ -72566,7 +72566,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.510082965149201,
           "hits": 1700
         }
@@ -73012,7 +73012,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.280936415322572,
           "hits": 1266
         }
@@ -73467,7 +73467,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.884784158955645,
           "hits": 605
         },
@@ -73921,7 +73921,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.069951080761101,
           "hits": 1497
         }
@@ -74208,7 +74208,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.295161311958198,
           "hits": 1119
         },
@@ -74656,7 +74656,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.120112793991337,
           "hits": 755
         }
@@ -74932,7 +74932,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.406873087684731,
           "hits": 853
         },
@@ -75390,7 +75390,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.498045000840373,
           "hits": 1540
         }
@@ -75671,7 +75671,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.693329028409414,
           "hits": 1347
         },
@@ -76127,7 +76127,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.040932311757953,
           "hits": 1158
         },
@@ -76582,7 +76582,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.364856008637069,
           "hits": 1689
         }
@@ -77037,7 +77037,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.736368540798593,
           "hits": 1304
         },
@@ -77317,7 +77317,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.223870534048794,
           "hits": 1687
         },
@@ -77779,7 +77779,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.6605050825141765,
           "hits": 1401
         }
@@ -78239,7 +78239,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.493592353133485,
           "hits": 1721
         },
@@ -78701,7 +78701,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.258690947666937,
           "hits": 1464
         },
@@ -79160,7 +79160,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.627570482027037,
           "hits": 2333
         }
@@ -79613,7 +79613,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.057996046211205,
           "hits": 2540
         },
@@ -79898,7 +79898,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.063538257353011,
           "hits": 1279
         },
@@ -80357,7 +80357,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.638597217981704,
           "hits": 1403
         }
@@ -80819,7 +80819,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.686232754165881,
           "hits": 1796
         },
@@ -81277,7 +81277,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.923893659062905,
           "hits": 1258
         },
@@ -81558,7 +81558,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.72601662594705,
           "hits": 2747
         }
@@ -81843,7 +81843,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.187130101635914,
           "hits": 1316
         },
@@ -82306,7 +82306,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.198513737156627,
           "hits": 1703
         }
@@ -82587,7 +82587,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.1017701828797613,
           "hits": 543
         },
@@ -82856,7 +82856,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.286165766174618,
           "hits": 734
         },
@@ -83132,7 +83132,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.3494894388602554,
           "hits": 755
         },
@@ -83401,7 +83401,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.0223794769063685,
           "hits": 708
         }
@@ -83673,7 +83673,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.7195102828515294,
           "hits": 925
         },
@@ -83947,7 +83947,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.5470935886634547,
           "hits": 911
         },
@@ -84218,7 +84218,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.376443135804445,
           "hits": 979
         },
@@ -84488,7 +84488,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.2571315827935776,
           "hits": 921
         }
@@ -84763,7 +84763,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.239686687807033,
           "hits": 1188
         },
@@ -85039,7 +85039,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.6781850092385135,
           "hits": 1041
         },
@@ -85310,7 +85310,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.69629903206365,
           "hits": 1088
         },
@@ -85583,7 +85583,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.9283407340122367,
           "hits": 1104
         }
@@ -85859,7 +85859,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.654148964044132,
           "hits": 1338
         },
@@ -86138,7 +86138,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.1170932569758665,
           "hits": 1427
         },
@@ -86411,7 +86411,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.9989959834797095,
           "hits": 1263
         },
@@ -86685,7 +86685,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.197403964278548,
           "hits": 1478
         }
@@ -86961,7 +86961,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.9530598561843866,
           "hits": 1505
         },
@@ -87234,7 +87234,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.577210002097021,
           "hits": 1386
         },
@@ -87510,7 +87510,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.2299765095735613,
           "hits": 1536
         },
@@ -87786,7 +87786,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.668084628327805,
           "hits": 1498
         }
@@ -88064,7 +88064,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.688487159753306,
           "hits": 1304
         },
@@ -88342,7 +88342,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.611059173688772,
           "hits": 1569
         },
@@ -88620,7 +88620,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.8855923842176696,
           "hits": 1438
         },
@@ -88896,7 +88896,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.016116421827867,
           "hits": 1639
         }
@@ -89172,7 +89172,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.157989773347782,
           "hits": 1643
         },
@@ -89445,7 +89445,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.385180317077469,
           "hits": 1926
         },
@@ -89720,7 +89720,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.7797352351258584,
           "hits": 1609
         },
@@ -90001,7 +90001,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.118378978529526,
           "hits": 1329
         }
@@ -90279,7 +90279,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.741765469613518,
           "hits": 1828
         },
@@ -90554,7 +90554,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.464974422361854,
           "hits": 1841
         },
@@ -90831,7 +90831,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.074658974156215,
           "hits": 1861
         },
@@ -91108,7 +91108,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.341723975373843,
           "hits": 1408
         }
@@ -91385,7 +91385,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.575698872116684,
           "hits": 1810
         },
@@ -91661,7 +91661,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.201940806355652,
           "hits": 1701
         },
@@ -91937,7 +91937,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.735786735475293,
           "hits": 2003
         },
@@ -92214,7 +92214,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.635635847675694,
           "hits": 1894
         }
@@ -92491,7 +92491,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.840445433810523,
           "hits": 1900
         },
@@ -92764,7 +92764,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.981019813569512,
           "hits": 2159
         },
@@ -93043,7 +93043,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.59713505155212,
           "hits": 1892
         },
@@ -93319,7 +93319,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.4791075341540205,
           "hits": 2096
         }
@@ -93602,7 +93602,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.090883561597247,
           "hits": 2159
         },
@@ -93876,7 +93876,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.222377883200329,
           "hits": 2330
         },
@@ -94157,7 +94157,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.939599865681567,
           "hits": 2026
         },
@@ -94438,7 +94438,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.246847904970167,
           "hits": 2014
         }
@@ -94714,7 +94714,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.396220329874236,
           "hits": 2059
         },
@@ -94994,7 +94994,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.031903747844097,
           "hits": 2037
         },
@@ -95271,7 +95271,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.339478641860355,
           "hits": 2077
         },
@@ -95553,7 +95553,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.1889660451401625,
           "hits": 1716
         }
@@ -95831,7 +95831,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.655844229087462,
           "hits": 2573
         },
@@ -96110,7 +96110,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.3113286827721256,
           "hits": 2395
         },
@@ -96388,7 +96388,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.627032257232924,
           "hits": 2512
         },
@@ -96669,7 +96669,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.111636832718885,
           "hits": 2211
         }
@@ -96951,7 +96951,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.698262299684085,
           "hits": 2264
         },
@@ -97235,7 +97235,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.396184485170973,
           "hits": 1960
         },
@@ -97513,7 +97513,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.5242430883956795,
           "hits": 2465
         },
@@ -97786,7 +97786,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.468424659636178,
           "hits": 2179
         }
@@ -98068,7 +98068,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.61388008163382,
           "hits": 2258
         },
@@ -98345,7 +98345,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.930940599240021,
           "hits": 2768
         },
@@ -98624,7 +98624,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.599443777945081,
           "hits": 2538
         },
@@ -98896,7 +98896,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.913034245955228,
           "hits": 2655
         }
@@ -99173,7 +99173,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.8628249665683105,
           "hits": 2906
         },
@@ -99452,7 +99452,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.7976701006494515,
           "hits": 2422
         },
@@ -99727,7 +99727,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.121708897986902,
           "hits": 2464
         },
@@ -100006,7 +100006,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.093493941986013,
           "hits": 2726
         }
@@ -100288,7 +100288,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.487109645588796,
           "hits": 2728
         },
@@ -100568,7 +100568,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.8464142746464125,
           "hits": 2848
         },
@@ -101027,7 +101027,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.444101848928382,
           "hits": 2414
         },
@@ -101305,7 +101305,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.986067347297908,
           "hits": 3007
         }
@@ -101588,7 +101588,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.748312276748113,
           "hits": 3337
         },
@@ -101872,7 +101872,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.4308942422766044,
           "hits": 2803
         },
@@ -102149,7 +102149,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.5219214015419835,
           "hits": 3526
         },
@@ -102431,7 +102431,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.172440487587559,
           "hits": 3899
         }
@@ -102711,7 +102711,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.673332259066572,
           "hits": 3379
         },
@@ -102993,7 +102993,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.886634484485513,
           "hits": 4332
         },
@@ -103276,7 +103276,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.298914635670222,
           "hits": 3418
         },
@@ -103561,7 +103561,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.5254881703887495,
           "hits": 3401
         }
@@ -103845,7 +103845,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.211619703666319,
           "hits": 3819
         },
@@ -104123,7 +104123,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.080694763336638,
           "hits": 4211
         },
@@ -104404,7 +104404,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.358386270907593,
           "hits": 3489
         },
@@ -104687,7 +104687,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.310829398687945,
           "hits": 2795
         }
@@ -104967,7 +104967,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.721918322691909,
           "hits": 4265
         },
@@ -105244,7 +105244,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.9581074123595075,
           "hits": 2990
         },
@@ -105523,7 +105523,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.905206400960825,
           "hits": 2795
         },
@@ -105805,7 +105805,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.310303567636868,
           "hits": 3305
         }
@@ -106084,7 +106084,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.792578367493147,
           "hits": 1122
         },
@@ -106358,7 +106358,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 1.946980638101003,
           "hits": 379
         },
@@ -106631,7 +106631,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 1.6277198054313309,
           "hits": 424
         },
@@ -106909,7 +106909,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.651171781718195,
           "hits": 898
         }
@@ -107189,7 +107189,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.8596064628624376,
           "hits": 1819
         },
@@ -107462,7 +107462,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.483002257639803,
           "hits": 836
         },
@@ -107735,7 +107735,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.188429180196746,
           "hits": 707
         },
@@ -108009,7 +108009,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.6898917643769473,
           "hits": 1075
         }
@@ -108291,7 +108291,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.823012514718005,
           "hits": 1598
         },
@@ -108567,7 +108567,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.852116684932391,
           "hits": 1197
         },
@@ -108844,7 +108844,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.1776495408085212,
           "hits": 2315
         },
@@ -109125,7 +109125,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.6117200250299177,
           "hits": 1831
         }
@@ -109408,7 +109408,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.436699078908509,
           "hits": 2358
         },
@@ -109685,7 +109685,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.315821663294139,
           "hits": 629
         },
@@ -109966,7 +109966,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.705989484676022,
           "hits": 1606
         },
@@ -110250,7 +110250,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.883755269347326,
           "hits": 2106
         }
@@ -110534,7 +110534,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.278524897196848,
           "hits": 2129
         },
@@ -110811,7 +110811,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.2040807568686978,
           "hits": 1074
         },
@@ -111084,7 +111084,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 2.858569847945867,
           "hits": 1381
         },
@@ -111368,7 +111368,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.729050983017586,
           "hits": 2724
         }
@@ -111653,7 +111653,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.1178596731588915,
           "hits": 2687
         },
@@ -111933,7 +111933,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.167734251797439,
           "hits": 1203
         },
@@ -112211,7 +112211,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.8099222888503768,
           "hits": 1059
         },
@@ -112495,7 +112495,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.036990459602077,
           "hits": 4695
         }
@@ -112780,7 +112780,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.199084385865458,
           "hits": 2829
         },
@@ -113231,7 +113231,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.6359055435451473,
           "hits": 1510
         },
@@ -113511,7 +113511,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.212814105134721,
           "hits": 2060
         },
@@ -113796,7 +113796,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.333221413224216,
           "hits": 3488
         }
@@ -114083,7 +114083,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.067672837407257,
           "hits": 3386
         },
@@ -114362,7 +114362,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.660985509706703,
           "hits": 2710
         },
@@ -114644,7 +114644,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.113444747370925,
           "hits": 2738
         },
@@ -114929,7 +114929,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.498377610209425,
           "hits": 3475
         }
@@ -115214,7 +115214,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.022803208366705,
           "hits": 4238
         },
@@ -115488,7 +115488,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.693056019821482,
           "hits": 2916
         },
@@ -115771,7 +115771,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.95212164814861,
           "hits": 2603
         },
@@ -116056,7 +116056,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.919039036281958,
           "hits": 3638
         }
@@ -116342,7 +116342,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.852197982475969,
           "hits": 3601
         },
@@ -116626,7 +116626,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.557216386938035,
           "hits": 3178
         },
@@ -116911,7 +116911,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.900798395829112,
           "hits": 3341
         },
@@ -117197,7 +117197,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.484336269758523,
           "hits": 4213
         }
@@ -117485,7 +117485,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.630422624960691,
           "hits": 4297
         },
@@ -117768,7 +117768,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.844556134808384,
           "hits": 3664
         },
@@ -118054,7 +118054,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.205273667531886,
           "hits": 3402
         },
@@ -118339,7 +118339,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.334439450566611,
           "hits": 4812
         }
@@ -118627,7 +118627,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.928008162389453,
           "hits": 4962
         },
@@ -118913,7 +118913,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.692118445294248,
           "hits": 4542
         },
@@ -119199,7 +119199,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.769416163313187,
           "hits": 4306
         },
@@ -119484,7 +119484,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.519285032735208,
           "hits": 4505
         }
@@ -119770,7 +119770,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.626579429252695,
           "hits": 5867
         },
@@ -120055,7 +120055,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.537971715383604,
           "hits": 5084
         },
@@ -120341,7 +120341,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.65799424423108,
           "hits": 5849
         },
@@ -120627,7 +120627,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.268088947748117,
           "hits": 4915
         }
@@ -120915,7 +120915,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.69765275125992,
           "hits": 6314
         },
@@ -121200,7 +121200,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.063991247788671,
           "hits": 6362
         },
@@ -121485,7 +121485,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.148364390241277,
           "hits": 5756
         },
@@ -121770,7 +121770,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.068000479521283,
           "hits": 5918
         }
@@ -122057,7 +122057,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 10.458300140452623,
           "hits": 6954
         },
@@ -122341,7 +122341,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 11.329027308208204,
           "hits": 6392
         },
@@ -122626,7 +122626,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 11.815483095959783,
           "hits": 7391
         },
@@ -122910,7 +122910,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 11.796376624629845,
           "hits": 6325
         }
@@ -123189,7 +123189,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.836491657296245,
           "hits": 1018
         },
@@ -123466,7 +123466,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.3987875388843607,
           "hits": 1024
         },
@@ -123742,7 +123742,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.925580246083287,
           "hits": 1223
         },
@@ -124024,7 +124024,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.3294737231680855,
           "hits": 857
         }
@@ -124304,7 +124304,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.756105176806338,
           "hits": 1436
         },
@@ -124586,7 +124586,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.325291670346839,
           "hits": 1364
         },
@@ -124861,7 +124861,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.9271858736992864,
           "hits": 1673
         },
@@ -125140,7 +125140,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.057389511731448,
           "hits": 1818
         }
@@ -125423,7 +125423,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.327392142459948,
           "hits": 1412
         },
@@ -125704,7 +125704,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.6891975146312745,
           "hits": 1785
         },
@@ -125988,7 +125988,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.462115413971951,
           "hits": 2228
         },
@@ -126265,7 +126265,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 3.901958008714464,
           "hits": 1436
         }
@@ -126544,7 +126544,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.804819559261807,
           "hits": 1970
         },
@@ -126826,7 +126826,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.040961684386487,
           "hits": 1891
         },
@@ -127105,7 +127105,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.174654646388498,
           "hits": 1986
         },
@@ -127388,7 +127388,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.128783595482478,
           "hits": 1915
         }
@@ -127668,7 +127668,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.99507888578006,
           "hits": 2189
         },
@@ -127946,7 +127946,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.7449839009246055,
           "hits": 2108
         },
@@ -128223,7 +128223,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.2202565455137355,
           "hits": 2264
         },
@@ -128502,7 +128502,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.119178196671775,
           "hits": 1853
         }
@@ -128781,7 +128781,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.250285417816232,
           "hits": 2087
         },
@@ -129060,7 +129060,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.839861356401902,
           "hits": 1975
         },
@@ -129340,7 +129340,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.424431302786289,
           "hits": 2391
         },
@@ -129619,7 +129619,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.502623678285189,
           "hits": 2166
         }
@@ -129897,7 +129897,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.785743939753738,
           "hits": 1576
         },
@@ -130348,7 +130348,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.98146055925662,
           "hits": 2368
         },
@@ -130801,7 +130801,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.804943395891098,
           "hits": 3003
         },
@@ -131255,7 +131255,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.536416920105153,
           "hits": 2818
         },
@@ -131531,7 +131531,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.78574393976127,
           "hits": 1576
         },
@@ -131807,7 +131807,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 4.973036834218471,
           "hits": 2368
         },
@@ -132084,7 +132084,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.801389842084674,
           "hits": 3003
         },
@@ -132363,7 +132363,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.531660767004971,
           "hits": 2818
         }
@@ -132644,7 +132644,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.189504951773865,
           "hits": 2689
         },
@@ -133097,7 +133097,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.459072623686121,
           "hits": 1938
         },
@@ -133550,7 +133550,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.396036110242124,
           "hits": 2847
         },
@@ -134004,7 +134004,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.445320682639083,
           "hits": 2876
         },
@@ -134283,7 +134283,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.189504951773865,
           "hits": 2689
         },
@@ -134560,7 +134560,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.470169771047649,
           "hits": 1938
         },
@@ -134837,7 +134837,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.386783835538139,
           "hits": 2847
         },
@@ -135116,7 +135116,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.4520933922113795,
           "hits": 2876
         }
@@ -135400,7 +135400,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.726625865535409,
           "hits": 2368
         },
@@ -135677,7 +135677,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.385418891748857,
           "hits": 2825
         },
@@ -136132,7 +136132,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.93241163346956,
           "hits": 2936
         },
@@ -136412,7 +136412,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.241685845138446,
           "hits": 2508
         },
@@ -136694,7 +136694,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 5.726625865535409,
           "hits": 2368
         },
@@ -136971,7 +136971,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.389589828092151,
           "hits": 2825
         },
@@ -137251,7 +137251,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.933535843511222,
           "hits": 2936
         },
@@ -137531,7 +137531,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.251032139211247,
           "hits": 2508
         }
@@ -137808,7 +137808,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.405186478159889,
           "hits": 2420
         },
@@ -138262,7 +138262,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.371089585926274,
           "hits": 2230
         },
@@ -138714,7 +138714,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.360600041564137,
           "hits": 3447
         },
@@ -139173,7 +139173,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.194938306416078,
           "hits": 2673
         },
@@ -139448,7 +139448,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.405186478173445,
           "hits": 2420
         },
@@ -139727,7 +139727,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.363613575636131,
           "hits": 2230
         },
@@ -140004,7 +140004,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.356019294343103,
           "hits": 3449
         },
@@ -140287,7 +140287,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.218082105233494,
           "hits": 2673
         }
@@ -140570,7 +140570,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.046157875965269,
           "hits": 3082
         },
@@ -140849,7 +140849,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.589942126129619,
           "hits": 2511
         },
@@ -141127,7 +141127,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.567241966775108,
           "hits": 3438
         },
@@ -141407,7 +141407,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 6.249030725785877,
           "hits": 2366
         }
@@ -141687,7 +141687,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.853422702579169,
           "hits": 3085
         },
@@ -141968,7 +141968,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.313336938675421,
           "hits": 2708
         },
@@ -142248,7 +142248,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.999431341588387,
           "hits": 3714
         },
@@ -142528,7 +142528,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.226659397964741,
           "hits": 2500
         }
@@ -142814,7 +142814,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.947437585456819,
           "hits": 3646
         },
@@ -143094,7 +143094,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.086026797475405,
           "hits": 3260
         },
@@ -143376,7 +143376,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.382732466535893,
           "hits": 4149
         },
@@ -143657,7 +143657,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.655318290525162,
           "hits": 3174
         }
@@ -143940,7 +143940,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.265120444068435,
           "hits": 3624
         },
@@ -144219,7 +144219,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 7.901279091537246,
           "hits": 3258
         },
@@ -144501,7 +144501,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.856545564159866,
           "hits": 4978
         },
@@ -144784,7 +144784,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.25562387449264,
           "hits": 2723
         }
@@ -145068,7 +145068,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.26563380581566,
           "hits": 4000
         },
@@ -145345,7 +145345,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 8.744471976577566,
           "hits": 3314
         },
@@ -145623,7 +145623,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.948904552011713,
           "hits": 4568
         },
@@ -145905,7 +145905,7 @@
           "archetype_profile": {
             "version": 3
           },
-          "rules": "22ce103e8803",
+          "rules": "b88c01164e9a",
           "stars": 9.644396383593362,
           "hits": 4503
         }

@@ -90,6 +90,22 @@ fn open_url(url: &str, client: &str) -> std::io::Result<()> {
     ms_data::priority::launch_normal(&mut command).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
 }
 
+/// A folder or a web page in the desktop's default app.
+pub fn open_external(target: &str) {
+    let program = if paths::WINDOWS { "explorer" } else { "xdg-open" };
+    let _ = ms_data::priority::launch_normal(Command::new(program).arg(target)).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// A map's beatmap page (user 2026-12-10): lazer's own in game while it runs, where its download button works when the
+/// mirrors don't; the website otherwise (stable). Where it opened, for the message.
+pub fn open_beatmap_page(bid: i64, client: &str) -> &'static str {
+    if client == "lazer" && game_running(client) && open_url(&format!("osu://b/{bid}"), client).is_ok() {
+        return "in osu!";
+    }
+    open_external(&format!("https://osu.ppy.sh/b/{bid}"));
+    "in your browser"
+}
+
 /// Hand a file to the running client: a second process of the same exe forwards it over IPC (Program.cs), and lazer
 /// imports it. Linux lazer: the running binary itself, or Flatpak's; xdg-open only knows what's registered.
 pub fn hand_over(path: &std::path::Path, client: &str) -> Result<(), String> {

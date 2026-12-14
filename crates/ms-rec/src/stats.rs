@@ -10,7 +10,7 @@ use crate::catalog::SUPPORTED_KEYS;
 use ms_calc::py::round_digits;
 use ms_calc::val::Dict;
 use ms_data::store::{Db, Result};
-use ms_model::personal::{self, Fit, FATIGUE_ONSET};
+use ms_model::personal::{self, Fit};
 use ms_model::session::{WARMUP_MAX, WARMUP_MINUTES};
 use ms_model::predict::{ChartSession, Feats, HashMap, KeyState, PredModel, PredSession};
 use ms_model::skills;
@@ -87,7 +87,9 @@ pub struct FormSession {
 pub struct FormHistory {
     pub sessions: Vec<FormSession>,
     pub warmup: f64,
-    pub fatigue: f64,
+    pub fatigue: f64,       // points lost per hour of play past the onset
+    pub fatigue_onset: f64, // minutes of recent play before fatigue costs
+    pub fatigue_tau: f64,   // minutes: how fast played load recovers
     pub good_day: f64, // the form a good day adds to the shown level, log miss against the model (− = better): −GOOD_DAY_Z·√(day-to-day form variance)
 }
 
@@ -433,17 +435,20 @@ impl Ctx<'_> {
             // Warm-up = the live phase's rule. The fitted readiness loss can't mark it: with 10-minute cooling it stays
             // above any threshold all session, so every play read as warm-up (user 2026-11-02).
             let cold = warm_up_marks(plays.iter().map(|s| s.seconds));
-            let values: Vec<(f64, f64, bool)> = plays.iter().zip(cold).map(|(s, cold)| {
+            // fading: the play began with played load past the fitted onset (every keymode's completions, as live)
+            let tired = |start: f64| personal::fatigue_hours(self.warmup.history.iter().filter(|c| c.end <= start)
+                .map(|c| personal::tiring(c.played_seconds / 60., start - c.end, p.fatigue_tau)).sum(), p.fatigue_onset) > 0.;
+            let values: Vec<(f64, f64, bool, bool)> = plays.iter().zip(cold).map(|(s, cold)| {
                 let r = at(s);
                 let m = self.model.personal(self.feats(r), &r.chart, r.b, round_digits(r.rate, 3)).0;
-                let clock = (r.ts.unwrap_or(0.) - s.seconds - first) / 60.;
-                (clock, points(r.y_lazer - m), cold)
+                let start = r.ts.unwrap_or(0.) - s.seconds;
+                ((start - first) / 60., points(r.y_lazer - m), cold, p.fatigue > 0. && tired(start))
             }).collect();
             let n = values.len() as f64;
             let centre = values.iter().map(|v| v.1).sum::<f64>() / n;
             let spread = 0.3f64.max((values.iter().map(|v| (v.1 - centre).powi(2)).sum::<f64>() / n).sqrt());
-            let marked: Vec<(f64, f64, &'static str)> = values.iter().map(|&(clock, value, cold)| {
-                let mark = if cold { "warm-up" } else if value < centre - spread { "bad" } else if clock >= FATIGUE_ONSET && value < centre { "fading" } else if value > centre + spread { "peak" } else { "" };
+            let marked: Vec<(f64, f64, &'static str)> = values.iter().map(|&(clock, value, cold, tired)| {
+                let mark = if cold { "warm-up" } else if value < centre - spread { "bad" } else if tired && value < centre { "fading" } else if value > centre + spread { "peak" } else { "" };
                 (round_digits(clock, 1), round_digits(value, 2), mark)
             }).collect();
             FormSession { t: first, hours: marked[marked.len() - 1].0 / 60., plays: marked }
@@ -451,7 +456,7 @@ impl Ctx<'_> {
         let mean = p.amplitudes.iter().sum::<f64>() / p.amplitudes.len() as f64;
         let prior = &self.warmup.prior;
         let tau = prior.by_key.get(&keys).map_or(prior.global_variance, |b| b.0);
-        Some(FormHistory { sessions: out, warmup: -points(unit * (p.session + mean)), fatigue: -points(unit * p.fatigue), good_day: -GOOD_DAY_Z * tau.max(0.).sqrt() })
+        Some(FormHistory { sessions: out, warmup: -points(unit * (p.session + mean)), fatigue: -points(unit * p.fatigue), fatigue_onset: p.fatigue_onset, fatigue_tau: p.fatigue_tau, good_day: -GOOD_DAY_Z * tau.max(0.).sqrt() })
     }
 }
 
@@ -605,7 +610,7 @@ pub fn current(profile: &Profile, n: &Now, rec: &Engine) -> Current {
             let family = skill.map(|s| rec.c.family(s));
             row.activation = view.activation(keys, family);
             if let Some(value) = row.value {
-                let cold = if view.warm_flag { 0. } else { warmup.penalty(&rec.c, keys, skill, row.activation, 0., None, view.session_clock()) };
+                let cold = if view.warm_flag { 0. } else { warmup.penalty(&rec.c, keys, skill, row.activation, 0., None, view.session_clock(), view.fatigue(keys)) };
                 let correction = view.correction(keys, skill) + cold - if group == VIBRO { 0. } else { shown_form };
                 row.current = Some(value * (-correction / row.slope).exp());
             }

@@ -1,7 +1,7 @@
 //! recommend.Session: transient state rebuilt from the event log (attempts since the last gap or reset, their
 //! residuals, exposures), session_form's posterior, and the frozen tables the predictor reads.
 use crate::fit::solve;
-use crate::personal::{Completion, SESSION_TAU};
+use crate::personal::Completion;
 use crate::predict::{ChartSession, Consts, Feats, HashMap, KeyState, PredSession};
 use crate::warmup::{activation, session_minutes, Done, Model};
 use ms_data::store::Event;
@@ -330,6 +330,11 @@ impl Session {
         self.warmup.as_ref().map_or(0., |m| session_minutes(&self.history(m), self.now))
     }
 
+    /// The keymode's fatigue now (log error before any rate slope): warmup::Model::fatigue over this history.
+    pub fn fatigue(&self, keys: i64) -> f64 {
+        self.warmup.as_ref().map_or(0., |m| m.fatigue(keys, &self.history(m), self.now))
+    }
+
     /// session_form.posterior: robust shared and family-local session condition. One unfamiliar chart can be a model
     /// error; several independently underperformed charts can establish poor form.
     pub fn posterior(&self, keys: i64) -> Vec<f64> {
@@ -463,13 +468,14 @@ impl Session {
         let n = self.consts.families.len();
         let activation: Vec<f64> = (0..n).map(|f| self.activation(k, Some(f))).collect();
         let clock = self.session_clock();
-        let (mut penalty, mut session, mut fatigue) = (vec![0.; n], 0., 0.);
+        let (mut penalty, mut session, mut session_tau, mut fatigue) = (vec![0.; n], 0., 1., 0.);
         if let Some(m) = &self.warmup {
             penalty = (0..n).map(|f| m.family_cold(k, f, activation[f])).collect();
-            fatigue = m.fatigue(k, clock);
-            session = m.session_cold(k, clock, 0.) - fatigue;
+            fatigue = self.fatigue(k);
+            session = m.session_cold(k, clock, 0.);
+            session_tau = m.parameters(k).session_tau;
         }
-        KeyState { form: self.posterior(k), penalty, session, session_tau: SESSION_TAU, fatigue, activation, warmth: self.activation(k, None), rust: self.rust(k) }
+        KeyState { form: self.posterior(k), penalty, session, session_tau, fatigue, activation, warmth: self.activation(k, None), rust: self.rust(k) }
     }
 
     /// What moves results right now: (reason, log-error shift, positive = worse).
@@ -480,11 +486,12 @@ impl Session {
         let p = m.parameters(keys);
         let clock = self.session_clock();
         let unit = if p.log_rate { 3. } else { 1. };
-        let fatigue = m.fatigue(keys, clock) * unit;
+        let tired = self.fatigue(keys);
+        let fatigue = tired * unit;
         // warmup_penalty(keys, None): the mean family amplitude at the keymode's whole readiness.
         // Against the warmest play gets (WARM_MINUTES): what a slow curve still holds there is never played off, so it is
         // no warm-up (user 2026-11-19: "warming up" 1 h 37 min into a session; 7K curve ~15 min, readiness 2–7 min).
-        let at = |minutes: f64| m.penalty(&self.consts, keys, None, minutes, 0., Some(1.), clock) * unit;
+        let at = |minutes: f64| m.penalty(&self.consts, keys, None, minutes, 0., Some(1.), clock, tired) * unit;
         let cold = at(self.activation(keys, None)) - fatigue - (at(WARM_MINUTES) - at(f64::INFINITY));
         let form = self.correction(keys, None);
         // the readout names the biggest term on the side the total falls (user 2026-11-21: "warming up +0.0%" two hours in,

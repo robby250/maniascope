@@ -128,10 +128,11 @@ pub fn demand_of<'a>(total: &'a [f64], cj: &'a [f64], first: f64, bin: f64) -> i
     }
 }
 
-/// A chart's records at a rate with no play: what the per-note forecast reads.
-pub fn chart_records(c: &crate::chart::Chart, rate: f64) -> Result<Vec<[f32; W]>, String> {
-    let (mut shared, prm) = (crate::compute::Shared { trace: Some(Vec::new()), ..Default::default() }, crate::features::standard_params());
-    crate::compute::compute_inner(c, rate, true, &mut shared, &prm)?;
+/// A chart's records at a rate with no play: what the per-note forecast reads. `prm`: made once by the caller (made here per
+/// call, parsing difficulty.json and the forest took 15 % of the first start after an update, plan 2026-12-08 Stage 4).
+pub fn chart_records(c: &crate::chart::Chart, rate: f64, prm: &crate::params::Params) -> Result<Vec<[f32; W]>, String> {
+    let mut shared = crate::compute::Shared { trace: Some(Vec::new()), ..Default::default() };
+    crate::compute::compute_inner(c, rate, true, &mut shared, prm)?;
     let (_, trace) = shared.trace.iter().flatten().find(|x| x.0).ok_or("no trace")?;
     let cj = trace.series.keys.iter().find(|k| k.name() == "chordjack").map_or(&[][..], |&k| trace.series.get(k));
     Ok(records_of(c, rate, &trace.total, cj, prm.k.BIN, Need::ALL))

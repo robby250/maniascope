@@ -115,7 +115,9 @@ pub fn target_lines(c: &Pick, obs: &Obs, card: Option<&Card>, shown: &Shown) -> 
     let (known, correct, _) = set_check(c, obs);
     let colour = if correct { GREEN } else if known { RED } else { GREY };
     let expected = if same && c.sha.as_deref() != Some(observed.as_str()) && c.invert_of.as_deref() != Some(observed.as_str()) { "Updated chart selected".to_string() } else { format!("~{:.1}%", 100. * shown.acc(pick_acc(c, obs, card))) };
-    let first = vec![Span { text: format!("{} SET {:.2}× · {wanted}{}", if correct { "✓" } else { "→" }, c.rate, if c.invert_of.is_some() && shown.client != "stable" { " + IN" } else { "" }), bold: true, small: false, color: Some(colour) }, plain("  "), bold(expected)];
+    // Invert on: "+ IN" in place of NM (no mod would contradict it), after HT/DT
+    let mods = match (c.invert_of.is_some() && shown.client != "stable", wanted) { (true, "NM") => " + IN".to_string(), (true, m) => format!(" · {m} + IN"), (false, m) => format!(" · {m}") };
+    let first = vec![Span { text: format!("{} SET {:.2}×{mods}", if correct { "✓" } else { "→" }, c.rate), bold: true, small: false, color: Some(colour) }, plain("  "), bold(expected)];
     vec![first, pick_line(c)]
 }
 
@@ -180,11 +182,7 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
         tip.push(format!("{note}%: you haven't learned to read this map's SV yet. Accuracy rises as you replay it. An SV Skills playlist offers it at the rate for the learned map, the others at the rate for this read"));
     }
     if let Some(b) = c.beat.as_ref().filter(|_| ranked.is_none()) {
-        let score = b.score.map_or(String::new(), |t| format!("{} · ", ms_rec::engine::commas(t.max(0) as usize)));
-        // osu!mania pays a play by its mods (Half Time, No Fail, Easy…): against a top paid more, this one has to do that much better
-        let (now, then) = b.multipliers;
-        let paid = if (now - then).abs() > 1e-9 { format!(" osu!mania scores these mods ×{now:.2} and that play's ×{then:.2}.") } else { String::new() };
-        tip.push(format!("To beat: your top score on this map, {score}{:.2}% at {:.2}×. The chance is that this play's score passes it.{paid}", 100. * shown.play(&b.stats, ms_data::store::acc_lazer(&b.stats)), b.rate));
+        tip.push(format!("To beat: your top pp play on this map, {:.0}pp ({:.2}% at {:.2}×). The chance is that this play's pp passes it.", b.pp, 100. * shown.play(&b.stats, ms_data::store::acc_lazer(&b.stats)), b.rate));
     }
     match c.pp.filter(|_| c.ranked) {
         None => tip.push(c.pp_expected.map_or_else(|| "No pp: no osu! star rating for this map".into(), |v| format!("~{v:.0}pp at the expected accuracy if this map and rate gave pp"))),
@@ -365,7 +363,7 @@ mod tests {
         let on = Obs { mods: Some(vec![serde_json::json!({"acronym": "IN"})]), ..off.clone() };
         assert!(!set_check(&c, &off).1 && set_check(&c, &on).1);
         let first = line_text(&target_lines(&c, &off, None, &shown)[0]);
-        assert!(first.starts_with("→ SET 1.00× · NM + IN") && !first.contains("Updated"), "{first}");
+        assert!(first.starts_with("→ SET 1.00× + IN") && !first.contains("Updated"), "{first}");
         // stable: the written Invert chart selected is the pick, no mod
         let written = Obs { path: Some("i".repeat(64).into()), ..off.clone() };
         assert!(set_check(&c, &written).1);

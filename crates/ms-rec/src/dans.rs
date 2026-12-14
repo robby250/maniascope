@@ -542,8 +542,10 @@ mod shipped_tests {
         let at = |speed: f64, rating: f64| position(tiers("4K Vibro").unwrap(), value("4K Vibro", 0., Some(&Vibro { share: 0.1, speed, rest: 10., rating })));
         assert!(at(20.83, 5.63) < 1.5, "the burst chart reads {}", at(20.83, 5.63));
         // the dans' own speeds still count: the W course (13.3 hits/s; its song "w - DEATH! DEATH! DEATH!" rates 21.6 under
-        // 1697b93698dc, was 18.5) reads the top, and lower at the Vibro 1 speed
-        assert!(at(13.3, 21.6) > 10. && at(11.5, 21.6) < at(13.3, 21.6) - 0.5, "{} {}", at(13.3, 21.6), at(11.5, 21.6));
+        // 1697b93698dc, was 18.5) reads the top, and never higher at the Vibro 1 speed. How much lower is the fitted speed
+        // weight's (`calib dan_table`, never negative): .5 tier under 722a, ~0 since plan 2026-12-08's soft vibro membership put
+        // the speed into the vibro rating
+        assert!(at(13.3, 21.6) > 10. && at(11.5, 21.6) <= at(13.3, 21.6), "{} {}", at(13.3, 21.6), at(11.5, 21.6));
     }
 
     #[test]

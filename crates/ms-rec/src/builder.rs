@@ -9,7 +9,7 @@ use ms_data::public::Public;
 use ms_data::store::{kv_get, tracked_events, Db, Result};
 use ms_data::webmaps::{web_dir, workers, Web};
 use ms_model::choices::{ChoiceList, Choices, Forecast, Ranking};
-use ms_model::predict::{Consts, FeatStore, Feats, HashMap, PredModel, PredSession, ScoreJob, MAX_RATE, MIN_RATE};
+use ms_model::predict::{Consts, FeatStore, Feats, HashMap, PredModel, PredSession, ScoreJob, Targets, MAX_RATE, MIN_RATE};
 use ms_model::session::Session;
 use ms_model::skills;
 use serde_json::Value;
@@ -95,9 +95,18 @@ pub fn web_factor(value: f64) -> f64 {
     share / (1. - share)
 }
 
-/// The tab's displayed-accuracy target (Settings slider): 88–98 %, default 95 %.
-pub fn normalize_target(value: f64) -> f64 {
-    if value.is_finite() { value.clamp(0.88, 0.98) } else { DEFAULT_TARGET }
+/// The tab's displayed-accuracy target (Settings slider): 88–99 % (user 2026-12-10), default 95 %. A range (right-click on
+/// the slider, user 2026-12-10) gives each chart its own accuracy inside it (`Targets::for_chart`); low = high is one
+/// target. On the 0.5 pp grid. A keymode or a skill can have its own (user 2026-12-10).
+pub fn normalize_target(value: (f64, f64)) -> (f64, f64) {
+    let grid = |x: f64| if x.is_finite() { ((x * 200.).round() / 200.).clamp(0.88, 0.99) } else { DEFAULT_TARGET };
+    let (lo, hi) = (grid(value.0), grid(value.1));
+    (lo.min(hi), hi.max(lo))
+}
+
+/// A target range's middle.
+pub fn middle(range: (f64, f64)) -> f64 {
+    (range.0 + range.1) / 2.
 }
 
 /// NPS and Skills HT/DT range (user 2026-11-02: "default 0.75-1.5 … can be set to be 1.0-1.0 too in order to disable HT/DT").
@@ -125,13 +134,14 @@ pub fn level_rating(model: &PredModel, k: i64, target: f64, c: &Consts) -> f64 {
     lo.exp()
 }
 
-/// {keys: (lo, hi)} ratings that can land near the target: website charts outside are never loaded. Every NPS candidate of
-/// 2026-10-01 (4,513 website chart-rates) lay within 0.64–1.00 of the level's rating, so 0.55–1.10 loses none.
-pub fn reach(model: &PredModel, keys: &[i64], target: f64, c: &Consts) -> HashMap<i64, (f64, f64)> {
+/// {keys: (lo, hi)} ratings that can land near a target: website charts outside are never loaded. Every NPS candidate of
+/// 2026-10-01 (4,513 website chart-rates) lay within 0.64–1.00 of the level's rating, so 0.55–1.10 loses none. Every
+/// target a keymode's charts can get is inside (`Targets::span`): the maps for each are there, not only other rates.
+pub fn reach(model: &PredModel, keys: &[i64], targets: &Targets, c: &Consts) -> HashMap<i64, (f64, f64)> {
     let tenth = |x: f64| (x * 10.).round() / 10.;
     keys.iter().map(|&k| {
-        let ov = level_rating(model, k, target, c);
-        (k, (tenth(0.55 * ov), tenth(1.1 * ov)))
+        let (low, high) = targets.span(k); // a lower accuracy target puts the level at a higher rating
+        (k, (tenth(0.55 * level_rating(model, k, high, c)), tenth(1.1 * level_rating(model, k, low, c))))
     }).collect()
 }
 
@@ -193,7 +203,7 @@ pub struct Request {
     pub calc: String,
     pub predictor: String,
     pub client: String,
-    pub target: f64,
+    pub targets: Targets, // model units
     pub rates: (f64, f64), // this tab's HT/DT range
     pub keys: Vec<i64>,
     pub skills_keys: Vec<i64>,
@@ -311,7 +321,7 @@ impl Builder {
         let selected = skills::normalize(&r.selected_skills);
         let mut memo = Choices::new(order.clone(), Forecast { calc: r.calc.clone(), predictor: r.predictor.clone(), band_z: ms_model::predict::BAND_Z });
         let jobs: Vec<ScoreJob> = order.iter().map(|s| publish_job(s, &catalog[s], &r.public)).collect();
-        r.model.score_into(&mut memo, &tables, &store, &jobs, &selected, &r.tuning, r.target, r.rates, r.mode == "skills", !selected.is_empty(), r.nps_weight, ms_data::store::now())
+        r.model.score_into(&mut memo, &tables, &store, &jobs, &selected, &r.tuning, &r.targets, r.rates, r.mode == "skills", !selected.is_empty(), r.nps_weight, ms_data::store::now())
             .map_err(rusqlite::Error::InvalidParameterName)?;
         // joins the shared store: replacing it emptied another tab's loaded charts
         let mut shared = self.store.write().unwrap();
@@ -664,7 +674,7 @@ impl Builder {
         let web_mtime = std::fs::metadata(&web_path).and_then(|m| m.modified()).ok();
         // another calculator's website list (the background carry hasn't reached it yet) offers nothing: its ratings aren't ours
         let web = web_mtime.and_then(|_| Web::open(&web_path).ok()).filter(|w| w.calc == r.calc);
-        let reaches = (web_mtime.is_some() || !r.converts.is_empty() || wants_invert(r)).then(|| reach(&r.model, &allowed, r.target, &r.model.c));
+        let reaches = (web_mtime.is_some() || !r.converts.is_empty() || wants_invert(r)).then(|| reach(&r.model, &allowed, &r.targets, &r.model.c));
         let window = reaches.as_ref().map(|x| {
             let mut v: Vec<(i64, u64, u64)> = x.iter().map(|(k, (a, b))| (*k, a.to_bits(), b.to_bits())).collect();
             v.sort_unstable();
@@ -730,7 +740,7 @@ impl Builder {
         let forecast = Forecast { calc: r.calc.clone(), predictor: r.predictor.clone(), band_z: ms_model::predict::BAND_Z };
         let score = |choices: &mut Choices, shas: &[String], catalog: &HashMap<String, Arc<Inst>>, store: &FeatStore, now: f64| -> std::result::Result<(), String> {
             let jobs: Vec<ScoreJob> = shas.iter().filter_map(|s| catalog.get(s).map(|i| publish_job(s, i, &r.public))).collect();
-            r.model.score_into(choices, &tables, store, &jobs, &selected, &r.tuning, r.target, r.rates, skills_mode, !selected.is_empty(), r.nps_weight, now)
+            r.model.score_into(choices, &tables, store, &jobs, &selected, &r.tuning, &r.targets, r.rates, skills_mode, !selected.is_empty(), r.nps_weight, now)
         };
         // Deterministic per-chart order spreads unplayed coverage across collections.
         let (mut unknown, mut enrich): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -748,7 +758,7 @@ impl Builder {
             // pattern and mode interleave; all of the remaining library still receives coverage.
             let nearest = |s: &str| store.rates(s).into_iter().min_by(|a, b| (a - 1.).abs().total_cmp(&(b - 1.).abs())).unwrap_or(1.);
             let mut sorted: Vec<(f64, String)> = enrich.drain(..).map(|s| {
-                let v = r.model.initial_value(&store, &publish_job(&s, &self.catalog[&s], &r.public), nearest(&s), &tables, r.target);
+                let v = r.model.initial_value(&store, &publish_job(&s, &self.catalog[&s], &r.public), nearest(&s), &tables, r.targets.for_chart(self.catalog[&s].keys, None, &s));
                 (v.unwrap_or(0.), s)
             }).collect();
             sorted.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1005,7 +1015,7 @@ pub fn prepared_pick(prepared: &ms_model::choices::Prepared, i: usize, catalog: 
         description: c.description.clone(), family: Some(c.family.clone()), group: Some(c.group.clone()), profile: c.profile.clone(), playcount: inst.playcount, value: c.value,
         practice_skills: if mode == "skills" { skills::normalize(selected) } else { Vec::new() }, matched_skills: c.matched.clone(), practice_description: c.practice.clone(),
         f: store.feats(&c.sha, c.rate).cloned().map(Arc::new), pred: c.pred.clone(), generated_at: c.generated_at, best_rank: 100000, convert_of: inst.convert_of.clone(), source_keys: inst.source_keys,
-        source_web: inst.source_web, set_id: inst.set_id, invert_of: inst.invert_of.clone(), learning: c.learning, ..Pick::default()
+        source_web: inst.source_web, set_id: inst.set_id, invert_of: inst.invert_of.clone(), learning: c.learning, target: Some(c.target), ..Pick::default()
     })
 }
 

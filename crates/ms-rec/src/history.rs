@@ -1,6 +1,6 @@
 //! Saved results and their frozen predictions (recommend.play_history, recover_results).
 use crate::evidence::y_of;
-use crate::pp::PESSIMISM;
+use crate::pp::LEGACY_SHOWN_SHIFT;
 use ms_data::store::{acc_lazer, event_info, log_event, now, parse_stats, timestamp, tracking_allowed, Db, Result, Stats};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -185,7 +185,7 @@ pub fn play_history(db: &Db, limit: usize, outliers: bool, until: Option<f64>) -
         let number = |k: &str| info[k].as_f64();
         let z = match (number("display_mu"), number("display_sd").filter(|&s| s != 0.), number("mu"), number("sd").filter(|&s| s != 0.)) {
             (Some(m), Some(s), _, _) => Some((m - y_of(actual)) / s),
-            (_, _, Some(m), Some(s)) => Some((number("shown_mu").unwrap_or_else(|| m + PESSIMISM * number("sdm").unwrap_or(0.)) - y_of(acc)) / s),
+            (_, _, Some(m), Some(s)) => Some((number("shown_mu").unwrap_or_else(|| m + LEGACY_SHOWN_SHIFT * number("sdm").unwrap_or(0.)) - y_of(acc)) / s),
             _ => None,
         };
         let name = title.as_ref().filter(|t| !t.is_empty()).map(|ti| format!("{} - {ti} [{}]", artist.as_deref().unwrap_or(""), version.as_deref().unwrap_or("")))

@@ -208,7 +208,7 @@ fn a_retained_pick_and_its_candidate_read_from_newer_features() {
     old.why = "1.0 raw NPS · Old · expect ~95.0%".into();
     l.w.playlists.insert("nps", vec![old.clone()]);
     let stale = Choice { sha: sha, md5: old.md5.clone().unwrap(), keys: 7, rate, value: 0., installed: true, convert: false, source_web: false, playcount: -1., family: "old family".into(), group: "rice".into(),
-        nps: 1., length: 1., profile: Vec::new(), description: "Old".into(), matched: Vec::new(), practice: String::new(), acc_mid: 0.95, pred: old.pred, generated_at: 0., learning: false };
+        nps: 1., length: 1., profile: Vec::new(), description: "Old".into(), matched: Vec::new(), practice: String::new(), acc_mid: 0.95, pred: old.pred, generated_at: 0., learning: false, target: 0.96 };
     l.w.mode = "skills".into(); // nothing publishes this list: the test reads what accept left
     l.w.states.get_mut("nps").unwrap().restored = false;
     let mut p = published(&l, "nps");
@@ -329,6 +329,24 @@ fn pp_maps_mix_into_the_nps_list_only_when_on_and_stay_pp_rows() {
     assert_eq!((info["mode"].as_str(), info["purpose"].as_str()), (Some("pp"), Some("nps_mix")));
 }
 
+/// User 2026-12-12: Kairikou came at HT +5pp 74 % while NM gave +40pp 83 %; the mix should show the biggest gains past its bars.
+#[test]
+fn the_mix_takes_each_maps_biggest_gain_past_its_bars_biggest_first() {
+    let mut l = live("mixgain", 240, busy(false));
+    l.w.t_configure(Config { pp_mix: Some(PpMix { on: true, every: 2, min_gain: 0., chance: 0., ht_chance: 0. }), ..configure("nps", 1) }).unwrap();
+    let n = l.w.session().unwrap();
+    let keys = l.w.keys["nps"].clone();
+    let all = l.w.rec.as_mut().unwrap().scored(&l.w.db, &keys, &n).unwrap();
+    let rows = l.w.pp_rows("nps", &n).unwrap();
+    assert!(!rows.is_empty() && rows.windows(2).all(|w| w[0].gain >= w[1].gain), "biggest gains first");
+    let mut bids = HashSet::new();
+    for r in &rows {
+        assert!(bids.insert(r.bid), "one row per map");
+        let most = all.iter().filter(|c| c.bid == r.bid && c.ranked).map(|c| c.gain.unwrap_or(0.)).fold(0., f64::max);
+        assert_eq!(r.gain.unwrap_or(0.), most, "its rate with the biggest gain");
+    }
+}
+
 #[test]
 fn a_pp_row_in_a_skills_list_carries_the_lists_skill_selection() {
     let mut l = live("mixskills", 240, busy(false));
@@ -393,6 +411,23 @@ fn a_post_play_rebuild_waits_for_a_selection_and_yields_to_it() {
     l.w.yield_urgent(); // inside a rebuild: only the selection runs
     assert!(matches!(l.w.q.get(Duration::ZERO), Some(Task::Tracking)));
     assert!(l.w.q.get(Duration::ZERO).is_none());
+}
+
+#[test]
+fn a_selection_runs_while_an_analysis_is_still_working() {
+    let mut l = live("during", 0, busy(false));
+    let q = l.w.q.clone();
+    let taken = l.w.while_urgent(|| {
+        q.put(Task::Tracking);
+        q.put(selected(""));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !q.lanes.lock().unwrap()[0].is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        q.lanes.lock().unwrap()[0].is_empty()
+    });
+    assert!(taken, "the selection ran before the analysis ended");
+    assert!(matches!(l.w.q.get(Duration::ZERO), Some(Task::Tracking)), "other work waits for the rebuild");
 }
 
 #[test]
@@ -622,6 +657,31 @@ fn the_next_pick_is_offered_at_its_target_rate() {
     assert!(was > ms_model::predict::ACC_TOL, "the fixture's head was already on target: {was}");
     assert!(off <= ms_model::predict::ACC_TOL, "head at {:.2}× predicts {:.4}, target {target:.4} (was {:.2}×)", head.rate, head.pred.acc_mid, before.rate);
     assert_eq!(head.var, crate::catalog::rate_label(head.rate));
+}
+
+/// User 2026-12-10: each chart is scored once, at its own target: the keymode's own range (94.5–95.5 %, where the
+/// fixture's maps read at 1.0×), not the main 90 %, each row at its own draw. A second keymode gives the first its share row.
+#[test]
+fn each_row_is_listed_at_its_own_target() {
+    let mut l = live("targets", 240, busy(false));
+    let range = (0.945, 0.955);
+    l.w.acc_targets.insert("nps", (0.9, 0.9));
+    let keys = l.w.keys["nps"].clone();
+    l.w.key_targets.insert("nps", keys.iter().map(|&k| (k, range)).collect());
+    l.w.keys.get_mut("nps").unwrap().push(if keys.contains(&4) { 10 } else { 4 });
+    l.w.restored.remove("nps");
+    l.w.restore_local("nps").unwrap();
+    let shown = fresh_list(&mut l);
+    let model = l.w.rec.as_ref().unwrap().model();
+    let rows: Vec<&Pick> = shown.iter().filter(|c| c.purpose != "nps_mix" && c.purpose != "warmup" && !c.learning).collect();
+    assert!(rows.len() >= 3, "{} rows", rows.len());
+    let goals: HashSet<String> = rows.iter().map(|c| format!("{:.4}", c.target.unwrap())).collect();
+    assert!(goals.len() > 1, "a draw per chart, not one value: {goals:?}");
+    for c in rows {
+        let goal = c.target.unwrap();
+        assert!((range.0..=range.1).contains(&goal), "{goal} outside the keymode's own range");
+        assert!(model.eligible(&c.pred, goal), "{:.2}× predicts {:.4} for {goal:.4}", c.rate, c.pred.acc_mid);
+    }
 }
 
 #[test]

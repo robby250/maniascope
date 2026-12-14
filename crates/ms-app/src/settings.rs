@@ -1,7 +1,7 @@
 //! ui.json: same file and keys as ever; observed rates are never persisted.
 use ms_data::paths::config;
 use ms_model::skills;
-use ms_rec::builder::{normalize_focus, normalize_rates, normalize_target, DEFAULT_RATES, DEFAULT_TARGET};
+use ms_rec::builder::{middle, normalize_focus, normalize_rates, normalize_target, DEFAULT_RATES, DEFAULT_TARGET};
 use ms_rec::catalog::SUPPORTED_KEYS;
 use ms_rec::converts::{default_sources, Setting};
 use ms_rec::pp::PpSettings;
@@ -62,8 +62,10 @@ pub struct Ui {
     pub by_count: HashMap<String, bool>, // tab → keymode shares follow map counts (else even)
     pub key_weights: HashMap<String, BTreeMap<i64, f64>>, // tab → keymode → how much of the list (several keymodes)
     pub converts: HashMap<String, BTreeMap<i64, Setting>>, // tab → target keymode
-    pub targets: HashMap<String, f64>,
+    pub targets: HashMap<String, (f64, f64)>, // low = high: one target
     pub rates: HashMap<String, (f64, f64)>, // NPS and Skills HT/DT range
+    pub key_targets: HashMap<String, BTreeMap<i64, (f64, f64)>>, // tab → keymode → its own accuracy target (its box ticked)
+    pub skill_targets: HashMap<String, (f64, f64)>, // the Skills playlist's skills' own accuracy targets
     pub pp: PpSettings,
     pub mix: PpMix,
     pub display: Display,
@@ -130,12 +132,23 @@ fn pp_settings(v: &Value) -> PpSettings {
 }
 
 // ui.json keys a playlist owns, top-level and per tab.
-const PRESET: [&str; 11] = ["skills_keys", "practice_skills", "skill_weights", "skill_avoid", "skill_other", "skill_by_count", "skill_on_top", "skills_focus", "skills_acc_target", "skills_rates", "skills_mix"];
-const PRESET_TABS: [&str; 5] = ["web_bias", "web_weighted", "converts", "key_weights", "by_count"];
+const PRESET: [&str; 13] = ["skills_keys", "practice_skills", "skill_weights", "skill_avoid", "skill_other", "skill_by_count", "skill_on_top", "skills_focus", "skills_acc_target", "skills_acc_range", "skills_rates", "skill_acc_targets", "skills_mix"];
+const PRESET_TABS: [&str; 6] = ["web_bias", "web_weighted", "converts", "key_weights", "by_count", "key_acc_targets"];
 pub const FOCUS_OFF: f64 = -0.05; // the slider's leftmost notch
 
 fn mix_json(m: &PpMix) -> Value {
     json!({"on": m.on, "every": m.every, "min_gain": m.min_gain, "chance": m.chance, "ht_chance": m.ht_chance})
+}
+
+/// `{tab}_acc_target` (one target, a range's middle) and `{tab}_acc_range` ([low, high] while the slider is a range).
+fn acc_target(one: &Value, range: &Value) -> (f64, f64) {
+    let at = one.as_f64().unwrap_or(DEFAULT_TARGET);
+    normalize_target(range.as_array().and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))).unwrap_or((at, at)))
+}
+
+/// A [low, high] pair as a target.
+fn range(v: &Value) -> Option<(f64, f64)> {
+    v.as_array().and_then(|a| Some(normalize_target((a.first()?.as_f64()?, a.get(1)?.as_f64()?))))
 }
 
 fn pp_mix(v: &Value) -> PpMix {
@@ -269,8 +282,10 @@ impl Ui {
                 let sources = s["sources"].as_array().map_or_else(|| default_sources(target), |a| a.iter().filter_map(|x| x.as_i64()).filter(|x| SUPPORTED_KEYS.contains(x) && *x != target).collect());
                 Some((target, Setting { on: s["on"].as_bool().unwrap_or(false), sources, often: normalize_focus(s["often"].as_f64().unwrap_or(0.5)), weighted: s["weighted"].as_bool().unwrap_or(true) }))
             }).collect()))).collect(),
-            targets: ["nps", "skills"].into_iter().map(|m| (m.to_string(), normalize_target(v[format!("{m}_acc_target")].as_f64().unwrap_or(DEFAULT_TARGET)))).collect(),
+            targets: ["nps", "skills"].into_iter().map(|m| (m.to_string(), acc_target(&v[format!("{m}_acc_target")], &v[format!("{m}_acc_range")]))).collect(),
             rates: ["nps", "skills"].into_iter().map(|m| (m.to_string(), v[format!("{m}_rates")].as_array().and_then(|a| Some(normalize_rates((a.first()?.as_f64()?, a.get(1)?.as_f64()?)))).unwrap_or(DEFAULT_RATES))).collect(),
+            key_targets: ["nps", "skills"].into_iter().map(|m| (m.to_string(), v["key_acc_targets"][m].as_object().map_or_else(BTreeMap::new, |o| o.iter().filter_map(|(k, r)| Some((k.parse().ok().filter(|k| SUPPORTED_KEYS.contains(k))?, range(r)?))).collect()))).collect(),
+            skill_targets: v["skill_acc_targets"].as_object().map_or_else(HashMap::new, |o| o.iter().filter_map(|(k, r)| Some((k.clone(), range(r)?))).collect()),
             pp: pp_settings(&v["pp_settings"]), mix: pp_mix(&v["pp_mix"]),
             playlists: v["playlists"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(|p| Some((p["name"].as_str()?.to_string(), p["preset"].clone()))).collect()),
             playlist: v["playlist"].as_u64().unwrap_or(0) as usize,
@@ -320,7 +335,7 @@ impl Ui {
         let mut v = json!({"mode": "auto", "recommendation_mode": self.mode, "next_action": self.next_action, "auto_next": self.auto_next, "keep_above": self.keep_above, "overlay": self.overlay,
                "pp_keys": self.keys["pp"], "nps_keys": keys("nps"), "skills_keys": keys("skills"), "practice_skills": self.practice, "skill_weights": self.skill_weights, "skill_avoid": self.skill_avoid, "skill_other": self.skill_other, "nps_focus": self.nps_focus, "web_bias": self.web_bias,
                "web_weighted": self.web_weighted, "key_weights": self.key_weights.iter().map(|(m, t)| (m.clone(), Value::Object(t.iter().map(|(k, w)| (k.to_string(), json!(w))).collect()))).collect::<serde_json::Map<_, _>>(), "converts": self.converts.iter().map(|(m, t)| (m.clone(), Value::Object(t.iter().map(|(k, s)| (k.to_string(), json!({"on": s.on, "sources": s.sources, "often": s.often, "weighted": s.weighted}))).collect()))).collect::<serde_json::Map<_, _>>(),
-               "nps_acc_target": self.targets["nps"], "skills_acc_target": self.targets["skills"], "nps_rates": [self.rates["nps"].0, self.rates["nps"].1], "skills_rates": [self.rates["skills"].0, self.rates["skills"].1],
+               "nps_rates": [self.rates["nps"].0, self.rates["nps"].1], "skills_rates": [self.rates["skills"].0, self.rates["skills"].1],
                "pp_settings": {"min_gain": p.min_gain, "min_chance": p.min_chance, "ht": p.ht, "ht_chance": p.ht_chance, "ht_gain": p.ht_gain, "dt": p.dt, "push": p.push, "cooldown_days": p.cooldown_days, "top100": p.top100},
                "pp_mix": {"on": m.on, "every": m.every, "min_gain": m.min_gain, "chance": m.chance, "ht_chance": m.ht_chance},
                "skills_focus": self.skills_focus, "skills_mix": mix_json(&self.skills_mix), "playlist": self.playlist,
@@ -334,6 +349,14 @@ impl Ui {
         v["skill_on_top"] = json!(self.skill_on_top);
         v["cards"] = json!(true);
         v["black_bg"] = json!(self.black_bg);
+        let pair = |r: &(f64, f64)| json!([r.0, r.1]);
+        v["key_acc_targets"] = self.key_targets.iter().map(|(m, t)| (m.clone(), Value::Object(t.iter().map(|(k, r)| (k.to_string(), pair(r))).collect()))).collect::<serde_json::Map<_, _>>().into();
+        v["skill_acc_targets"] = self.skill_targets.iter().map(|(k, r)| (k.clone(), pair(r))).collect::<serde_json::Map<_, _>>().into();
+        for m in ["nps", "skills"] {
+            let (lo, hi) = self.targets[m];
+            v[format!("{m}_acc_target")] = json!(middle((lo, hi)));
+            v[format!("{m}_acc_range")] = if lo < hi { json!([lo, hi]) } else { Value::Null };
+        }
         v
     }
 
@@ -357,14 +380,14 @@ mod tests {
     #[test]
     fn a_python_ui_file_keeps_its_choices_through_a_round_trip() {
         let old = json!({"mode": "manual", "recommendation_mode": "skills", "pp_keys": [4, 7], "nps_keys": [7], "skills_keys": null, "practice_skills": ["!ln/release", "chordstream"], "skill_weights": {"chordstream": 2.0},
-                         "nps_focus": 0.25, "web_bias": {"nps": 0.1, "skills": 0.9}, "nps_acc_target": 0.93, "pp_settings": {"min_gain": 2.0, "ht": false}, "pp_mix": {"on": true, "every": 3}, "display": {"nps": false, "skills": 5}, "rate": 1.05, "w": 500, "h": 300, "pos": [10.0, 20.0], "recs_open": true});
+                         "nps_focus": 0.25, "web_bias": {"nps": 0.1, "skills": 0.9}, "nps_acc_target": 0.93, "pp_settings": {"min_gain": 2.0, "ht": false}, "pp_mix": {"on": true, "every": 3}, "key_acc_targets": {"nps": {"7": [0.97, 0.97]}, "skills": {}}, "skill_acc_targets": {"jack": [0.92, 0.94]}, "skills_acc_range": [0.97, 0.99], "display": {"nps": false, "skills": 5}, "rate": 1.05, "w": 500, "h": 300, "pos": [10.0, 20.0], "recs_open": true});
         let ui = Ui::from_json(&old);
         assert_eq!(ui.keys["pp"], [4, 7]);
         assert!(ui.keys_auto.contains("skills") && !ui.keys_auto.contains("nps"));
         assert!(!ui.pp.ht && ui.mix.on && !ui.display.nps);
         let back = ui.to_json();
         assert_eq!((back["mode"].as_str(), back["next_action"].as_str()), (Some("auto"), Some("auto")));
-        for k in ["recommendation_mode", "pp_keys", "skills_keys", "practice_skills", "skill_weights", "nps_focus", "recs_open", "pos"] {
+        for k in ["recommendation_mode", "pp_keys", "skills_keys", "practice_skills", "skill_weights", "nps_focus", "key_acc_targets", "skill_acc_targets", "skills_acc_range", "recs_open", "pos"] {
             assert_eq!(back[k], old[k], "{k}");
         }
         assert_eq!(Ui::from_json(&back).to_json(), back);
@@ -382,7 +405,7 @@ mod tests {
         ui.keys.insert("skills".into(), vec![7]);
         ui.skills_focus = FOCUS_OFF;
         ui.open_playlist(0);
-        assert_eq!((ui.practice.clone(), ui.keys["skills"].clone(), ui.targets["skills"]), (vec!["chordjack".to_string()], vec![10], 0.9));
+        assert_eq!((ui.practice.clone(), ui.keys["skills"].clone(), ui.targets["skills"]), (vec!["chordjack".to_string()], vec![10], (0.9, 0.9)));
         assert_eq!(ui.web_bias["nps"], 0.2, "the NPS tab is not part of a preset");
         ui.open_playlist(1);
         assert_eq!((ui.practice.clone(), ui.keys["skills"].clone(), ui.skills_focus), (vec!["ln".to_string()], vec![7], FOCUS_OFF));

@@ -266,7 +266,7 @@ impl App {
         let s = &self.s;
         self.q.put(Task::Configure(Box::new(Config {
             mode: s.mode.clone(), keys: s.keys.clone(), action: s.next_action.clone(), revision: self.revision, practice_skills: Some(s.practice.clone()), nps_focus: Some(s.nps_focus),
-            acc_targets: s.targets.clone(), rates: s.rates.clone(), web_bias: s.web_bias.clone(), web_weighted: s.web_weighted.clone(), key_weights: s.key_weights.clone(), by_count: s.by_count.clone(), converts: s.converts.clone(), pp_settings: Some(s.pp.clone()), pp_mix: Some(s.mix.clone()), skills_focus: Some(s.skills_focus), skills_mix: Some(s.skills_mix.clone()), skill_weights: Some(s.skill_weights.clone()), skill_tuning: Some(s.skill_tuning()),
+            acc_targets: s.targets.clone(), rates: s.rates.clone(), key_targets: s.key_targets.clone(), skill_targets: Some(s.skill_targets.clone()), web_bias: s.web_bias.clone(), web_weighted: s.web_weighted.clone(), key_weights: s.key_weights.clone(), by_count: s.by_count.clone(), converts: s.converts.clone(), pp_settings: Some(s.pp.clone()), pp_mix: Some(s.mix.clone()), skills_focus: Some(s.skills_focus), skills_mix: Some(s.skills_mix.clone()), skill_weights: Some(s.skill_weights.clone()), skill_tuning: Some(s.skill_tuning()),
         })));
         self.request_save();
     }
@@ -746,10 +746,9 @@ impl App {
 mod ui_tests;
 
 /// A web page or folder in the desktop's default app.
-pub fn open_external(target: &str) {
-    let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let _ = ms_data::priority::launch_normal(std::process::Command::new(program).arg(target)).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
-}
+pub use ms_rec::navigation::open_external;
+
+pub const BEATMAP_PAGE_TIP: &str = "lazer: its page in osu!, where you can download it. stable: the website.";
 
 impl App {
     /// Text to the clipboard, and "Copied" in the main window's footer for 2 s.

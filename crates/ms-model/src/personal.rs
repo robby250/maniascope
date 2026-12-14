@@ -362,6 +362,8 @@ fn chart_blocks(rows: &[Row], chart: &[usize], charts: usize, u: &[f64], ids: &[
     }
     let mut out = vec![Vec::new(); charts];
     for (g, (c, rate, _)) in order.iter().enumerate() {
+        // Half-life searched 2026-12-14 (walk-forward audit, 2,412 plays, months 1/3/6/12/24/∞): vertex ≈ 13 months,
+        // flat 6–∞ (within 1 SE of 12); 3 +.007 ± .005 pp, 1 +.013 ± .006 pp worse. Aegleseeker's high forecast isn't recency.
         let weight = 0.5f64.powf((now - recent[g]).max(0.) / 12.)
             * if public[g] == count[g] { 0.5 } else { 1. } * if rd[g] { 0.35 } else { 1. };
         out[*c].push((f64::from_bits(*rate), sum[g] / count[g] as f64, weight, count[g] as f64));
@@ -665,8 +667,44 @@ pub const COOLING: f64 = 600.;
 pub const TAUS: [f64; 6] = [0.5, 1., 2., 4., 8., 16.];
 /// −ln .90
 pub const CAPACITY_PRIOR: f64 = 0.10536051565782628;
-pub const SESSION_TAU: f64 = 8.; // minutes of clock time since the session's first map
-pub const FATIGUE_ONSET: f64 = 120.; // minutes; the user feels it at 2–3 h and the fit needs only its slope
+/// The session-long warm-up decays over clock time since the session's first map; its τ (minutes) is searched per player on the
+/// warm-up fit's DEV sessions (`warm_modes`). Own walk-forward 2026-12-12 with the hand-set 8: misses 0–15 minutes in still
+/// +.03 log error over the mean, and an extra clock curve fit best at τ 15 (t 2.0).
+pub const SESSION_TAUS: [f64; 5] = [4., 8., 15., 30., 60.];
+/// Session fatigue is a state (user 2026-12-12: "how much break between plays and how much fatigue is restored when
+/// waiting"): each completion adds its minutes, which decay with τ over the time since it ended, and the loss grows with
+/// that load past an onset. τ and the onset are searched per player on the warm-up fit's DEV sessions (`warm_modes`);
+/// these are the search grid. Own walk-forward residuals 2026-12-12: load past ~1 h of play t 5.6, the clock hinge then t −.6.
+pub const FATIGUE_TAUS: [f64; 6] = [60., 120., 240., 480., 960., 1920.]; // minutes
+pub const FATIGUE_ONSETS: [f64; 5] = [0., 30., 60., 90., 120.]; // minutes of load
+
+/// Minutes of play that ended `ago` seconds back and still tire, with recovery τ in minutes.
+pub fn tiring(minutes: f64, ago: f64, tau: f64) -> f64 {
+    minutes * (-ago.max(0.) / 60. / tau).exp()
+}
+
+/// The fatigue column: hours of load past the onset.
+pub fn fatigue_hours(load: f64, onset: f64) -> f64 {
+    (load - onset).max(0.) / 60.
+}
+
+/// Each step's fatigue load (minutes) at its start: every keymode's completions that ended by then (steps in timeline
+/// order, so by end), one sweep in start order with the sum decayed between events.
+pub fn loads(steps: &[Step], rows: &[Row], tau: f64) -> Vec<f64> {
+    let mut starts: Vec<(f64, usize)> = steps.iter().enumerate().map(|(j, s)| (rows[s.row].ts - s.seconds, j)).collect();
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = vec![0.; steps.len()];
+    let (mut sum, mut at, mut i) = (0., 0., 0);
+    for (start, j) in starts {
+        while i < steps.len() && rows[steps[i].row].ts <= start {
+            let end = rows[steps[i].row].ts;
+            sum = tiring(sum, end - at, tau) + steps[i].seconds / 60.;
+            (at, i) = (end, i + 1);
+        }
+        out[j] = tiring(sum, start - at, tau);
+    }
+    out
+}
 
 /// warmup.transfer between FAMILIES names.
 pub fn transfer(a: &str, b: &str) -> f64 {
@@ -737,12 +775,12 @@ struct Design {
     family: Vec<usize>,
     y: Vec<f64>,
     exposure: Vec<Vec<f64>>, // per tau
-    session_cold: Vec<f64>,  // exposure to the session-long warm-up
-    fatigue: Vec<f64>,       // hours past the fatigue onset
+    session_cold: Vec<Vec<f64>>, // per SESSION_TAUS: exposure to the session-long warm-up
+    fatigue: Vec<Vec<f64>>,  // per (FATIGUE_TAUS × FATIGUE_ONSETS) point: hours of load past the onset
 }
 
 impl Design {
-    fn new(c: &Consts, rows: &[Row], feats: &[Feats], steps: &[Step], taus: &[f64], session_tau: f64, onset: f64) -> Design {
+    fn new(c: &Consts, rows: &[Row], feats: &[Feats], steps: &[Step], taus: &[f64]) -> Design {
         let members: Vec<Vec<usize>> = c.families.iter().map(|fam| {
             c.members.iter().find(|(k, _)| k == fam).map_or(Vec::new(), |(_, m)| m.iter().filter_map(|x| c.idx.get(x).copied()).collect())
         }).collect();
@@ -768,8 +806,11 @@ impl Design {
             family: steps.iter().map(|s| s.family).collect(),
             y: steps.iter().map(|s| rows[s.row].y - rows[s.row].base).collect(),
             exposure: taus.iter().map(|&tau| steps.iter().map(|s| exposure(s.minutes, s.d, tau)).collect()).collect(),
-            session_cold: steps.iter().map(|s| exposure(s.clock, s.d, session_tau)).collect(),
-            fatigue: steps.iter().map(|s| (s.clock - onset).max(0.) / 60.).collect(),
+            session_cold: SESSION_TAUS.iter().map(|&tau| steps.iter().map(|s| exposure(s.clock, s.d, tau)).collect()).collect(),
+            fatigue: FATIGUE_TAUS.iter().flat_map(|&tau| {
+                let load = loads(steps, rows, tau);
+                FATIGUE_ONSETS.iter().map(move |&onset| load.iter().map(|&l| fatigue_hours(l, onset)).collect())
+            }).collect(),
         }
     }
 }
@@ -795,7 +836,7 @@ struct WarmFit {
 }
 
 /// warmup._fit: small mixed ridge model of completions `ix`; nuisance effects are never exposed as ability.
-fn warm_fit(d: &Design, slope: &[f64], speed: bool, ix: &[usize], tau: usize, use_cold: bool, capacity_prior: f64) -> WarmFit {
+fn warm_fit(d: &Design, slope: &[f64], speed: bool, ix: &[usize], tau: usize, sess: usize, fat: usize, use_cold: bool, capacity_prior: f64) -> WarmFit {
     let (n, g, nz) = (ix.len(), d.g, d.nz);
     // The last column is the session-long warm-up: same-chart replays stay worse for about six plays, far past
     // the readiness curve, and it is clock time so 7K warms up a 4K map played later in the session.
@@ -809,8 +850,8 @@ fn warm_fit(d: &Design, slope: &[f64], speed: bool, ix: &[usize], tau: usize, us
         x[r * p..r * p + nz].copy_from_slice(&d.z[i * nz..(i + 1) * nz]);
         if use_cold {
             x[r * p + nz + d.family[i]] = d.exposure[tau][i] * slope[i];
-            x[r * p + nz + g] = d.session_cold[i] * slope[i];
-            x[r * p + nz + g + 1] = d.fatigue[i] * slope[i];
+            x[r * p + nz + g] = d.session_cold[sess][i] * slope[i];
+            x[r * p + nz + g + 1] = d.fatigue[fat][i] * slope[i];
         }
     }
     let y: Vec<f64> = ix.iter().map(|&i| d.y[i]).collect();
@@ -868,13 +909,13 @@ impl Stats {
 }
 
 /// warmup._evaluate
-fn evaluate(fit: &WarmFit, d: &Design, slope: &[f64], ix: &[usize], tau: usize) -> Stats {
+fn evaluate(fit: &WarmFit, d: &Design, slope: &[f64], ix: &[usize], tau: usize, sess: usize, fat: usize) -> Stats {
     let (mut sq, mut cold, mut cold_n) = (0., 0., 0);
     for &i in ix {
         let month = interp(d.t[i], &fit.months, &fit.month_effect);
         let chart = fit.charts.binary_search(&d.chart[i]).map_or(0., |at| fit.chart_effect[at]); // unseen: no effect
         let theta: f64 = d.z[i * d.nz..(i + 1) * d.nz].iter().zip(&fit.theta).map(|(a, b)| a * b).sum();
-        let error = d.y[i] - (theta + month + chart + (fit.amplitudes[d.family[i]] * d.exposure[tau][i] + fit.session * d.session_cold[i] + fit.fatigue * d.fatigue[i]) * slope[i]);
+        let error = d.y[i] - (theta + month + chart + (fit.amplitudes[d.family[i]] * d.exposure[tau][i] + fit.session * d.session_cold[sess][i] + fit.fatigue * d.fatigue[fat][i]) * slope[i]);
         sq += error * error;
         if d.activation[i] < 1. {
             cold += error * error;
@@ -890,6 +931,9 @@ struct ModeFit {
     amplitudes: Vec<f64>,
     session: f64,
     fatigue: f64,
+    session_tau: f64,
+    fatigue_tau: f64,
+    fatigue_onset: f64,
     sessions: usize,
     obs: Vec<usize>,
     cold_rows: usize,
@@ -899,12 +943,13 @@ struct ModeFit {
 }
 
 /// warmup.fit's per-keymode loop: decay chosen on earlier sessions only (a late-session holdout is diagnostic,
-/// not a fitting target), then the final fit on every completion.
+/// not a fitting target), then the final fit on every completion. The session warm-up's clock decay and fatigue are the
+/// body's, so each is one choice per player: the point whose keymodes' DEV objectives (each at its best readiness decay) sum lowest.
 fn warm_modes(d: &Design, slope: &[f64], speed: bool, taus: &[f64], capacity_prior: f64) -> Vec<ModeFit> {
     let mut keys = d.keys.clone();
     keys.sort_unstable();
     keys.dedup();
-    keys.into_iter().filter_map(|k| {
+    let modes: Vec<(i64, Vec<usize>, usize, Vec<usize>, Vec<usize>)> = keys.into_iter().filter_map(|k| {
         let obs: Vec<usize> = (0..d.keys.len()).filter(|&i| d.keys[i] == k).collect();
         let (sessions, _) = unique(&obs.iter().map(|&i| d.session[i]).collect::<Vec<_>>());
         if obs.len() < 100 || sessions.len() < 25 {
@@ -913,19 +958,49 @@ fn warm_modes(d: &Design, slope: &[f64], speed: bool, taus: &[f64], capacity_pri
         let cut = sessions[1usize.max((sessions.len() as f64 * 0.7) as usize)];
         let train: Vec<usize> = obs.iter().copied().filter(|&i| d.session[i] < cut).collect();
         let dev: Vec<usize> = obs.iter().copied().filter(|&i| d.session[i] >= cut).collect();
-        let mut best: Option<(f64, usize, Stats)> = None;
+        Some((k, obs, sessions.len(), train, dev))
+    }).collect();
+    let best_tau = |train: &[usize], dev: &[usize], sess: usize, fat: usize| -> usize {
+        let mut best: Option<(f64, usize)> = None;
         for t in 0..taus.len() {
-            let stats = evaluate(&warm_fit(d, slope, speed, &train, t, true, capacity_prior), d, slope, &dev, t);
+            let stats = evaluate(&warm_fit(d, slope, speed, train, t, sess, fat, true, capacity_prior), d, slope, dev, t, sess, fat);
             if best.is_none_or(|b| stats.objective() < b.0) {
-                best = Some((stats.objective(), t, stats));
+                best = Some((stats.objective(), t));
             }
         }
-        let (_, t, dev_stats) = best.unwrap();
-        let no_cold = evaluate(&warm_fit(d, slope, speed, &train, t, false, capacity_prior), d, slope, &dev, t);
-        let last = warm_fit(d, slope, speed, &obs, t, true, capacity_prior);
-        let adjust = obs.iter().map(|&i| (last.amplitudes[d.family[i]] * d.exposure[t][i] + last.session * d.session_cold[i] + last.fatigue * d.fatigue[i]) * slope[i]).collect();
-        Some(ModeFit { keys: k, tau: taus[t], sessions: sessions.len(), cold_rows: obs.iter().filter(|&&i| d.activation[i] < 1.).count(),
-                       amplitudes: last.amplitudes, session: last.session, fatigue: last.fatigue, obs, dev: dev_stats, no_cold, adjust })
+        best.unwrap().1
+    };
+    // readiness decays in minutes, the session warm-up over the clock and fatigue over hours: each keymode's readiness decay is
+    // chosen at the grids' middle points, then the session decay and fatigue point with it
+    let (mid_session, mid_fatigue) = (d.session_cold.len() / 2, d.fatigue.len() / 2);
+    let taus_at: Vec<usize> = modes.iter().map(|(_, _, _, train, dev)| best_tau(train, dev, mid_session, mid_fatigue)).collect();
+    // the point whose keymodes' DEV objectives, weighted by DEV size, sum lowest
+    let best_point = |points: Vec<(usize, usize)>| {
+        ms_calc::background::background_map(&points, ms_data::store::carry_threads(), |&(sess, fat)| {
+            let picks: Vec<(usize, Stats)> = modes.iter().zip(&taus_at).map(|((_, _, _, train, dev), &t)| {
+                (t, evaluate(&warm_fit(d, slope, speed, train, t, sess, fat, true, capacity_prior), d, slope, dev, t, sess, fat))
+            }).collect();
+            Ok((picks.iter().zip(&modes).map(|(p, m)| p.1.objective() * m.4.len() as f64).sum::<f64>(), (sess, fat), picks))
+        }).into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    // the session decay and the fatigue point overlap over the first hours: each is re-chosen at the other's pick until neither moves
+    let (mut sess, mut fat, mut picks) = (usize::MAX, mid_fatigue, Vec::new());
+    for _ in 0..4 {
+        let Some((_, (s, _), _)) = best_point((0..d.session_cold.len()).map(|s| (s, fat)).collect()) else { return Vec::new() };
+        let Some((_, (_, f), p)) = best_point((0..d.fatigue.len()).map(|f| (s, f)).collect()) else { return Vec::new() };
+        let settled = s == sess && f == fat;
+        (sess, fat, picks) = (s, f, p);
+        if settled {
+            break;
+        }
+    }
+    modes.into_iter().zip(picks).map(|((k, obs, sessions, train, dev), (t, dev_stats))| {
+        let no_cold = evaluate(&warm_fit(d, slope, speed, &train, t, sess, fat, false, capacity_prior), d, slope, &dev, t, sess, fat);
+        let last = warm_fit(d, slope, speed, &obs, t, sess, fat, true, capacity_prior);
+        let adjust = obs.iter().map(|&i| (last.amplitudes[d.family[i]] * d.exposure[t][i] + last.session * d.session_cold[sess][i] + last.fatigue * d.fatigue[fat][i]) * slope[i]).collect();
+        ModeFit { keys: k, tau: taus[t], sessions, cold_rows: obs.iter().filter(|&&i| d.activation[i] < 1.).count(), session_tau: SESSION_TAUS[sess],
+                  fatigue_tau: FATIGUE_TAUS[fat / FATIGUE_ONSETS.len()], fatigue_onset: FATIGUE_ONSETS[fat % FATIGUE_ONSETS.len()],
+                  amplitudes: last.amplitudes, session: last.session, fatigue: last.fatigue, obs, dev: dev_stats, no_cold, adjust }
     }).collect()
 }
 
@@ -937,7 +1012,10 @@ pub struct WarmReport {
     pub cold_rows: usize,
     pub selected_tau: f64,
     pub session_amplitude: f64,
+    pub session_tau: f64, // minutes of clock time
     pub fatigue_per_hour: f64,
+    pub fatigue_tau: f64,   // minutes: recovery of played load
+    pub fatigue_onset: f64, // minutes of load before it costs
     pub dev: Stats,
     pub no_cold_dev: Stats,
     pub amplitudes: Vec<f64>, // per FAMILIES
@@ -1065,7 +1143,7 @@ fn fit_rust(rows: &[Row], feats: &[Feats], resid: &[f64], w: &[f64]) -> Rust {
 /// a keymode only when its own earlier-session DEV check wins: sparse modes must not inherit a large rate deficit.
 fn warmup_models(c: &Consts, rows: &[Row], feats: &[Feats], args: &WarmupArgs) -> (WarmModels, HashMap<Best, f64>) {
     let steps = steps(c, rows, feats, &args.transfer, GAP, COOLING);
-    let d = Design::new(c, rows, feats, &steps, &TAUS, SESSION_TAU, FATIGUE_ONSET);
+    let d = Design::new(c, rows, feats, &steps, &TAUS);
     let speed: Vec<f64> = steps.iter().map(|s| {
         let f = &feats[rows[s.row].f];
         args.slopes.physical(f, &c.family_weights(f))
@@ -1073,10 +1151,11 @@ fn warmup_models(c: &Consts, rows: &[Row], feats: &[Feats], args: &WarmupArgs) -
     let ones = vec![1.; steps.len()];
     let baseline = warm_modes(&d, &ones, false, &TAUS, CAPACITY_PRIOR);
     let fitted = warm_modes(&d, &speed, true, &TAUS, CAPACITY_PRIOR);
-    let mode = |m: &ModeFit, log_rate: bool| Mode { tau: m.tau, log_rate, amplitudes: m.amplitudes.clone(), session: m.session, fatigue: m.fatigue };
+    let mode = |m: &ModeFit, log_rate: bool| Mode { tau: m.tau, log_rate, amplitudes: m.amplitudes.clone(), session: m.session, session_tau: m.session_tau, fatigue: m.fatigue,
+                                                    fatigue_tau: m.fatigue_tau, fatigue_onset: m.fatigue_onset };
     let report = |m: &ModeFit, log_rate: bool| WarmReport {
-        sessions: m.sessions, completed_rows: m.obs.len(), cold_rows: m.cold_rows, selected_tau: m.tau, session_amplitude: m.session,
-        fatigue_per_hour: m.fatigue, dev: m.dev, no_cold_dev: m.no_cold, amplitudes: m.amplitudes.clone(), log_rate,
+        sessions: m.sessions, completed_rows: m.obs.len(), cold_rows: m.cold_rows, selected_tau: m.tau, session_amplitude: m.session, session_tau: m.session_tau,
+        fatigue_per_hour: m.fatigue, fatigue_tau: m.fatigue_tau, fatigue_onset: m.fatigue_onset, dev: m.dev, no_cold_dev: m.no_cold, amplitudes: m.amplitudes.clone(), log_rate,
         cold_capacity: Vec::new(), rate_response_accepted: None, constant_response_dev: None,
     };
     let mut out = WarmModels::default();
@@ -1179,7 +1258,6 @@ pub struct Fit {
     pub far: HashMap<i64, (f64, f64)>, // keys → (centre, slope) on the chart's curve over ability (`note_far`)
     pub centre: HashMap<i64, f64>, // the own plays' usual ln loss on the model scale (recency-weighted): `PredModel::blend` stretches about it
     pub recent: HashMap<i64, (Vec<f64>, Vec<f64>, Vec<f64>)>,
-    pub ptree: Vec<ms_calc::forest::Tree>, // W6 personal trees (`personal_trees`), empty when off or when cross-validation keeps none
     pub session_validation: SessionReport,
     pub aff: HashMap<String, (f64, f64)>,
     pub rate_aff: HashMap<String, Vec<(f64, f64, f64)>>,
@@ -1216,66 +1294,6 @@ fn steepness(lr: &[f64], u: &[f64], w: &[f64], ridge: f64) -> Option<(f64, f64)>
     let centre = lr.iter().zip(w).map(|(l, x)| x * l).sum::<f64>() / sw;
     let (sxy, sxx) = lr.iter().zip(u).zip(w).fold((0., 0.), |(a, b), ((l, u), x)| (a + x * (l - centre) * u, b + x * (l - centre).powi(2)));
     Some((centre, sxy / (sxx + ridge * sw)))
-}
-
-/// W6 personal (plan 2026-12-02): boosted trees on what the level, steepness, shape and recent form leave (`u`, cleaned in
-/// place), over the population trees' inputs with the keymode appended (`Consts::tree_inputs`, the runtime's
-/// `PredModel::ptree_shift`), pooled over the keymodes with at least MS_PTREE_MIN rows. The tree count is chosen on the
-/// latest quarter of the rows held out (fit on the earlier ones); none when no count beats 0. MS_PTREE = the most
-/// trees (unset/0 = off), MS_PTREE_DEPTH / _LR / _LEAF their shape.
-fn ptree_env() -> Option<(crate::forest_fit::Opts, usize)> {
-    let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
-    let most = env("MS_PTREE", 0.) as usize;
-    let d = crate::forest_fit::Opts::default();
-    (most > 0).then(|| (crate::forest_fit::Opts { trees: most, depth: env("MS_PTREE_DEPTH", 3.) as usize, learn: env("MS_PTREE_LR", 0.05), min_leaf: env("MS_PTREE_LEAF", 0.02), subsample: 1., ..d },
-                        env("MS_PTREE_MIN", 200.) as usize))
-}
-
-fn personal_trees(c: &Consts, rows: &[Row], feats: &[Feats], levels: &HashMap<i64, f64>, u: &mut [f64], w: &[f64], cfg: Option<(crate::forest_fit::Opts, usize)>) -> Vec<ms_calc::forest::Tree> {
-    let Some((opts, min)) = cfg else { return Vec::new() };
-    let most = opts.trees;
-    let mut count: HashMap<i64, usize> = HashMap::default();
-    rows.iter().for_each(|r| *count.entry(r.keys).or_insert(0) += 1);
-    let s: Vec<usize> = (0..rows.len()).filter(|&i| count[&rows[i].keys] >= min && levels.contains_key(&rows[i].keys)).collect();
-    if s.is_empty() {
-        return Vec::new();
-    }
-    let x: Vec<Vec<f64>> = s.iter().map(|&i| {
-        let mut x = c.tree_inputs(&feats[rows[i].f], levels[&rows[i].keys]);
-        x.push(rows[i].keys as f64);
-        x
-    }).collect();
-    let y: Vec<f64> = s.iter().map(|&i| u[i]).collect();
-    let ws: Vec<f64> = s.iter().map(|&i| w[i]).collect();
-    // held out: the latest HOLD share of the rows, as the forecast is used (alternating play days kept neighbouring days' form
-    // on both sides: the day-fold CV chose 80–280 trees at 3–6 % lower held-out loss and the walk-forward audit stayed neutral)
-    const HOLD: f64 = 0.25;
-    let mut ts: Vec<f64> = s.iter().map(|&i| rows[i].t).collect();
-    ts.sort_by(f64::total_cmp);
-    let cut = ts[((1. - HOLD) * ts.len() as f64) as usize];
-    let late: Vec<bool> = s.iter().map(|&i| rows[i].t >= cut).collect();
-    let ones = vec![1.; s.len()];
-    let fit = |w: &[f64], o: &crate::forest_fit::Opts| crate::forest_fit::boost(&x, w, &ones, &|p: &[f64]| y.iter().zip(p).map(|(y, p)| y - p).collect(), o, &std::sync::Arc::new(Vec::new()));
-    let mut loss = vec![0.; most + 1];
-    let trees = fit(&ws.iter().zip(&late).map(|(w, &l)| if l { 0. } else { *w }).collect::<Vec<_>>(), &opts);
-    for j in (0..s.len()).filter(|&j| late[j]) {
-        let mut acc = 0.;
-        for (t, l) in loss.iter_mut().enumerate() {
-            if t > 0 {
-                acc += trees.get(t - 1).map_or(0., |tr| tr.eval(&x[j]));
-            }
-            *l += ws[j] * (y[j] - acc).powi(2);
-        }
-    }
-    let best = (0..=most).min_by(|&a, &b| loss[a].total_cmp(&loss[b])).unwrap_or(0);
-    if best == 0 {
-        return Vec::new();
-    }
-    let trees = fit(&ws, &crate::forest_fit::Opts { trees: best, ..opts });
-    for (j, &i) in s.iter().enumerate() {
-        u[i] -= trees.iter().map(|t| t.eval(&x[j])).sum::<f64>();
-    }
-    trees
 }
 
 /// recommend.Personal.__init__ on the kept evidence rows.
@@ -1450,7 +1468,6 @@ pub fn personal_fit(c: &Consts, mut rows: Vec<Row>, feats: &[Feats], now: f64, l
         out.recent.insert(k, (rm, rs, fit.beta));
     }
 
-    out.ptree = personal_trees(c, &rows, feats, levels, &mut u, &(0..n).map(|i| w[i] * w_rec[i]).collect::<Vec<_>>(), ptree_env());
 
     // Historical session condition is not a permanent property of a chart: the target chart is left out of
     // its own context, and retries in one session are one block of affinity evidence.
@@ -1538,32 +1555,6 @@ mod tests {
     fn row(chart: &str, rate: f64, ts: f64, rd: bool) -> Row {
         Row { keys: 7, y: 0., base: 0., t: 300., ts, public: false, local: true, rd, completed: true, chart: chart.into(),
               rate, rate3: round_digits(rate, 3), best: Best::None, family: chart.into(), f: 0 }
-    }
-
-    #[test]
-    fn personal_trees_find_a_planted_interaction_and_keep_none_on_noise() {
-        let c = Consts::standard();
-        let feats: Vec<Feats> = [("chordjack", 5.), ("chordjack", 7.5), ("stream", 5.), ("stream", 7.5)].iter().map(|&(skill, stars)| {
-            let mut f = Feats::bare(7, stars, 8., &c);
-            f.sk[c.idx[skill]] = 1.;
-            f
-        }).collect();
-        let levels: HashMap<i64, f64> = [(7, 6f64.ln())].into_iter().collect();
-        let mut seed = 3u64;
-        let mut noise = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.1 };
-        let rows: Vec<Row> = (0..480).map(|i| Row { t: 299. + (i / 12) as f64 / 30.4375, f: i % 4, ..row("x", 1., 0., false) }).collect();
-        let cfg = || Some((crate::forest_fit::Opts { trees: 200, depth: 3, learn: 0.05, min_leaf: 0.02, subsample: 1., ..Default::default() }, 200));
-        // hard chordjack plays sit .3 under what the linear terms leave; every other chart is noise
-        let mut u: Vec<f64> = rows.iter().map(|r| if r.f == 1 { -0.3 } else { 0. } + noise()).collect();
-        let trees = personal_trees(&c, &rows, &feats, &levels, &mut u, &vec![1.; rows.len()], cfg());
-        let shift = |f: &Feats| { let mut x = c.tree_inputs(f, levels[&7]); x.push(7.); trees.iter().map(|t| t.eval(&x)).sum::<f64>() };
-        assert!(shift(&feats[1]) < -0.2, "planted {}", shift(&feats[1]));
-        assert!([0, 2, 3].iter().all(|&j| shift(&feats[j]).abs() < 0.08), "{:?}", (0..4).map(|j| shift(&feats[j])).collect::<Vec<_>>());
-        let mut flat: Vec<f64> = rows.iter().map(|_| noise()).collect();
-        let kept = personal_trees(&c, &rows, &feats, &levels, &mut flat, &vec![1.; rows.len()], cfg());
-        let on_noise: Vec<f64> = (0..4).map(|j| { let mut x = c.tree_inputs(&feats[j], levels[&7]); x.push(7.); kept.iter().map(|t| t.eval(&x)).sum::<f64>() }).collect();
-        assert!(on_noise.iter().all(|s| s.abs() < 0.01), "noise moved a chart: {on_noise:?} ({} trees)", kept.len());
-        assert!(personal_trees(&c, &rows, &feats, &levels, &mut u.clone(), &vec![1.; rows.len()], None).is_empty(), "off");
     }
 
     #[test]

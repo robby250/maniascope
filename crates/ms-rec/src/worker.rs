@@ -6,7 +6,7 @@ use crate::engine::{forecast_chart, hashes, refit, Card, Engine, Now, Refit, CAL
 use crate::evidence::y_of;
 use crate::history::{client_name, default_client, history_text, play_history, recover_results, Shown};
 use crate::navigation::{perform, same_map, ACTIONS};
-use crate::pp::{self, PpSettings, PESSIMISM};
+use crate::pp::{self, PpSettings, LEGACY_SHOWN_SHIFT};
 use crate::stats;
 use ms_calc::features::features_batch;
 use ms_data::imports::{self, add_live_score, import_library, Imported};
@@ -15,14 +15,14 @@ use ms_data::store::{acc_lazer, acc320, connect, kv_get, kv_set, log_event, now,
 use ms_data::{replays, webmaps};
 use ms_model::choices::{deal, key_shares, ChoiceList, Prepared, Shares, Tags, CONVERT, PP, REAL, WEB, WEB_CONVERT};
 use crate::converts::{self, Setting};
-use ms_model::predict::{Consts, FeatStore, HashMap};
+use ms_model::predict::{Consts, FeatStore, HashMap, Targets};
 use ms_model::session::SESSION_GAP;
 use ms_model::skills;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -63,8 +63,10 @@ pub struct Config {
     pub nps_focus: Option<f64>,
     pub skills_focus: Option<f64>, // the open custom playlist's slider; below 0: off
     pub skills_mix: Option<PpMix>,
-    pub acc_targets: std::collections::HashMap<String, f64>,
+    pub acc_targets: std::collections::HashMap<String, (f64, f64)>, // low = high: one target
     pub rates: std::collections::HashMap<String, (f64, f64)>, // NPS and Skills HT/DT ranges
+    pub key_targets: std::collections::HashMap<String, BTreeMap<i64, (f64, f64)>>, // tab → keymode → its own accuracy target
+    pub skill_targets: Option<std::collections::HashMap<String, (f64, f64)>>, // the Skills playlist's skills' own
     pub web_bias: std::collections::HashMap<String, f64>,
     pub pp_settings: Option<PpSettings>,
     pub pp_mix: Option<PpMix>,
@@ -221,6 +223,20 @@ impl Queue {
         self.lanes.lock().unwrap()[0].pop_front()
     }
 
+    /// Until a selection is queued or `done` (set under `finish`).
+    fn wait_urgent(&self, done: &AtomicBool) {
+        let mut lanes = self.lanes.lock().unwrap();
+        while lanes[0].is_empty() && !done.load(Ordering::SeqCst) {
+            lanes = self.wake.wait(lanes).unwrap();
+        }
+    }
+
+    fn finish(&self, done: &AtomicBool) {
+        let _lanes = self.lanes.lock().unwrap(); // a waiter between its check and its wait still hears it
+        done.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
     /// The queued tasks `pick` takes, in order; the rest keep their places.
     fn take(&self, pick: impl Fn(&Task) -> bool) -> Vec<Task> {
         let mut lanes = self.lanes.lock().unwrap();
@@ -304,8 +320,10 @@ pub struct Worker {
     ahead: Option<i64>,           // the website set being fetched for the upcoming pick
     skill_weights: std::collections::HashMap<String, f64>,
     skill_tuning: skills::Tuning,
-    acc_targets: std::collections::HashMap<&'static str, f64>,
+    acc_targets: std::collections::HashMap<&'static str, (f64, f64)>,
     rates: std::collections::HashMap<&'static str, (f64, f64)>,
+    key_targets: std::collections::HashMap<&'static str, BTreeMap<i64, (f64, f64)>>,
+    skill_targets: std::collections::HashMap<String, (f64, f64)>,
     pp_mix: PpMix,
     settings: PpSettings,
     practice_skills: Vec<String>,
@@ -460,7 +478,7 @@ impl Worker {
             keys: [("pp", SUPPORTED_KEYS.collect()), ("nps", vec![7]), ("skills", vec![7])].into_iter().collect(),
             target: None, targets: Default::default(), playlists: empty(), parked: Vec::new(), nps_focus: 0.5, skills_focus: 0., skills_mix: PpMix { on: false, ..PpMix::default() }, web_bias: [("nps", 0.5), ("skills", 0.5)].into_iter().collect(), skill_weights: Default::default(), skill_tuning: Default::default(), web_weighted: [("nps", true), ("skills", true)].into_iter().collect(), key_weights: Default::default(), by_count: Default::default(),
             converts: [("nps", BTreeMap::new()), ("skills", BTreeMap::new())].into_iter().collect(), mix_logged: HashMap::default(), ahead: None, convert_turn: Arc::new(AtomicU64::new(0)),
-            acc_targets: [("nps", DEFAULT_TARGET), ("skills", DEFAULT_TARGET)].into_iter().collect(), rates: [("nps", builder::DEFAULT_RATES), ("skills", builder::DEFAULT_RATES)].into_iter().collect(), pp_mix: PpMix::default(), settings: PpSettings::default(), practice_skills: Vec::new(),
+            acc_targets: [("nps", (DEFAULT_TARGET, DEFAULT_TARGET)), ("skills", (DEFAULT_TARGET, DEFAULT_TARGET))].into_iter().collect(), rates: [("nps", builder::DEFAULT_RATES), ("skills", builder::DEFAULT_RATES)].into_iter().collect(), key_targets: Default::default(), skill_targets: Default::default(), pp_mix: PpMix::default(), settings: PpSettings::default(), practice_skills: Vec::new(),
             states: [("nps", ListState::default()), ("skills", ListState::default())].into_iter().collect(), restored: HashSet::new(),
             shown: Shown { client, miss_ratio }, session_cache: None, events_cache: None, taste_cache: (None, HashMap::default()), nps_pool: HashMap::default(), sel: (None, None, None), loading: None, learning: Arc::default(), first_import, refresh_queued: false, rest_pending: false,
             refit_due: false, refit_running: false, refit_again: false, last_refit: now(), last_idle_check: Instant::now(), nps_requested: Instant::now(), clock_due: true, replay_due: Some(Instant::now() + Duration::from_secs(10)),
@@ -560,9 +578,10 @@ impl Worker {
         lap("public", &mut laps);
         // the per-note abilities need only the plays and the net: solved beside the carry and the fit, done before any list
         let pernote = crate::pernote::PerNote::load().map(Arc::new);
+        let solving: Arc<[AtomicUsize; 2]> = Arc::default();
         let filling = pernote.clone().map(|p| {
-            let path = self.db_path.clone();
-            std::thread::spawn(move || connect(&path).and_then(|db| p.fill(&db, crate::pernote::today() - crate::pernote::WINDOW)))
+            let (path, solving) = (self.db_path.clone(), solving.clone());
+            std::thread::spawn(move || connect(&path).and_then(|db| p.fill(&db, true, Some(&solving))))
         });
         let carrying = self.carry_played()?;
         crate::modcharts::restore_invert_flags(&self.db).map_err(|e| e.to_string())?;
@@ -584,10 +603,21 @@ impl Worker {
         }
         lap("near", &mut laps);
         self.stage_at(Some("Loading the per-note model…".into()), false, Some((2, STEPS)));
-        if let Some(Ok(Err(e))) = filling.map(std::thread::JoinHandle::join) {
-            eprintln!("per-note abilities: {e}");
+        if let Some(filling) = filling {
+            // new weights: this window's plays solved, counted
+            while !filling.is_finished() {
+                let [d, t] = [0, 1].map(|i| solving[i].load(Ordering::Relaxed));
+                if t > 0 {
+                    self.stage_at(Some(format!("Loading the per-note model · {} / {} recent plays", crate::engine::commas(d), crate::engine::commas(t))), false, Some((d, t)));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if let Ok(Err(e)) = filling.join() {
+                eprintln!("per-note abilities: {e}");
+            }
         }
         lap("per-note", &mut laps);
+        self.solve_older();
         self.save_pp_floor();
         self.generation += 1;
         self.spawn_builder();
@@ -644,11 +674,14 @@ impl Worker {
         let model = self.rec.as_ref().unwrap().model();
         let mut near: std::collections::HashMap<i64, (f64, f64)> = Default::default();
         for mode in ["nps", "skills"] {
-            let target = self.acc_targets.get(mode).copied().unwrap_or(DEFAULT_TARGET);
+            let targets = self.targets(mode);
             for &k in self.keys[mode].iter().filter(|k| model.level.contains_key(k)) {
-                let at = builder::level_rating(model, k, target, &self.c);
-                let w = near.entry(k).or_insert((at - NEAR, at + NEAR));
-                *w = (w.0.min(at - NEAR), w.1.max(at + NEAR));
+                let (lo, hi) = targets.span(k);
+                for target in [lo, hi] {
+                    let at = builder::level_rating(model, k, target, &self.c);
+                    let w = near.entry(k).or_insert((at - NEAR, at + NEAR));
+                    *w = (w.0.min(at - NEAR), w.1.max(at + NEAR));
+                }
             }
         }
         let names = crate::engine::app_names(&self.db).and_then(|all| ms_data::store::near_names(&self.db, &all, &near)).map_err(|e| e.to_string())?;
@@ -871,7 +904,7 @@ impl Worker {
         // without a fitted model (start failed) nothing counts as too easy, the rest still reads; a silent return left the
         // panel "Reading your library…" for good (G835LX 2026-11-26)
         let levels: std::collections::HashMap<i64, f64> = match self.rec.is_some().then(|| self.request_of("skills")).transpose() {
-            Ok(Some(r)) => SUPPORTED_KEYS.map(|k| (k, builder::level_rating(&r.model, k, r.target, &r.model.c))).collect(),
+            Ok(Some(r)) => SUPPORTED_KEYS.map(|k| (k, builder::level_rating(&r.model, k, r.targets.span(k).1, &r.model.c))).collect(),
             Ok(None) => Default::default(),
             Err(e) => {
                 (self.h.emit)(Out::Cleanup(Cleanup::Failed(format!("Couldn't read your level: {e}"))));
@@ -917,7 +950,19 @@ impl Worker {
     }
 
     fn target_of(&self, mode: &str) -> f64 {
-        self.shown.model(self.acc_targets.get(mode).copied().unwrap_or(DEFAULT_TARGET))
+        self.shown.model(self.acc_targets.get(mode).copied().map_or(DEFAULT_TARGET, builder::middle))
+    }
+
+    /// The tab's accuracy targets in model units: the main one, its keymodes' own, and on Skills its picked skills' own. A
+    /// range's draws change daily.
+    fn targets(&self, mode: &str) -> Targets {
+        let m = key_mode(mode);
+        let model = |(lo, hi): (f64, f64)| (self.shown.model(lo), self.shown.model(hi));
+        let main = model(self.acc_targets.get(m).copied().unwrap_or((DEFAULT_TARGET, DEFAULT_TARGET)));
+        // a keymode alone has no share row, so no box: the main target is its own
+        let keys = self.key_targets.get(m).filter(|_| self.keys[m].len() > 1).map_or_else(Default::default, |t| t.iter().filter(|(k, _)| self.keys[m].contains(k)).map(|(k, r)| (*k, model(*r))).collect());
+        let skills = if m == "skills" { self.skill_targets.iter().filter(|(s, _)| skills::picked(&self.practice_skills, s)).map(|(s, r)| (s.clone(), model(*r))).collect() } else { Default::default() };
+        Targets { main, keys, skills, salt: (now() / 86400.) as u64 }
     }
 
     fn session(&mut self) -> Result<Arc<Now>> {
@@ -1148,6 +1193,8 @@ impl Worker {
                     Some((st, p)) => p.find(&key).and_then(|i| builder::prepared_pick(p, i, &st.catalog, mode, &selected, &self.store.read().unwrap())),
                     None => fresh.map(|at| pp_rows.remove(at)),
                 };
+                // each row at its own target (`Choice::target`): the pool's newest for it, else the one it came with
+                let goal = alternative.as_ref().and_then(|a| a.target).or(c.target).unwrap_or(target);
                 if let Some(a) = alternative.as_ref().filter(|a| a.rate == c.rate && (c.md5.is_some() || !sha.is_empty())) {
                     let (why, weight, value) = (c.why.clone(), c.weight, c.value);
                     c = a.clone(); // its newest exact features
@@ -1159,7 +1206,7 @@ impl Worker {
                 let chart = c.md5.clone().unwrap_or_else(|| sha.clone());
                 let mut expected = rec.predict(&f, &chart, c.bid, c.rate, &n)?;
                 if let Some(a) = alternative.as_ref().filter(|a| a.rate != c.rate) {
-                    let central = rec.model().central_target(rec.model().target_for(&f, target), warm);
+                    let central = rec.model().central_target(goal, warm);
                     if (a.pred.acc_mid - central).abs() < (expected.shown.acc_mid - central).abs() {
                         if let Some(e) = a.f.as_ref().and_then(|af| rec.predict(af, &chart, c.bid, a.rate, &n)) {
                             c = a.clone();
@@ -1177,14 +1224,16 @@ impl Worker {
                     let thin = c.nps.is_some_and(|x| x > 0. && x < ms_model::choices::NPS_CUT * floor.get(&(c.keys, c.invert_of.is_some())).copied().unwrap_or(0.));
                     // a learning offer also stands under the target, down to its floor; over the band it leaves like any other
                     // (replay 2026-11-22: one read 97.3 % by now and came five times as "the closest chart")
-                    let aim = rec.model().target_for(c.f.as_ref()?, target);
-                    let stands = rec.model().eligible(&expected.shown, aim) || (c.learning && (ms_model::predict::LEARN_FLOOR..aim).contains(&expected.shown.acc_mid));
+                    let stands = rec.model().eligible(&expected.shown, goal) || (c.learning && (ms_model::predict::LEARN_FLOOR..goal).contains(&expected.shown.acc_mid));
                     if thin || !stands {
                         return None;
                     }
                 }
                 c.pred = expected.shown.clone();
                 c.pp_pred = Some(expected.pp.clone());
+                if local.is_some() {
+                    c.target = Some(goal);
+                }
                 if local.is_none() && c.purpose != "warmup" {
                     if let Some(scale) = c.scale {
                         let (lo, hi, best, gain, up) = pp::estimates_at(&expected.pp, scale, c.bid, &rec.r.ledger, rec.r.fitted.stable);
@@ -1250,8 +1299,15 @@ impl Worker {
         }
         let Some((st, prepared)) = local else { return Ok((phase, shown, note)) };
         self.log_mix(mode, &prepared, &shown, &shares, &tags);
-        let target = self.acc_targets.get(mode).copied().unwrap_or(DEFAULT_TARGET);
-        note = format!("target ~{:.0}%", 100. * target);
+        let (lo, hi) = self.acc_targets.get(mode).copied().unwrap_or((DEFAULT_TARGET, DEFAULT_TARGET));
+        note = if lo < hi { format!("target {:.1}–{:.1}%", 100. * lo, 100. * hi) } else { format!("target ~{:.1}%", 100. * lo) };
+        let targets = self.targets(mode);
+        let mut own: Vec<(i64, String)> = targets.keys.keys().map(|k| (*k, format!("{k}K"))).chain(targets.skills.keys().map(|s| (99, skills::name(s).to_string()))).collect();
+        own.sort();
+        let own: Vec<String> = own.into_iter().map(|o| o.1).collect();
+        if !own.is_empty() {
+            note += &format!(" · own targets: {}", own.join(", "));
+        }
         let incomplete = st.analyzed + st.failed < st.total;
         let building = !st.built && !st.build_failed;
         if st.build_failed {
@@ -1325,8 +1381,9 @@ impl Worker {
         if mode == "nps" { &self.pp_mix } else { &self.skills_mix }
     }
 
-    /// The PP maps past the mix bars that the NPS list or a custom playlist may take, the likeliest gains first (user 2026-10-30,
-    /// 2026-11-06). `choices::deal` gives them one place in `every`.
+    /// The PP maps past the mix bars that the NPS list or a custom playlist may take (user 2026-10-30, 2026-11-06): the biggest
+    /// expected gains first, each map at its rate with the biggest gain past the bars (user 2026-12-12: Kairikou came at HT
+    /// +5pp 74 % where NM gave +40pp 83 %). `choices::deal` gives them one place in `every`.
     fn pp_rows(&mut self, mode: &'static str, n: &Now) -> Result<Vec<Pick>> {
         let keys = self.keys[mode].clone();
         let cands = self.rec.as_mut().unwrap().scored(&self.db, &keys, n)?;
@@ -1345,8 +1402,9 @@ impl Worker {
             c.practice_skills.clone_from(&selected);
             c
         }).collect();
-        let quality = |c: &Pick| c.p_up.unwrap_or(0.) * (0.3 + (c.gain.unwrap_or(0.) / 0.05).ln_1p().powf(0.65));
-        picks.sort_by(|a, b| quality(b).total_cmp(&quality(a)));
+        picks.sort_by(|a, b| b.gain.unwrap_or(0.).total_cmp(&a.gain.unwrap_or(0.)));
+        let mut seen = HashSet::new();
+        picks.retain(|c| seen.insert(c.bid));
         Ok(picks)
     }
 
@@ -1369,12 +1427,29 @@ impl Worker {
         self.yielding = false;
     }
 
+    /// `work` on a thread of its own while this one runs the selections queued meanwhile (`yield_urgent`).
+    fn while_urgent<T: Send>(&mut self, work: impl FnOnce() -> T + Send) -> T {
+        let (q, done) = (self.q.clone(), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let job = s.spawn(|| {
+                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                q.finish(&done);
+                out
+            });
+            while !done.load(Ordering::SeqCst) {
+                self.yield_urgent();
+                self.q.wait_urgent(&done);
+            }
+            job.join().unwrap().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        })
+    }
+
     fn request_of(&mut self, mode: &str) -> Result<Request> {
         let n = self.session()?;
         let rec = self.rec.as_ref().unwrap();
         let view = n.view.clone();
         Ok(Request { model: rec.r.fitted.display.as_ref().map_or_else(|| rec.r.fitted.pp.model.clone(), |d| d.model.clone()), tables_for: Arc::new(move |k| view.tables(k)), session: n.session.clone(),
-                     public: rec.public.clone(), calc: CALC_ID.to_string(), predictor: PREDICTOR_ID.to_string(), client: self.shown.client.clone(), target: n.target, rates: self.rate_range(mode), keys: self.keys["nps"].clone(),
+                     public: rec.public.clone(), calc: CALC_ID.to_string(), predictor: PREDICTOR_ID.to_string(), client: self.shown.client.clone(), targets: self.targets(mode), rates: self.rate_range(mode), keys: self.keys["nps"].clone(),
                      skills_keys: self.keys["skills"].clone(), selected_skills: self.practice_skills.clone(), tuning: self.skill_tuning.clone(), converts: self.converts.get(key_mode(mode)).map_or_else(Vec::new, |s| converts::pairs(s, &self.keys[key_mode(mode)])), mode: mode.to_string(),
                      nps_weight: if key_mode(mode) == "skills" { self.skills_focus.max(0.) } else { 0. }, revision: self.local_request, generation: self.generation })
     }
@@ -1614,6 +1689,19 @@ impl Worker {
                 retarget = true;
                 self.playlists.insert(m, Vec::new());
             }
+        }
+        for (m, value) in &c.key_targets {
+            let (m, value) = (key_mode(m), value.iter().map(|(k, t)| (*k, builder::normalize_target(*t))).collect::<BTreeMap<i64, (f64, f64)>>());
+            if self.key_targets.get(m).map_or(!value.is_empty(), |v| *v != value) {
+                self.key_targets.insert(m, value);
+                retarget = true;
+                self.playlists.insert(m, Vec::new());
+            }
+        }
+        if let Some(t) = c.skill_targets.map(|t| t.into_iter().map(|(k, v)| (k, builder::normalize_target(v))).collect()).filter(|t| *t != self.skill_targets) {
+            self.skill_targets = t;
+            retarget = true;
+            self.playlists.insert("skills", Vec::new());
         }
         if let Some(s) = c.pp_settings.filter(|s| *s != self.settings) {
             self.settings = s.clone();
@@ -1856,7 +1944,7 @@ impl Worker {
         let expected = info["expected"].as_f64().map(|e| self.shown.acc(e));
         let mut z = None;
         if let (Some(mu), Some(sd)) = (info["mu"].as_f64(), info["sd"].as_f64().filter(|&s| s != 0.)) {
-            let shown_mu = info["shown_mu"].as_f64().unwrap_or(mu + PESSIMISM * info["sdm"].as_f64().unwrap_or(0.));
+            let shown_mu = info["shown_mu"].as_f64().unwrap_or(mu + LEGACY_SHOWN_SHIFT * info["sdm"].as_f64().unwrap_or(0.));
             let mut value = (shown_mu - y_of(acc)) / sd;
             if let (Some(m), Some(s)) = (info["display_mu"].as_f64(), info["display_sd"].as_f64().filter(|&s| s != 0.)) {
                 value = (m - y_of(acc_lazer(&st))) / s;
@@ -1903,16 +1991,14 @@ impl Worker {
                     // Every mod list gets a forecast: of the chart as its modelled mods make it, without the others (named on the card).
                     let played = as_played(&self.db, &data, rate, &m);
                     let r = played.rate;
-                    // what osu!mania pays this play: its mods' score multiplier ("X% to beat")
-                    let paid = crate::engine::score_multiplier(&m, r, self.shown.client.starts_with("stable"));
                     if let Ok(n) = self.session() {
-                        c = self.rec.as_mut().unwrap().card(&self.db, &played.data, r, paid, &n).ok().flatten();
+                        c = self.rec.as_mut().unwrap().card(&self.db, &played.data, r, &n).ok().flatten();
                     }
                     // unseeded Random: the plain card until the three shuffles are rated, then their mean
                     let shuffled = shuffles(&self.db, &data, &played);
                     if let (false, Some(plain), Ok(n)) = (shuffled.is_empty(), c.as_ref(), self.session()) {
                         let rec = self.rec.as_mut().unwrap();
-                        let cards: Vec<Card> = shuffled.iter().filter_map(|p| rec.card(&self.db, &p.data, p.rate, paid, &n).ok().flatten()).collect();
+                        let cards: Vec<Card> = shuffled.iter().filter_map(|p| rec.card(&self.db, &p.data, p.rate, &n).ok().flatten()).collect();
                         if cards.len() == shuffled.len() {
                             let plain = Card { mods: played.m.labels(), without: played.m.without.clone(), ..plain.clone() };
                             c = Some(mean_card(plain, &cards));
@@ -2010,7 +2096,7 @@ impl Worker {
         self.publish(None)
     }
 
-    /// The picked chart moved to the rate whose prediction is the accuracy target (user 2026-11-06: "at least make it so
+    /// The picked chart moved to the rate whose prediction is its accuracy target (user 2026-11-06: "at least make it so
     /// that the selected map in the playlist gets the correct rate"; the list itself keeps its analysed rates). Each rate is
     /// predicted now, with the newest results, as the card does (user 2026-11-08: "SET 1.00× ~96.0 %" while the card showed
     /// 96.3 %, and 0.82× ~95.9 % when 0.81× gave 96.0 %): a secant on ln(1 − acc) over ln rate from the prediction's own
@@ -2037,10 +2123,15 @@ impl Worker {
         let local = (!inst.installed || inst.invert_of.is_some()).then(|| crate::builder::chart_bytes(&self.db, &inst, &root)).flatten();
         // The prediction at `rate` with its features, analysing the chart there first if needed.
         let mut at = |w: &mut Self, rate: f64| -> Result<Option<(Arc<ms_model::predict::Feats>, crate::engine::Expected)>> {
+            // A selected map's card never waits for the search: it goes before each rate and during each rate's analysis (seconds
+            // on a long pack: G835LX 2026-12-13, cards 5–17 s behind a list aiming its first row). The per-note pass after it
+            // stays here and is the card's answer too when it shows this chart at this rate (`PerNote::accuracy` keeps it).
+            w.yield_urgent();
             if !w.store.read().unwrap().has_rate(&sha, rate) {
                 let bytes = data.get_or_insert_with(|| local.clone().or_else(|| inst.path.clone().or_else(|| ms_data::paths::local_file(&sha, &root)).and_then(|p| std::fs::read(p).ok())));
                 let Some(bytes) = bytes.as_ref() else { return Ok(None) };
-                let Ok(fs) = ms_calc::features::chart_features(bytes, &[rate], &w.rec.as_ref().unwrap().prm) else { return Ok(None) };
+                let prm = w.rec.as_ref().unwrap().prm.clone();
+                let Ok(fs) = w.while_urgent(|| ms_calc::features::chart_features(bytes, &[rate], &prm)) else { return Ok(None) };
                 let mut store = w.store.write().unwrap();
                 for (r, f) in &fs {
                     w.db.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@{r:.3}|{CALC_ID}"), ms_data::codec::encode(&ms_calc::val::Val::Dict(f.clone()))])?;
@@ -2054,7 +2145,7 @@ impl Worker {
         let Some((f, e)) = at(self, c.rate)? else { return Ok(()) };
         let target = {
             let model = self.rec.as_ref().unwrap().model();
-            model.central_target(model.target_for(&f, n.target), n.view.warm_flag)
+            model.central_target(c.target.unwrap_or(n.target), n.view.warm_flag)
         };
         tried.push((c.rate, f, e));
         let gap = |acc: f64| (1. - acc).max(1e-6).ln() - (1. - target).ln();
@@ -2137,7 +2228,7 @@ impl Worker {
         });
         let info = json!({
             "mode": logged, "keys": c.keys, "group": c.group, "bid": c.bid, "rate": c.rate, "selection": selection, "length": c.length, "accuracy": c.pred.acc_mid, "title": c.title,
-            "opening_accuracy": c.pred.opening_acc, "activation_minutes": c.pred.activation, "purpose": c.purpose, "md5": c.md5, "sha": c.sha, "web": c.stream() == WEB, "source_web": c.stream() == WEB_CONVERT, "convert": c.convert_of.is_some(), "p_up": c.p_up, "gain": c.gain, "best_pp": c.best,
+            "target": c.target, "opening_accuracy": c.pred.opening_acc, "activation_minutes": c.pred.activation, "purpose": c.purpose, "md5": c.md5, "sha": c.sha, "web": c.stream() == WEB, "source_web": c.stream() == WEB_CONVERT, "convert": c.convert_of.is_some(), "p_up": c.p_up, "gain": c.gain, "best_pp": c.best,
             "pp_mid": c.pp_mid, "practice_skills": shown.as_ref().map(|s| &s.0), "matched_skills": shown.as_ref().map(|s| &s.1), "accuracy_forecast": forecast, "accuracy_forecast_recorded_at": now(),
             "predictor": forecast.as_ref().map_or(json!(PREDICTOR_ID), |f| f["predictor"].clone()), "calculator": forecast.as_ref().map_or(json!(CALC_ID), |f| f["calculator"].clone()),
         });
@@ -2254,7 +2345,17 @@ impl Worker {
             Some(e) => {
                 eprintln!("delivery failed: {} {e}", pick.title);
                 // The pick stays: moving on by itself pulled the map from under the player (user 2026-11-11). Next skips it.
-                self.status(format!("Couldn't {} that map: {e}. Press Next to skip it", if pick.convert_of.is_some() { "convert" } else if pick.invert_of.is_some() { "write" } else { "download" }));
+                let what = if pick.convert_of.is_some() { "convert" } else if pick.invert_of.is_some() { "write" } else { "download" };
+                let stable = self.shown.client == "stable";
+                // A website set that didn't arrive: its beatmap page opens, where osu!'s own download works (user 2026-12-10).
+                match pick.bid.filter(|b| *b > 0 && current && converts::set_to_download(&pick, &self.db, stable).is_some()) {
+                    Some(bid) => {
+                        let at = crate::navigation::open_beatmap_page(bid, &self.shown.client);
+                        let then = if pick.convert_of.is_some() && !stable { format!(", then ⋯ → Convert this map to {}K", pick.keys) } else { String::new() };
+                        self.status(format!("Couldn't {what} that map ({e}): its beatmap page opened {at}, download it there{then}. Press Next to skip it"));
+                    }
+                    None => self.status(format!("Couldn't {what} that map: {e}. Press Next to skip it")),
+                }
             }
         }
         Ok(())
@@ -2615,9 +2716,20 @@ impl Worker {
     /// lists, which read whatever plays were solved so far (audit 2026-11-20: two pinned starts gave different forecasts).
     fn solve_abilities(&self) {
         let Some(p) = self.rec.as_ref().and_then(|r| r.pernote.clone()) else { return };
-        if let Err(e) = p.fill(&self.db, crate::pernote::today() - crate::pernote::WINDOW) {
+        if let Err(e) = p.fill(&self.db, true, None) {
             eprintln!("per-note abilities: {e}");
         }
+    }
+
+    /// The plays older than the ewma's window, solved in the background after new weights (the chart memory reads them); the
+    /// lists take them in one refresh when all are done.
+    fn solve_older(&self) {
+        let Some(p) = self.rec.as_ref().and_then(|r| r.pernote.clone()).filter(|p| !p.complete()) else { return };
+        let (path, q) = (self.db_path.clone(), self.q.clone());
+        std::thread::Builder::new().name("per-note".into()).spawn(move || match connect(&path).and_then(|db| p.fill(&db, false, None)) {
+            Ok(_) => q.put(Task::Refresh),
+            Err(e) => eprintln!("per-note abilities: {e}"), // the next launch goes on from what was saved
+        }).expect("per-note thread");
     }
 
     fn t_replay_done(&mut self, pending: bool, error: Option<String>, fresh: Vec<String>) -> Result<()> {

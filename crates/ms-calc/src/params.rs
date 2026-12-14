@@ -83,7 +83,7 @@ impl<const N: usize> Scalar for [(f64, f64); N] {
 /// Mechanisms new since the sweep registry (`calib/sweeps.tsv`, user 2026-11-26): their strength knob and a tag for the
 /// form. A sweep of a knob already in the registry is refused unless one of these is on that wasn't on in every earlier
 /// sweep of it (the refit a new mechanism needs). A new mechanism appends itself here; a rebuilt form gets a new tag.
-pub const TERMS: [(&str, &str); 33] = [("POOL_SPEED", "poolspeed"), ("POOL_JACK", "pooljack"), ("POOL_LN", "poolln"), ("POOL_TECH", "pooltech"), ("POOL_M10", "poolmix"), ("POOL_Q", "poolquant"), ("CJ_P", "cjspeed"), ("CJ_ARM", "cjarm"), ("ARM_W", "arm"), ("W_MIX", "swstrain"), ("SW_RET", "swret"), ("ARM_LOCK", "armlock"), ("W_ALTJ", "altj"), ("REL_HOLD", "relhold"), ("REL_ISO", "reliso"), ("REL_NEXT", "relnext"), ("FING_MR", "fingmr"), ("W_LEFT", "left"), ("REL_OPP", "relopp"), ("REENTRY", "reentry"), ("LN_HEAD", "lnhead"), ("W_FLAMT", "flamt"), ("POS_W", "pos"), ("SURP_W", "surp"), ("GAP_W", "gaptime"), ("FING_BURST", "fingburst"), ("POS_Q", "posq"), ("SURP_MEM", "surpshape"), ("SURP_HAND", "surphand"), ("HROW_W", "handrow"), ("W_ALTJ1", "altj1"), ("ALTJ_N", "altjn"), ("ALTJ_LW", "altjlevel")];
+pub const TERMS: [(&str, &str); 25] = [("ARM_W", "arm"), ("W_MIX", "swstrain"), ("SW_RET", "swret"), ("ARM_LOCK", "armlock"), ("W_ALTJ", "altj"), ("REL_HOLD", "relhold"), ("REL_ISO", "reliso"), ("REL_NEXT", "relnext"), ("FING_MR", "fingmr"), ("W_LEFT", "left"), ("REL_OPP", "relopp"), ("REENTRY", "reentry"), ("LN_HEAD", "lnhead"), ("W_FLAMT", "flamt"), ("POS_W", "pos"), ("SURP_W", "surp"), ("GAP_W", "gaptime"), ("FING_BURST", "fingburst"), ("POS_Q", "posq"), ("SURP_MEM", "surpshape"), ("SURP_HAND", "surphand"), ("HROW_W", "handrow"), ("W_ALTJ1", "altj1"), ("ALTJ_N", "altjn"), ("ALTJ_LW", "altjlevel")];
 
 macro_rules! knobs {
     ($($name:ident : $ty:ty = $val:expr),* $(,)?) => {
@@ -133,16 +133,6 @@ knobs! {
     W_JACK_KEYS: f64 = 0.67, // flat 0.57–0.77 (thin-keymode retune 2026-11-19)
     JACK_P: f64 = 0.5,      // on 4K; wider keymodes as (keys/4)^JACK_P_KEYS (open loop p8/p12: wide keys want a steeper jack speed curve)
     JACK_P_KEYS: f64 = 1.44, // flat 1.3–1.55 (thin-keymode retune 2026-11-19: 8K–10K confirm −0.3 … −1 %, 4K/7K ±0.1 %)
-    // R33 (2026-12-04): a chord jack's speed curve steepens with its width: the hand's jacked notes (n) of its fingers (f) add
-    // CJ_P·(keys/7)^CJ_PX·(n − 1)/(f − 1) to the jack speed power about CJ_V hand rows/s (top-player rate pairs: 7K chordjack's
-    // rating rises with rate as ^1.70 where the panel asks ^2.1–2.5, DT +2.10 ± .25 and HT +1.13 ± .26; 4K chordjack fits)
-    CJ_P: f64 = 0.0,
-    CJ_PX: f64 = 0.0,
-    CJ_V: f64 = 12.0,
-    // W1 form 2 (plan 2026-12-04): the jack group's bins read the arm's lag factor again at power CJ_ARM·(keys/7)^CJ_ARMX
-    // (skills::rate, ArmState::lift): past the arm limit the jack skills rise with rate faster than the overall; 0 = off
-    CJ_ARM: f64 = 0.0,
-    CJ_ARMX: f64 = 0.0,
     CHORDJACK_CARD: f64 = 1.2, // card only: the Chordjack row's rating × this (the model keeps the rating). User 2026-11-20: "bring back to the previous level and then a bit more": hardest 303 7K charts lead with Chordjack 24 → 33 (v1.15.0: 31; 1.16 matches it), on the card 42 → 73 (57)
     STREAM_FAMILY: f64 = 0.888, // 5K+ card: the Stream row = this × the fast and slow halves rated together. One flat scale (user 2026-11-20: "just outright lowering the stream occurrence on all levels equally") fitted so the hardest 7K charts lead with Stream as often as the stronger half did (top 1 %: 20.3 vs 23.7 %, 95–99 %: 20.0 vs 23.0, 90–95 %: 20.4 vs 19.4); easy charts lower than before (54.0 → 45.5 %). Was 0.933 (all-chart count)
     // A re-hit is played by the cheapest of two techniques (user 2026-11-19: finger, wrist and arm jack with different speed,
@@ -212,7 +202,8 @@ knobs! {
     // with the run columns it was −2.05 % public error for +17 % time; without both −0.8 % for +2.1 % (gate cheap, audit 4.5 SE better)
     RICH_NET: f64 = 0.0,
     // W4 group ablation: 1 / 2 / 3 / 4 = the skill spread / hardest windows / section spread / run columns family reads 0 (0 = keep all;
-    // the net family is RICH_NET). 4: the run columns need the note records of every chart (see RICH_NET)
+    // the net family is RICH_NET). 4: the run columns need the note records of every chart (+5 % time) and cost the gate's dev 4K
+    // map bias +.0021 beyond its interval, broad over families (plan 2026-12-08 gates s7h vs noopf; the loop's K = 4 read it inside ±.002)
     RICH_DROP: f64 = 4.0,
     NOTE_W: f64 = 0.6,
     NOTE_W_TOP: f64 = 0.2,
@@ -300,21 +291,6 @@ knobs! {
     FATIGUE_W: f64 = -0.023236431523244987,   // a note's level × (1 + this·fatigue), fatigue from model::endurance (skills::powered)
     FATIGUE_W_KEYS: f64 = 1.844720453125131, // that weight as (keys/7)^this: wide keymodes are finger-limited, so fatigue weighs more
     ACC_POWER: f64 = 2.3978375770096267,   // a note's loss grows as (local level / skill)^this (skills::rating)
-    // W2 (plan 2026-12-04, learned pooling): per group [T, TX, P, PX], target × e^(T + TX·x), power × e^(P + PX·x), x = ln(keys/7)
-    // (skills::Pool); all 0 = every skill pooled as the overall
-    POOL_SPEED: [f64; 4] = [0.0; 4],
-    POOL_JACK: [f64; 4] = [0.0; 4],
-    POOL_LN: [f64; 4] = [0.0; 4],
-    POOL_TECH: [f64; 4] = [0.0; 4],
-    // W2 A1: a bin's local level reads (1 − a − b)·m(LOCAL_WINDOW) + a·m(10 s) + b·m(60 s), a = POOL_M10·e^(POOL_M10X·x), b likewise
-    POOL_M10: f64 = 0.0,
-    POOL_M10X: f64 = 0.0,
-    POOL_M60: f64 = 0.0,
-    POOL_M60X: f64 = 0.0,
-    // W2 form B: ln weight of a bin's judgements at note quantiles 0, .25, .5, .75, 1 of the chart's demand levels (skills::Bins::weigh),
-    // × e^(POOL_QX·ln(keys/7)); all 0 = every judgement alike
-    POOL_Q: [f64; 5] = [0.0; 5],
-    POOL_QX: f64 = 0.0,
     // The rating's own constants as curves over keymode × level (plan 2026-11-16 curves; skills::rating, second pass): each ×
     // e^(_L·L + _XL·x·L), L = ln(first-pass rating / LEVEL_REF), x = ln(keys/7). Zero = the constant.
     ACC_POWER_LVL: f64 = 0.0,  // ACC_POWER (top-50 panels: density spikes play harder at the top, r +.33 4K / +.28 7K)

@@ -1,7 +1,7 @@
 //! The Personal fit on known synthetic histories.
-use ms_model::personal::{personal_fit, steps, Best, Fit, Row, WarmupArgs, COOLING, FATIGUE_ONSET, GAP, SESSION_TAU};
+use ms_model::personal::{fatigue_hours, loads, personal_fit, steps, tiring, Best, Fit, Row, WarmupArgs, COOLING, GAP, SESSION_TAUS};
 use ms_model::predict::{ByKeys, Consts, Feats, HashMap, Mode, Slopes};
-use ms_model::warmup::{activation, Done, FormPrior, Model};
+use ms_model::warmup::{activation, fatigue_load, Done, FormPrior, Model};
 use ms_rec::recommender::{family_transfer, KNOBS};
 
 fn feats(c: &Consts, skill: &str) -> Feats {
@@ -25,17 +25,22 @@ fn fit(c: &Consts, rows: Vec<Row>, f: &[Feats], now: f64) -> Fit {
     personal_fit(c, rows, f, now, &HashMap::default(), KNOBS, &args(c), &HashMap::default())
 }
 
-/// Forty three-hour sessions of two-minute maps with a known warm-up and fatigue; the same maps recur.
+/// Forty three-hour sessions of two-minute maps with a known warm-up (fading over 15 minutes of clock) and fatigue (played load
+/// recovering with τ 240 min, costing past 30 minutes of it); the same maps recur.
 fn played(cold: f64, fatigue: f64) -> Mode {
     let c = Consts::standard();
     let mut seed = 1u64;
     let mut uniform = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 11) as f64 + 0.5) / (1u64 << 53) as f64 };
     let mut rows = Vec::new();
+    let mut ends: Vec<f64> = Vec::new();
     for s in 0..40 {
         for i in 0..36 {
             let clock = i as f64 * 5.;
+            let start = 86400. * s as f64 + clock * 60.;
+            let load: f64 = ends.iter().map(|&e| tiring(2., start - e, 240.)).sum();
+            ends.push(start + 120.);
             let noise = 0.03 * (-2. * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos();
-            let y = -3. + cold * (-clock / SESSION_TAU).exp() + fatigue * (clock - FATIGUE_ONSET).max(0.) / 60. + noise;
+            let y = -3. + cold * (-clock / SESSION_TAUS[2]).exp() + fatigue * fatigue_hours(load, 30.) + noise;
             let (key, chart) = (format!("{s}.{i}"), format!("{:032x}", (s * 7 + i) % 300));
             rows.push(Row { base: -3., ..row(&key, &chart, 86400. * s as f64 + clock * 60. + 120., 299. + s as f64 / 30., y) });
         }
@@ -49,8 +54,10 @@ fn the_fit_recovers_a_session_long_warm_up_and_fatigue() {
     let scale = if mode.log_rate { 3. } else { 1. };
     assert!(mode.session * scale > 0.1, "{}", mode.session * scale);
     assert!((mode.fatigue * scale - 0.1).abs() < 0.03, "{}", mode.fatigue * scale);
+    assert_eq!((mode.session_tau, mode.fatigue_tau, mode.fatigue_onset), (15., 240., 30.), "{}", mode.fatigue * scale);
+    // with both decays searched, noise alone fits a tenth of the real session warm-up and a quarter of the real fatigue
     let none = played(0., 0.);
-    assert!(none.session * scale < 0.03 && none.fatigue * scale < 0.02, "{} {}", none.session, none.fatigue);
+    assert!(none.session * scale < 0.04 && none.fatigue * scale < 0.03, "{} {}", none.session, none.fatigue);
 }
 
 #[test]
@@ -78,12 +85,14 @@ fn historical_and_live_exposure_match_without_future_knowledge() {
     let prior = FormPrior { global_variance: 0.05, skill_variance: 0.12, by_key: Default::default(), noise_variance: 0.04 };
     let cold = Model::new(&ms_model::personal::WarmModels { modes: [(7, mode)].into_iter().collect(), ..Default::default() }, Slopes::default(), prior, c.families.len());
     let mut history: Vec<Done> = Vec::new();
-    for s in &timeline {
+    let tired = loads(&timeline, &rows, 240.);
+    for (s, tired) in timeline.iter().zip(tired) {
         let r = &rows[s.row];
+        assert!((fatigue_load(&history, r.ts - s.seconds, 240.) - tired).abs() < 1e-9);
         let active = activation(&history, r.ts - s.seconds, 7, Some(family), &transfer);
         assert!((active - s.minutes).abs() < 1e-12);
         let exposure = (-s.minutes / 6.).exp() * -(-s.d / 6.).exp_m1() * 6. / s.d;
-        assert!((cold.penalty(&c, 7, Some("chordjack"), active, 120., None, 1e9) - cold.fatigue(7, 1e9) - 0.9 * exposure).abs() < 1e-12);
+        assert!((cold.penalty(&c, 7, Some("chordjack"), active, 120., None, 1e9, 0.) - 0.9 * exposure).abs() < 1e-12);
         history.push(Done { end: r.ts, begun: r.ts - 120., seconds: 120., keys: Some(7), family, identity: r.chart.clone() });
     }
     assert!(steps(&c, &[Row { public: true, local: false, ..rows[0].clone() }], &f, &transfer, GAP, COOLING).is_empty());

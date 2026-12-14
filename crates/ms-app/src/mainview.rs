@@ -349,8 +349,8 @@ impl App {
             }
             ui.close();
         }
-        if ui.add_enabled(a.bid.is_some(), egui::Button::new("Open on osu.ppy.sh")).clicked() {
-            open_external(&format!("https://osu.ppy.sh/b/{}", a.bid.unwrap_or(0)));
+        if ui.add_enabled(a.bid.is_some(), egui::Button::new("Open beatmap page")).on_hover_text(crate::app::BEATMAP_PAGE_TIP).clicked() {
+            ms_rec::navigation::open_beatmap_page(a.bid.unwrap_or(0), &self.units.client);
             ui.close();
         }
         ui.menu_button("Convert to", |ui| {

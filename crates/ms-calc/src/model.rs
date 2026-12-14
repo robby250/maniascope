@@ -189,8 +189,9 @@ pub fn top_rate_weight(log_rate: f64, floor: f64) -> f64 {
 
 /// The families correction of a joint row (unextended): the linear columns of `model` (one keymode's bundle) plus the tree
 /// stage `forest` at `keys` (calib joint fits both; the trees take what the linear part leaves), faded together at the top.
-pub fn joint_shift(model: &Value, forest: Option<&crate::forest::Forest>, keys: f64, row: &[f64]) -> f64 {
-    let trees = forest.map_or(0., |f| f.shift(row, keys));
+/// The families correction's linear part per column of the (extended) row: (column, coefficient × its standardized input).
+/// `joint_shift` sums them; `calib rate --joint` lists them.
+pub fn joint_terms(model: &Value, row: &[f64]) -> Vec<(usize, f64)> {
     let (lo, hi, mean, sd, coeff) = (nums(&model["low"]), nums(&model["high"]), nums(&model["mean"]), nums(&model["sd"]), nums(&model["coeff"]));
     let at = model["columns"].as_array().map_or_else(Vec::new, |c| c.iter().filter_map(Value::as_u64).map(|c| c as usize).collect());
     // Products read the level inside its fitted range: level² kept falling past level's edge while density sat at its own,
@@ -202,7 +203,12 @@ pub fn joint_shift(model: &Value, forest: Option<&crate::forest::Forest>, keys: 
     }
     let wide;
     let row = if model["spec"].is_object() { wide = crate::flow::extended_with(row, &pin, &model["spec"]); &wide[..] } else { row };
-    let shift: f64 = (0..at.len()).filter(|&i| sd[i] >= 1e-9).map(|i| coeff[i] * (row[at[i]].clamp(lo[i], hi[i]) - mean[i]) / sd[i]).sum(); // a column flat in the fit reads 0
+    (0..at.len()).filter(|&i| sd[i] >= 1e-9).map(|i| (at[i], coeff[i] * (row[at[i]].clamp(lo[i], hi[i]) - mean[i]) / sd[i])).collect() // a column flat in the fit reads 0
+}
+
+pub fn joint_shift(model: &Value, forest: Option<&crate::forest::Forest>, keys: f64, row: &[f64]) -> f64 {
+    let trees = forest.map_or(0., |f| f.shift(row, keys));
+    let shift: f64 = joint_terms(model, row).iter().map(|x| x.1).sum();
     let top = model["top"].as_f64(); // the keymode's own top level (the families fit writes it with `fade`)
     // faded toward the fitted top constant (`top_shift`, calib joint's "top" column), not 0: Eta under 4K's top kept ×1.15 while Theta over it got
     // ×1.0, so the order of the hardest REFORM courses followed how much correction each kept (user 2026-11-15)
@@ -211,9 +217,7 @@ pub fn joint_shift(model: &Value, forest: Option<&crate::forest::Forest>, keys: 
     if let Some(floor) = model["top_rate"].as_f64() {
         taper *= row.get(crate::flow::LEVEL + 1 + crate::flow::EXTRA.len()).map_or(1., |&r| top_rate_weight(r, floor));
     }
-    // W5: unfaded trees act on every chart (their linear leaves carry the trend past the top); faded ones go with the linear part
-    let (faded, free) = if forest.is_some_and(|f| f.unfaded) { (0., trees) } else { (trees, 0.) };
-    let shift = keep * (shift + faded) + free + (1. - keep) * taper * model["top_shift"].as_f64().unwrap_or(0.);
+    let shift = keep * (shift + trees) + (1. - keep) * taper * model["top_shift"].as_f64().unwrap_or(0.);
     model["limit"].as_f64().map_or(shift, |l| shift.clamp(-l, l)) // the families fit writes its limit (calib joint FAMILY_LIMIT)
 }
 

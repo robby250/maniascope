@@ -73,10 +73,12 @@ pub(crate) fn slider(ui: &mut Ui, name: &str, value: &mut f64, range: (f64, f64,
 
 /// Off, then 0.1×–10× on a log scale in 0.01 steps (user 2026-11-09: finer than the 0.25× notches; 2026-11-14: from
 /// Off, so a skill or keymode can be dropped); arrow keys over it or focused move it by 0.01, double-click resets to 1×.
-fn fine_slider(ui: &mut Ui, name: &str, value: &mut f64, show: impl Fn(f64) -> String, tip: Option<&str>) -> bool {
+/// `own`: a box at the row's end, ticked when the keymode or skill has its own accuracy target (user 2026-12-10).
+fn fine_slider(ui: &mut Ui, name: &str, value: &mut f64, show: impl Fn(f64) -> String, tip: Option<&str>, mut own: Option<&mut bool>) -> bool {
     let tip = format!("{}Double-click: 1×. Arrow keys: 0.01.", tip.map_or(String::new(), |t| format!("{t}\n")));
     row(ui, name, Some(&tip), |ui| {
-        ui.spacing_mut().slider_width = track(ui, &[show(0.), show(10.), show(*value)]);
+        let boxed = if own.is_some() { theme::body() + theme::px(3.) + ui.spacing().item_spacing.x } else { 0. };
+        ui.spacing_mut().slider_width = track(ui, &[show(0.), show(10.), show(*value)]) - boxed;
         let r = ui.add(egui::Slider::new(value, 0.0..=10.).logarithmic(true).smallest_positive(0.1).step_by(0.01).show_value(false)).on_hover_text(name);
         let mut changed = r.changed() | nudge(&r, value, 1.);
         if r.hovered() && !r.has_focus() {
@@ -90,8 +92,69 @@ fn fine_slider(ui: &mut Ui, name: &str, value: &mut f64, show: impl Fn(f64) -> S
         if *value < 0.1 {
             *value = if *value < 0.05 { 0. } else { 0.1 }; // between Off and the log range's foot
         }
-        ui.add(egui::Label::new(show(*value)).wrap());
+        match own.as_deref_mut() {
+            Some(own) => {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::checkbox(ui, own, "").on_hover_text("Its own accuracy target: a slider for it appears under this row. Off: the tab's Accuracy target.");
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(show(*value)).wrap()));
+                });
+            }
+            None => {
+                ui.add(egui::Label::new(show(*value)).wrap());
+            }
+        }
         changed
+    })
+}
+
+/// A keymode's or skill's own accuracy target (user 2026-12-10): its slider on an indented line under the share row while its
+/// box is ticked, starting from the tab's target. Some(new value, None = off) when it changed.
+fn own_target(ui: &mut Ui, name: &str, had: Option<(f64, f64)>, own: bool, main: (f64, f64), tip: &str) -> Option<Option<(f64, f64)>> {
+    if own != had.is_some() {
+        return Some(own.then_some(had.unwrap_or(main)));
+    }
+    let mut t = had?;
+    ui.indent(name, |ui| acc_slider(ui, name, &mut t, main, tip)).inner.then(|| Some(normalize_target(t)))
+}
+
+/// An accuracy row: one target or a range of them; right-click switches (user 2026-12-10), double-click: `default`.
+fn acc_slider(ui: &mut Ui, name: &str, value: &mut (f64, f64), default: (f64, f64), tip: &str) -> bool {
+    let text = |v: (f64, f64)| {
+        let at = if v.0 < v.1 { format!("{:.1}–{:.1}%", 100. * v.0, 100. * v.1) } else { format!("{:.1}%", 100. * v.0) };
+        if v == default { format!("{at} (default)") } else { at }
+    };
+    let tip = format!("{tip}\nRight-click: switch between one target and a range. Double-click: default.");
+    let before = *value;
+    row(ui, name, Some(&tip), |ui| {
+        let width = track(ui, &[text((0.88, 0.99)), text(*value), text(default)]);
+        let r = ui.scope(|ui| {
+            ui.set_max_width(width);
+            if before.0 < before.1 {
+                theme::range_slider(ui, name, value, (0.88, 0.99), 0.005, default)
+            } else {
+                ui.spacing_mut().slider_width = width;
+                let mut at = 100. * value.0;
+                let s = ui.add(egui::Slider::new(&mut at, 88.0..=99.).step_by(0.5).show_value(false));
+                // before interact(): its response is a new one, without the slider's change (user 2026-12-10: "it doesnt want to move")
+                let changed = s.changed();
+                let r = s.on_hover_text(name).interact(Sense::click());
+                // egui's slider follows any button: a right-click only switches
+                let right = ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary) || i.pointer.button_released(egui::PointerButton::Secondary));
+                if changed && !right {
+                    *value = (at / 100., at / 100.);
+                }
+                if r.double_clicked() {
+                    *value = default;
+                }
+                r
+            }
+        }).inner;
+        if r.secondary_clicked() {
+            let mid = ms_rec::builder::middle(before);
+            *value = normalize_target(if before.0 < before.1 { (mid, mid) } else { (mid - 0.01, mid + 0.01) });
+        }
+        ui.add(egui::Label::new(text(*value)).wrap());
+        *value != before
     })
 }
 
@@ -305,8 +368,21 @@ impl App {
             for &k in &keys {
                 let mut v = at(&self.s, k);
                 let share = shares.get(&k).copied();
-                if fine_slider(ui, &format!("{k}K"), &mut v, |x| weight_share(x, share), Some("Multiplies this keymode's share of the list; the % is its share now. Off: none of it.")) {
+                let had = self.s.key_targets.get(mode).and_then(|t| t.get(&k)).copied();
+                let mut own = had.is_some();
+                // The PP tab has no accuracy target, so no keymode target either (user 2026-12-14: its cog crashed with 6K–8K).
+                let main = self.s.targets.get(mode).copied();
+                if fine_slider(ui, &format!("{k}K"), &mut v, |x| weight_share(x, share), Some("Multiplies this keymode's share of the list; the % is its share now. Off: none of it."), main.is_some().then_some(&mut own)) {
                     self.s.key_weights.entry(mode.to_string()).or_default().insert(k, v);
+                    self.sync_rec();
+                }
+                let Some(main) = main else { continue };
+                if let Some(t) = own_target(ui, &format!("{k}K accuracy"), had, own, main, "This keymode's own accuracy target. A map of a skill with its own too gets their average.") {
+                    let tab = self.s.key_targets.entry(mode.to_string()).or_default();
+                    match t {
+                        Some(t) => tab.insert(k, t),
+                        None => tab.remove(&k),
+                    };
                     self.sync_rec();
                 }
             }
@@ -314,9 +390,9 @@ impl App {
     }
 
     fn acc_target(&mut self, ui: &mut Ui, mode: &str) {
-        let mut v = 100. * self.s.targets[mode];
-        if slider(ui, "Accuracy target", &mut v, (88., 98., 0.5), 100. * DEFAULT_TARGET, |v| format!("{v:.1}%{}", if v / 100. == DEFAULT_TARGET { " (default)" } else { "" }), Some("Maps and rates are chosen so the predicted accuracy lands near this.")) {
-            self.s.targets.insert(mode.to_string(), normalize_target(v / 100.));
+        let mut v = self.s.targets[mode];
+        if acc_slider(ui, "Accuracy target", &mut v, (DEFAULT_TARGET, DEFAULT_TARGET), "Maps and rates are chosen so the predicted accuracy lands near this. A range: each map gets its own accuracy inside it. A keymode or skill can have its own: the box at the end of its share row.") {
+            self.s.targets.insert(mode.to_string(), normalize_target(v));
             self.sync_rec();
         }
     }
@@ -524,8 +600,18 @@ impl App {
             for key in included {
                 let mut v = self.s.skill_weights.get(&key).copied().unwrap_or(1.);
                 let share = shares.get(&key).copied();
-                if fine_slider(ui, &format!("✓ {}", skills::name(&key)), &mut v, |x| weight_share(x, share), Some("Multiplies this skill's share of the list; the % is its share now. Off: none of it.")) {
-                    self.s.skill_weights.insert(key, v);
+                let had = self.s.skill_targets.get(&key).copied();
+                let mut own = had.is_some();
+                if fine_slider(ui, &format!("✓ {}", skills::name(&key)), &mut v, |x| weight_share(x, share), Some("Multiplies this skill's share of the list; the % is its share now. Off: none of it."), Some(&mut own)) {
+                    self.s.skill_weights.insert(key.clone(), v);
+                    self.sync_rec();
+                }
+                let main = self.s.targets["skills"];
+                if let Some(t) = own_target(ui, &format!("{} accuracy", skills::name(&key)), had, own, main, "This skill's own accuracy target. A map listed under this skill (its tag) gets the average of this and its keymode's target (the keymode's own, else the main one).") {
+                    match t {
+                        Some(t) => self.s.skill_targets.insert(key, t),
+                        None => self.s.skill_targets.remove(&key),
+                    };
                     self.sync_rec();
                 }
             }
@@ -536,7 +622,7 @@ impl App {
             }
             let mut v = self.s.skill_other;
             let share = shares.get("").copied();
-            if fine_slider(ui, "Other maps", &mut v, |x| weight_share(x, share), Some("Off: only the skills above. On: maps without them join the list at this share.")) {
+            if fine_slider(ui, "Other maps", &mut v, |x| weight_share(x, share), Some("Off: only the skills above. On: maps without them join the list at this share."), None) {
                 self.s.skill_other = v;
                 self.sync_rec();
             }
@@ -730,8 +816,8 @@ impl App {
                     copy = true;
                     ui.close();
                 }
-                if ui.add_enabled(bid.is_some(), egui::Button::new("Open on osu.ppy.sh")).clicked() {
-                    crate::app::open_external(&format!("https://osu.ppy.sh/b/{}", bid.unwrap_or(0)));
+                if ui.add_enabled(bid.is_some(), egui::Button::new("Open beatmap page")).on_hover_text(crate::app::BEATMAP_PAGE_TIP).clicked() {
+                    ms_rec::navigation::open_beatmap_page(bid.unwrap_or(0), &self.units.client);
                     ui.close();
                 }
             });
@@ -808,8 +894,8 @@ impl App {
                         copied = Some(i);
                         ui.close();
                     }
-                    if ui.add_enabled(c.bid.is_some(), egui::Button::new("Open on osu.ppy.sh")).clicked() {
-                        crate::app::open_external(&format!("https://osu.ppy.sh/b/{}", c.bid.unwrap_or(0)));
+                    if ui.add_enabled(c.bid.is_some(), egui::Button::new("Open beatmap page")).on_hover_text(crate::app::BEATMAP_PAGE_TIP).clicked() {
+                        ms_rec::navigation::open_beatmap_page(c.bid.unwrap_or(0), &self.units.client);
                         ui.close();
                     }
                 });
@@ -851,7 +937,7 @@ impl App {
             return format!("{keys} · maps likely to raise your pp\nDrag to move");
         }
         let more = if playlist.is_some() { "\nRight-click: rename, duplicate, delete · drag to move" } else { "\nDrag to move" };
-        format!("{keys} · target {:.1}% · {} · {} shown{more}", 100. * self.s.targets[m], rate_text(self.s.rates[m]), self.views[m].shown.len())
+        format!("{keys} · target {} · {} · {} shown{more}", match self.s.targets[m] { (lo, hi) if lo < hi => format!("{:.1}–{:.1}%", 100. * lo, 100. * hi), (at, _) => format!("{:.1}%", 100. * at) }, rate_text(self.s.rates[m]), self.views[m].shown.len())
     }
 
     /// One tab; its cog when open. `playlist`: a custom playlist's index.
@@ -1175,6 +1261,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// User 2026-12-10: right-click on an accuracy slider switches between one target and a range, and back.
+    /// User 2026-12-10: ticking a share row's box starts its own target at the tab's; unticking drops it; untouched, nothing.
+    #[test]
+    fn a_share_rows_box_gives_it_its_own_target_starting_from_the_tabs() {
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui_state(|ui, out: &mut Vec<Option<Option<(f64, f64)>>>| {
+            *out = vec![own_target(ui, "7K accuracy", None, true, (0.95, 0.95), ""),
+                        own_target(ui, "8K accuracy", Some((0.97, 0.97)), false, (0.95, 0.95), ""),
+                        own_target(ui, "9K accuracy", Some((0.97, 0.97)), true, (0.95, 0.95), "")];
+        }, Vec::new());
+        h.run();
+        assert_eq!(*h.state(), [Some(Some((0.95, 0.95))), Some(None), None]);
+    }
+
+    #[test]
+    fn right_click_switches_an_accuracy_slider_between_one_target_and_a_range() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400., 60.)).allow_missing_glyphs().with_context_setup(theme::apply)
+            .build_ui_state(|ui, v: &mut (f64, f64)| { acc_slider(ui, "Accuracy target", v, (0.95, 0.95), ""); }, (0.98, 0.98));
+        h.run();
+        h.get_by_role(egui::accesskit::Role::Slider).click();
+        h.run();
+        assert_eq!(*h.state(), (0.935, 0.935), "a click on one target moves it to the middle of the track");
+        *h.state_mut() = (0.98, 0.98);
+        h.run();
+        h.get_by_role(egui::accesskit::Role::Slider).click_secondary();
+        h.run();
+        assert_eq!(*h.state(), (0.97, 0.99), "one target → a range around it");
+        h.get_by_role(egui::accesskit::Role::Slider).click_secondary();
+        h.run();
+        assert_eq!(*h.state(), (0.98, 0.98), "and back to its middle");
+    }
 
     #[test]
     fn badges_say_website_convert_or_both() {

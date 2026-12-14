@@ -705,7 +705,7 @@ pub fn range_slider(ui: &mut Ui, name: &str, value: &mut (f64, f64), bounds: (f6
     let held = response.id.with("knob");
     if response.double_clicked() || response.secondary_clicked() {
         *value = default;
-    } else if let Some(p) = response.interact_pointer_pos().filter(|_| response.dragged() || response.clicked()) {
+    } else if let Some(p) = response.interact_pointer_pos().filter(|_| response.dragged_by(egui::PointerButton::Primary) || response.clicked()) {
         let nearest = || {
             let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(p).x; // where the press began, not where the drag is
             let (a, b) = ((at - x_of(value.0)).abs(), (at - x_of(value.1)).abs());

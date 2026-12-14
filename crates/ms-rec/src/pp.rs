@@ -16,7 +16,8 @@ use std::collections::{HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const PESSIMISM: f64 = 0.25;   // model uncertainty shifts the mean (in its sd), never widens the upside
+/// Start events written before `shown_mu` was recorded showed the pp forecast at mu + this × sdm (read back by the history).
+pub const LEGACY_SHOWN_SHIFT: f64 = 0.25;
 // One step is half an attempt sd of challenge: small enough that noise can't swing the target, large enough to cross
 // the user's safe→peak range within a session.
 const PUSH_STEP: f64 = 0.5;
@@ -56,8 +57,12 @@ fn acc_target(reference: Option<&Reference>, state: f64) -> f64 {
 fn worth(acc_target: f64, acc: f64, pp: f64, target_pp: f64, gain: f64) -> f64 {
     let accuracy_fit = (-0.5 * ((acc_target - acc).max(0.) / ACC_FIT_SD).powi(2)).exp();
     let tier_fit = (-0.5 * ((pp.max(1.) / target_pp.max(1.)).ln() / TIER_FIT_SD).powi(2)).exp();
-    let utility = UTILITY_FLOOR + (gain.max(0.) / GAIN_UNIT).ln_1p().powf(GAIN_POWER);
-    utility * (TIER_FLOOR + (1. - TIER_FLOOR) * tier_fit) * accuracy_fit
+    utility(gain) * (TIER_FLOOR + (1. - TIER_FLOOR) * tier_fit) * accuracy_fit
+}
+
+/// A pp gain, compressed: a 46 pp outlier can't erase 100 small ones.
+fn utility(gain: f64) -> f64 {
+    UTILITY_FLOOR + (gain.max(0.) / GAIN_UNIT).ln_1p().powf(GAIN_POWER)
 }
 
 /// PP tab settings (user 2026-10-30); the defaults are the former fixed bars.
@@ -95,6 +100,15 @@ fn bonus(n: usize) -> f64 {
     416.6667 * (1. - 0.995f64.powi(n.min(1000) as i32))
 }
 
+/// The spread of a play's log(1 − acc320): the forecast's own uncertainty and the attempt's, both. Until 2026-12-13 the model
+/// sd only shifted the mean down (0.25 sd) and the spread was the attempt's alone: a chart the model knows little about got
+/// almost no chance (user 2026-12-13, Blossom [ruka's Ephemeral Petals]: "2 %", then +39pp). 682 live plays on charts with a
+/// best since 2026-09: log loss .596 → .506 (−.090 ± .021); plays claimed under 5 % beat their best 17 % of the time (now claimed 2 %, real 5 %); on the
+/// 108 PP-list picks neutral (+.005 ± .012). Fitted, the model sd's weight in the spread sits at .9 (flat .8–1).
+pub fn spread(p: &Prediction) -> f64 {
+    p.sdm.hypot(p.sda)
+}
+
 /// P(acc320 > acc_needed) for y = log(1 − acc) ~ N(mu, sd).
 fn p_beat(mu: f64, sd: f64, needed: f64) -> f64 {
     if needed >= 1. {
@@ -111,9 +125,22 @@ pub fn pp_mu(p: &Prediction, stable: bool) -> f64 {
     p.mu + if stable { crate::evidence::STABLE_LN_Y320 * p.ln } else { 0. }
 }
 
+/// The per-note forecast's share in the pp forecast: the shown blend's move of ln(1 − accuracy), times this, moves the pp
+/// forecast's ln(1 − acc320). The PP chance ran on the population model alone while the card showed the blend (user
+/// 2026-12-12, Aegleseeker [Revelation]: 7 PP offers at 45–59 % to beat, 1 gain). Own walk-forward audit, 2,139 plays:
+/// pp forecast mean |error| 1.115 → .988 pp at .85 (4K/7K/10K all better; flat .75–1, vertex .83).
+pub const PP_BLEND: f64 = 0.85;
+/// Difficulties `score` rates again with the per-note forecast: the PP tab and the mix show the first few (~0.1 s each).
+const PER_NOTE_TOP: usize = 24;
+
+/// `pp` moved by the shown forecast's blend, `before` → `after` (`PredModel::blend`).
+pub fn blend_pp(pp: &mut Prediction, before: &Prediction, after: &Prediction) {
+    pp.mu += PP_BLEND * ((1. - after.acc_mid).max(1e-9).ln() - (1. - before.acc_mid).max(1e-9).ln());
+}
+
 /// The chance a play now ends above `acc` (acc320), as the PP rows count theirs.
 pub fn beat_chance(p: &Prediction, acc: f64, stable: bool) -> f64 {
-    p_beat(pp_mu(p, stable) + PESSIMISM * p.sdm, p.sda, acc)
+    p_beat(pp_mu(p, stable), spread(p), acc)
 }
 
 /// Best counted pp per beatmap → total, and the exact change of replacing or adding one map's best.
@@ -474,14 +501,15 @@ fn rate_allowed(rate: f64, p_up: f64, gain: f64, opt: &PpSettings) -> bool {
     (rate >= 1. || (opt.ht && p_up >= opt.ht_chance && gain >= opt.ht_gain)) && (opt.dt || rate <= 1.)
 }
 
-/// Recommender.score: one entry per difficulty, its best variant, every credible difficulty eligible.
-pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize) -> Vec<Pick> {
+/// Recommender.score: every credible variant, the likeliest gains first; each list keeps one per difficulty, the first that
+/// passes its own bars (`prepare`, the mix's `worker::pp_rows`). `per_note`: the per-note forecast's accuracy of an installed
+/// chart at a rate; the first `PER_NOTE_TOP` difficulties are rated again with it, as the card is (a net pass each).
+pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize, per_note: &mut dyn FnMut(&str, f64) -> Option<f64>) -> Vec<Pick> {
     let opt = s.settings;
     // Readiness per (keys, family name): cheap per pair, a few dozen pairs.
-    let mut states: HashMap<(i64, Option<String>), (f64, f64)> = HashMap::default();
+    let mut pushes: HashMap<i64, f64> = HashMap::default();
     for v in variants {
-        let key = (v.f.keys, v.skill.clone());
-        states.entry(key).or_insert_with(|| (s.session.push(Some(v.f.keys)), readiness(s.session, v.f.keys, v.skill.as_deref(), opt.push)));
+        pushes.entry(v.f.keys).or_insert_with(|| s.session.push(Some(v.f.keys)));
     }
     let cold: HashMap<i64, bool> = SUPPORTED_KEYS.map(|k| (k, s.session.activation(k, None) < COLD)).collect();
     struct Row {
@@ -500,54 +528,75 @@ pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize) -> Vec<Pick>
         central: f64,
         display: Option<Prediction>,
     }
-    let scored = background_map(variants, threads, |v| -> std::result::Result<Row, String> {
+    let row = |v: &Variant, net: Option<f64>| -> std::result::Result<Row, String> {
         let f = &*v.f;
         let (k, ranked) = (f.keys, RANKED_STATUS.contains(&v.approved));
-        let p = s.pp_model.predict(f, &v.md5, Some(v.bid), v.rate, s.pp_tables)?;
+        let mut p = s.pp_model.predict(f, &v.md5, Some(v.bid), v.rate, s.pp_tables)?;
+        let mut display = s.display.and_then(|(m, t)| m.predict(f, &v.md5, Some(v.bid), v.rate, t).ok());
+        if let (Some(acc), Some(d), Some((m, _))) = (net, display.as_mut(), s.display) {
+            let before = d.clone();
+            m.blend(d, f, acc);
+            blend_pp(&mut p, &before, d);
+        }
         let (mu, sdm, sda) = (p.mu, p.sdm, p.sda);
         let scored_mu = pp_mu(&p, s.stable);
         let mut pp = [0.; 21];
         for (out, z) in pp.iter_mut().zip(Z_Q) {
-            let y = scored_mu + PESSIMISM * sdm + sda * z;
+            let y = scored_mu + spread(&p) * z;
             *out = if ranked { v.scale * (5. * (1. - y.exp()) - 4.).max(0.) } else { 0. };
         }
         let best = s.ledger.best_of(v.bid);
         let gain = pp.iter().map(|&x| s.ledger.delta(best, x)).sum::<f64>() / 21.;
         let need = (best / v.scale.max(1e-9) + 4.) / 5.; // acc320 that would beat the counted best
-        let p_up = if ranked { p_beat(scored_mu + PESSIMISM * sdm, sda, need) } else { 0. };
+        let p_up = if ranked { p_beat(scored_mu, spread(&p), need) } else { 0. };
         let chal: f64 = s.typical.get(&k).map_or(0., |t| { let c: f64 = (mu - t) / sda; if c.is_nan() { 0. } else { c } });
         let normal = chal <= NORMAL_CHALLENGE;
-        let (ready, state) = states[&(k, v.skill.clone())];
+        let ready = pushes[&k];
         // Challenge is in attempt sds; each staircase step raises the ceiling by one step.
         let mut credible = chal <= NORMAL_CHALLENGE + PUSH_STEP * ready.min(PUSH_STEPS) && p_up >= if normal { opt.min_chance } else { opt.min_chance.max(PUSH_MIN_CHANCE) };
         credible &= rate_allowed(v.rate, p_up, gain, opt);
-        let display = s.display.and_then(|(m, t)| m.predict(f, &v.md5, Some(v.bid), v.rate, t).ok());
         let (dmu, dsd) = display.as_ref().map_or((s.shown.0 + s.shown.1 * mu, s.shown.1 * sdm.hypot(sda)), |d| (d.mu, d.sdm.hypot(d.sda)));
         let shown = shown_of(dmu);
         // The first play in an unactivated keymode is a comfortable probe: a long 7K session never authorises cold 10K DT.
         credible &= !cold.get(&k).copied().unwrap_or(true) || shown >= comfort(s.references, k);
-        // Choose the variant for this readiness BEFORE reducing a chart to one entry: otherwise a high-gain DT variant
-        // hides its safer NM/HT option.
-        let reference = s.references.get(&k);
-        let acc_target = acc_target(reference, state);
+        // A chart's rate: among its credible variants, the likeliest gain (chance × compressed gain), chosen BEFORE reducing
+        // the chart to one entry. Not its accuracy fit: an NM 83 % to gain 40pp lost to an HT 74 % to gain 5pp for sitting under
+        // the comfort accuracy (user 2026-12-12); the push staircase already bounds the challenge (`credible`).
         let central = v.scale * (1. - 5. * scored_mu.min(20.).exp()).max(0.);
-        let pp_target = reference.map_or(central, |r| { let t = (1. - state) * r.safe_pp + state * r.peak_pp; if t != 0. { t } else { central } });
         Ok(Row { shown, lo: (1. - (dmu + BAND_Z * dsd).min(20.).exp()).max(0.), hi: (1. - (dmu - BAND_Z * dsd).min(20.).exp()).max(0.), pp, gain, p_up, best, chal, normal, credible,
-                   value: worth(acc_target, shown, central, pp_target, gain) * p_up, central, p, display })
-    });
-    let rows: Vec<Option<Row>> = scored.into_iter().map(std::result::Result::ok).collect();
-    let mut order: Vec<usize> = (0..variants.len()).filter(|&i| rows[i].as_ref().is_some_and(|r| r.credible)).collect();
+                   value: utility(gain) * p_up, central, p, display })
+    };
+    let scored = background_map(variants, threads, |v| row(v, None));
+    let mut rows: Vec<Option<Row>> = scored.into_iter().map(std::result::Result::ok).collect();
     // A comfortable zero-gain variant must not hide another variant which passes readiness and offers a real gain.
+    let sort = |rows: &[Option<Row>]| {
+        let at = |i: usize| rows[i].as_ref().unwrap();
+        let mut order: Vec<usize> = (0..variants.len()).filter(|&i| rows[i].as_ref().is_some_and(|r| r.credible)).collect();
+        order.sort_by(|&a, &b| (at(b).gain >= opt.min_gain).cmp(&(at(a).gain >= opt.min_gain)).then(at(b).value.total_cmp(&at(a).value))
+            .then((variants[a].rate != 1.).cmp(&(variants[b].rate != 1.))));
+        order
+    };
+    // The leading difficulties, every rate of each, with the per-note forecast (installed charts: the net reads the file)
+    let mut lead: HashSet<i64> = HashSet::new();
+    for i in sort(&rows) {
+        if lead.len() >= PER_NOTE_TOP {
+            break;
+        }
+        if s.installed.contains_key(&variants[i].md5) {
+            lead.insert(variants[i].bid);
+        }
+    }
+    for (i, v) in variants.iter().enumerate().filter(|(_, v)| lead.contains(&v.bid)) {
+        let net = s.installed.get(&v.md5).and_then(|inst| per_note(&inst.sha256, v.rate));
+        if net.is_some() {
+            rows[i] = row(v, net).ok();
+        }
+    }
+    let order = sort(&rows);
     let at = |i: usize| rows[i].as_ref().unwrap();
-    order.sort_by(|&a, &b| (at(b).gain >= opt.min_gain).cmp(&(at(a).gain >= opt.min_gain)).then(at(b).value.total_cmp(&at(a).value))
-        .then((variants[a].rate != 1.).cmp(&(variants[b].rate != 1.))));
-    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for i in order {
         let (v, r) = (&variants[i], at(i));
-        if !seen.insert(v.bid) {
-            continue;
-        }
         let inst = s.installed.get(&v.md5);
         out.push(Pick {
             mode: "pp".into(), bid: Some(v.bid), rate: v.rate, var: v.var.to_string(), keys: v.f.keys, title: v.file.clone(), sha: inst.map(|i| i.sha256.clone()),
@@ -569,10 +618,11 @@ pub fn prepare(candidates: &[Pick], session: &Session, ledger: &Ledger, referenc
     let k0 = session.current_keys().unwrap_or(home_keys);
     let floor = ledger.p.get(99).copied().unwrap_or(0.);
     let mut rows = Vec::new();
+    let mut seen = HashSet::new();
     for source in candidates {
         let (gain, p_up) = (source.gain.unwrap_or(0.), source.p_up.unwrap_or(0.));
         let sd_model = source.pp_pred.as_ref().map_or(source.pred.sdm, |p| p.sdm);
-        if !source.ranked || gain < opt.min_gain || sd_model >= 1. || p_up < opt.min_chance {
+        if !source.ranked || gain < opt.min_gain || sd_model >= 1. || p_up < opt.min_chance || seen.contains(&source.bid) {
             continue;
         }
         let (keys, acc) = (source.keys, source.pred.acc_mid);
@@ -593,6 +643,7 @@ pub fn prepare(candidates: &[Pick], session: &Session, ledger: &Ledger, referenc
         let target_pp = reference.map_or(pp, |r| (1. - state) * r.safe_pp + state * r.peak_pp);
         let headroom = (pp - source.best.unwrap_or(pp)).max(0.) / (pp * 0.1).max(20.);
         let continuity = if keys == k0 { 1. } else { OTHER_KEYMODE };
+        seen.insert(source.bid);
         let mut c = source.clone();
         c.purpose = (if cold { "probe" } else if source.push_only || state > 0.8 { "push" } else { "farm" }).to_string();
         // Likely improvements come far more often than long shots (user 2026-09-30).
@@ -639,9 +690,9 @@ pub fn expected(p: &Prediction, stars: f64, hits: f64, stable: bool) -> f64 {
 
 pub fn estimates_at(p: &Prediction, scale: f64, bid: Option<i64>, ledger: &Ledger, stable: bool) -> (f64, f64, Option<f64>, f64, f64) {
     let mu = pp_mu(p, stable);
-    let pp: Vec<f64> = Z_Q.iter().map(|z| scale * (5. * (1. - (mu + PESSIMISM * p.sdm + p.sda * z).exp()) - 4.).max(0.)).collect();
+    let pp: Vec<f64> = Z_Q.iter().map(|z| scale * (5. * (1. - (mu + spread(p) * z).exp()) - 4.).max(0.)).collect();
     let best = bid.map_or(0., |b| ledger.best_of(b));
-    (pp[16], pp[4], (best != 0.).then_some(best), pp.iter().map(|&x| ledger.delta(best, x)).sum::<f64>() / 21., p_beat(mu + PESSIMISM * p.sdm, p.sda, (best / scale.max(1e-9) + 4.) / 5.))
+    (pp[16], pp[4], (best != 0.).then_some(best), pp.iter().map(|&x| ledger.delta(best, x)).sum::<f64>() / 21., p_beat(mu, spread(p), (best / scale.max(1e-9) + 4.) / 5.))
 }
 
 /// The keymode contributing most account pp, else the most played lately.

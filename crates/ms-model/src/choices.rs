@@ -31,6 +31,7 @@ pub struct Choice {
     /// Under the target at every rate of the range, offered at the nearest (predict::LEARN_FLOOR): a choice only while its
     /// skill has fewer than LEARN_POOL charts at the target in the keymode (`Choices::learners`).
     pub learning: bool,
+    pub target: f64, // the chart's own accuracy target, model units (`Targets::for_chart`)
 }
 
 /// Charts a learning slot keeps (`Choices::learners`): enough for a session's turns of one skill in one keymode.
@@ -1014,7 +1015,7 @@ mod list_tests {
 
     fn choice(sha: &str, nps: f64, group: &str) -> Choice {
         Choice { sha: sha.into(), md5: sha.into(), keys: 7, rate: 1., value: 0., installed: true, convert: false, source_web: false, playcount: -1., family: sha.into(), description: "Mixed".into(),
-                 group: group.into(), nps, length: 180., profile: vec![1.], acc_mid: 0.94, matched: Vec::new(), practice: String::new(), pred: Prediction::default(), generated_at: 0., learning: false }
+                 group: group.into(), nps, length: 180., profile: vec![1.], acc_mid: 0.94, matched: Vec::new(), practice: String::new(), pred: Prediction::default(), generated_at: 0., learning: false, target: 0.96 }
     }
 
     fn prepared(rows: Vec<Choice>, keys: &[i64]) -> Prepared {

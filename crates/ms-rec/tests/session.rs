@@ -3,7 +3,7 @@ use ms_data::store::{annotate_attempt, connect, log_event, Event};
 use ms_model::personal::{Completion, WarmModels};
 use ms_model::predict::{Consts, Mode, Slopes};
 use ms_model::session::{Session, SESSION_GAP};
-use ms_model::warmup::{activation, session_minutes, Done, FormPrior, Model};
+use ms_model::warmup::{activation, fatigue_load, session_minutes, Done, FormPrior, Model};
 use ms_rec::recommender::family_transfer;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -165,7 +165,7 @@ fn a_normal_cold_loss_is_not_counted_again_as_bad_form() {
     ev[1] = event(2, 1100., "finish", "md5:m0", json!({"y": -2.5, "played_seconds": 100.}));
     let s = session(ev, 1101., Some(m.clone()));
     assert!(s.correction(7, Some("chordjack")).abs() < 1e-12);
-    assert!(m.penalty(&consts(), 7, Some("chordjack"), s.activation(7, None), 0., None, s.session_clock()) > 0.);
+    assert!(m.penalty(&consts(), 7, Some("chordjack"), s.activation(7, None), 0., None, s.session_clock(), s.fatigue(7)) > 0.);
 }
 
 fn paired(pp_y: f64, y_lazer: f64) -> Vec<Arc<Event>> {
@@ -247,15 +247,20 @@ fn the_session_clock_counts_every_keymode_and_restarts_after_a_gap() {
 
 #[test]
 fn session_warm_up_and_fatigue_reach_the_live_penalty() {
-    use ms_model::personal::{FATIGUE_ONSET, SESSION_TAU};
     let c = consts();
-    let flat = |session, fatigue| Mode { tau: 6., log_rate: true, amplitudes: vec![0.; c.families.len()], session, fatigue };
+    let flat = |session, fatigue| Mode { tau: 6., log_rate: true, amplitudes: vec![0.; c.families.len()], session, session_tau: 15., fatigue, fatigue_tau: 240., fatigue_onset: 60. };
     let m = model(vec![(7, flat(0.2, 0.1))], Vec::new());
-    let penalty = |m: &Model, minutes, clock| m.penalty(&c, 7, Some("chordjack"), minutes, 0., Some(1.), clock);
-    assert!((penalty(&m, 0., 0.) - 0.2).abs() < 1e-12);
-    assert!((penalty(&m, 0., SESSION_TAU) - 0.2 / std::f64::consts::E).abs() < 1e-12);
-    assert!((penalty(&m, 30., FATIGUE_ONSET + 60.) - 0.1).abs() < 1e-3);
-    assert_eq!(penalty(&model(vec![(7, flat(0., 0.))], Vec::new()), 0., 0.), 0.);
+    let penalty = |m: &Model, minutes, clock, tired| m.penalty(&c, 7, Some("chordjack"), minutes, 0., Some(1.), clock, tired);
+    assert!((penalty(&m, 0., 0., 0.) - 0.2).abs() < 1e-12);
+    assert!((penalty(&m, 0., 15., 0.) - 0.2 / std::f64::consts::E).abs() < 1e-12);
+    // two hours of 4K maps just ended tire 7K too: the load past the 60-minute onset costs .1 an hour; τ·ln 2 of rest halves it
+    let played: Vec<Done> = (0..60).map(|i| Done { end: 120. * (i + 1) as f64, begun: 120. * i as f64, seconds: 120., keys: Some(4), family: 0, identity: i.to_string() }).collect();
+    let now = 7200.;
+    let (tired, load) = (m.fatigue(7, &played, now), fatigue_load(&played, now, 240.));
+    assert!(load > 90. && (tired - 0.1 * (load - 60.) / 60.).abs() < 1e-12, "{load} {tired}");
+    assert!((fatigue_load(&played, now + 240. * 60. * std::f64::consts::LN_2, 240.) - load / 2.).abs() < 1e-9);
+    assert!((penalty(&m, 30., 1e9, tired) - tired).abs() < 1e-3);
+    assert_eq!(penalty(&model(vec![(7, flat(0., 0.))], Vec::new()), 0., 0., 0.), 0.);
 }
 
 #[test]
@@ -271,7 +276,7 @@ fn a_map_finished_this_session_is_known_as_such() {
 fn the_form_readout_names_the_reason() {
     let c = consts();
     let plays: Vec<Completion> = (0..16).map(|i| Completion { end: 1000. + 600. * i as f64, t: 700. + 600. * i as f64, keys: 7, family: c.family("chordjack"), played_seconds: 300., key: Some(i.to_string()), chart: i.to_string() }).collect();
-    let m = model(vec![(7, Mode { tau: 6., amplitudes: vec![0.; c.families.len()], session: 0.2, fatigue: 0.2, ..Mode::default() })], plays);
+    let m = model(vec![(7, Mode { tau: 6., amplitudes: vec![0.; c.families.len()], session: 0.2, session_tau: 8., fatigue: 0.2, fatigue_tau: 240., fatigue_onset: 30., ..Mode::default() })], plays);
     assert_eq!(session(Vec::new(), 1100., Some(m.clone())).form_state(7).0, Some("warming up"));
     assert_eq!(session(Vec::new(), 1000. + 600. * 15. + 60., Some(m.clone())).form_state(7).0, Some("fading"));
     let calm = session(Vec::new(), 1000. + 600. * 5., Some(m.clone())).form_state(7);
@@ -290,21 +295,20 @@ fn the_prior_changes_rate_demand_by_readiness() {
     let capacity = |minutes| m.capacity(&c, 7, Some("chordstream"), minutes);
     // A player without a fit of their own starts on the user's 7K curve: cold capacity under 1, recovering with readiness.
     assert!(capacity(0.) < 0.95 && capacity(0.) < capacity(4.) && capacity(4.) < capacity(12.) && capacity(12.) < 1.);
-    let penalty = |seconds, slope| m.penalty(&c, 7, Some("chordstream"), 0., seconds, Some(slope), 0.);
+    let penalty = |seconds, slope| m.penalty(&c, 7, Some("chordstream"), 0., seconds, Some(slope), 0., 0.);
     assert!(penalty(120., 5.) > penalty(120., 2.));
     assert!(penalty(240., 3.) < penalty(0., 3.));
 }
 
 #[test]
 fn a_warmed_up_player_pays_no_session_warm_up_on_a_chart() {
-    use ms_model::personal::SESSION_TAU;
     // v0.5.8: the per-family table held session_cold at clock 0, every chart kept it all session.
     let c = consts();
-    let m = model(vec![(7, Mode { tau: 4., log_rate: true, amplitudes: vec![0.1; c.families.len()], session: 0.2, fatigue: 0. })], (0..400).map(|i| {
+    let m = model(vec![(7, Mode { tau: 4., log_rate: true, amplitudes: vec![0.1; c.families.len()], session: 0.2, session_tau: 15., ..Mode::default() })], (0..400).map(|i| {
         Completion { end: 1000. + 120. * i as f64, t: 880. + 120. * i as f64, keys: 7, family: 0, played_seconds: 120., key: Some(i.to_string()), chart: i.to_string() }
     }).collect());
     let early = session(Vec::new(), 1001., Some(m.clone())).tables(&[7]);
-    assert!((early.by_keys[&7].session - 0.2 * (-2. / SESSION_TAU).exp()).abs() < 1e-3, "{}", early.by_keys[&7].session);
+    assert!((early.by_keys[&7].session - 0.2 * (-2. / 15f64).exp()).abs() < 1e-3, "{}", early.by_keys[&7].session);
     let late = session(Vec::new(), 1000. + 120. * 399. + 1., Some(m)).tables(&[7]);
     assert!(late.by_keys[&7].session.abs() < 1e-6, "{}", late.by_keys[&7].session);
 }

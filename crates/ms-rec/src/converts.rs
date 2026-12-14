@@ -316,10 +316,11 @@ fn download(set: i64, to: &Path, report: Report) -> std::result::Result<(), Stri
     })
 }
 
-/// A mirror answered and refused this set (403, 404, 410, 451): the map, not the server. 429, 5xx, timeouts and dropped
-/// connections are the server's.
+/// Every mirror answered and refused this set (403, 404, 410, 451): the map, not the servers. 429, 5xx, timeouts and
+/// dropped connections are a server's, and one mirror's refusal isn't the others' (2026-12-10: catboy 403 on a set
+/// osu.direct serves, while osu.direct answered 525).
 fn refused(errors: &str) -> bool {
-    errors.split(" · ").any(|e| e.rsplit("status code ").next().filter(|_| e.contains("status code ")).and_then(|c| c.trim().parse::<u16>().ok())
+    errors.split(" · ").all(|e| e.rsplit("status code ").next().filter(|_| e.contains("status code ")).and_then(|c| c.trim().parse::<u16>().ok())
         .is_some_and(|c| matches!(c, 403 | 404 | 410 | 451)))
 }
 
@@ -342,7 +343,11 @@ fn fetch(url: &str, to: &Path, report: Report) -> std::result::Result<(), String
     if !report(&format!("Downloading from {host}…"), None) {
         return Err(CANCELLED.into());
     }
-    let response = ureq::get(url).set("User-Agent", UA).timeout(Duration::from_secs(120)).call().map_err(|e| e.to_string())?;
+    // The host only: a mirror's redirect URL carries a signed download link (user 2026-12-10 saw one in the status line).
+    let response = ureq::get(url).set("User-Agent", UA).timeout(Duration::from_secs(120)).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("{host}: status code {code}"),
+        ureq::Error::Transport(t) => format!("{host}: {}{}", t.kind(), t.message().map_or(String::new(), |m| format!(": {m}"))),
+    })?;
     let total = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).filter(|&t| t > 0);
     let part = to.with_extension("osz.part");
     let (mut reader, mut file) = (response.into_reader(), std::fs::File::create(&part).map_err(|e| e.to_string())?);
@@ -566,8 +571,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mirror_refusing_the_set_counts_against_the_map() {
-        assert!(refused("https://catboy.best/d/1: status code 403 · https://osu.direct/api/d/1: status code 503"));
+    fn only_every_mirror_refusing_the_set_counts_against_the_map() {
+        assert!(refused("catboy.best: status code 403 · osu.direct: status code 404"));
+        assert!(!refused("catboy.best: status code 403 · osu.direct: status code 525"));
         assert!(!refused("https://catboy.best/d/1: status code 503 · https://osu.direct/api/d/1: status code 429"));
         assert!(!refused("https://catboy.best/d/1: Connection Failed: tls connection init failed · x: timed out"));
     }

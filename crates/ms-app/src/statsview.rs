@@ -498,8 +498,11 @@ impl App {
                     theme::dim_small(ui, name);
                 }
             });
-            let fatigue = if form.fatigue != 0. { format!("you lose about {:.1}% an hour.", form.fatigue.abs()) } else { "no drop shows yet.".to_string() };
-            theme::dim_small(ui, format!("The first minutes of a session cost up to {:.1}%. After 2 hours {fatigue}", form.warmup.abs()));
+            let fatigue = if form.fatigue != 0. {
+                format!(" Past {:.0} minutes of recent play you lose about {:.1}% per hour played; a {} break recovers half.", form.fatigue_onset,
+                        form.fatigue.abs(), crate::fmt::duration(60. * form.fatigue_tau * std::f64::consts::LN_2))
+            } else { " No fatigue shows yet.".to_string() };
+            theme::dim_small(ui, format!("The first minutes of a session cost up to {:.1}%.{fatigue}", form.warmup.abs()));
         }
         let (local, public, newest) = page.evidence;
         let c = ms_rec::engine::commas;

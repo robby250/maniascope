@@ -1,5 +1,5 @@
 //! warmup.Model: live cold-to-warm parameters from the fit, readiness and the session clock.
-use crate::personal::{Completion, WarmModels, WarmReport, CAPACITY_PRIOR, COOLING, FATIGUE_ONSET, GAP, SESSION_TAU};
+use crate::personal::{fatigue_hours, tiring, Completion, WarmModels, WarmReport, CAPACITY_PRIOR, COOLING, GAP};
 use crate::predict::{Consts, HashMap, Mode, Slopes};
 use std::collections::HashSet;
 
@@ -36,9 +36,11 @@ const DEFAULT_AMPLITUDES: [f64; 8] = [0.07382986184278191, 0.12960057492617003, 
 fn pooled(modes: &HashMap<i64, Mode>, families: usize) -> Mode {
     if modes.is_empty() {
         // A player without a fit of their own gets the user's own 7K curve (user 2026-11-08: "make the default warmup curve be
-        // the same as my custom warmup curve"; fitted on 422 sessions, 898 cold rows, G835LX 2026-11-08).
+        // the same as my custom warmup curve"; fitted on 422 sessions, 898 cold rows, G835LX 2026-11-08); its session warm-up
+        // and fatigue from the user's 7K fit of 2026-12-13 (G835LX 12-08 db: the session warm-up fading over 15 minutes of clock,
+        // fatigue per hour of load past 90 minutes, recovering with τ 960 minutes).
         let amplitudes = if families == DEFAULT_AMPLITUDES.len() { DEFAULT_AMPLITUDES.to_vec() } else { vec![CAPACITY_PRIOR; families] };
-        return Mode { tau: 1., log_rate: true, amplitudes, session: 0.09097194700514105, fatigue: 0.020472369594539724 };
+        return Mode { tau: 1., log_rate: true, amplitudes, session: 0.0969, session_tau: 15., fatigue: 0.0232, fatigue_tau: 960., fatigue_onset: 90. };
     }
     let all: Vec<&Mode> = modes.values().collect();
     Mode {
@@ -46,7 +48,10 @@ fn pooled(modes: &HashMap<i64, Mode>, families: usize) -> Mode {
         log_rate: all[0].log_rate,
         amplitudes: (0..families).map(|i| median(all.iter().map(|m| m.amplitudes[i]).collect())).collect(),
         session: median(all.iter().map(|m| m.session).collect()),
+        session_tau: median(all.iter().map(|m| m.session_tau).collect()),
         fatigue: median(all.iter().map(|m| m.fatigue).collect()),
+        fatigue_tau: median(all.iter().map(|m| m.fatigue_tau).collect()),
+        fatigue_onset: median(all.iter().map(|m| m.fatigue_onset).collect()),
     }
 }
 
@@ -75,12 +80,21 @@ impl Model {
     /// The session-long warm-up over a map starting `clock` minutes into the session, before any rate slope.
     pub fn session_cold(&self, keys: i64, clock: f64, seconds: f64) -> f64 {
         let d = (seconds / 60.).clamp(0., 10.);
-        let mean = over(d, SESSION_TAU);
-        self.parameters(keys).session * (-clock.max(0.) / SESSION_TAU).exp() * mean + self.fatigue(keys, clock)
+        let p = self.parameters(keys);
+        if p.session == 0. {
+            return 0.;
+        }
+        p.session * (-clock.max(0.) / p.session_tau).exp() * over(d, p.session_tau)
     }
 
-    pub fn fatigue(&self, keys: i64, clock: f64) -> f64 {
-        self.parameters(keys).fatigue * (clock - FATIGUE_ONSET).max(0.) / 60.
+    /// Fatigue at `now` before any rate slope: the keymode's fitted loss per hour of played load past its onset, the load
+    /// every keymode's finished maps still leave (personal::FATIGUE_TAUS).
+    pub fn fatigue(&self, keys: i64, history: &[Done], now: f64) -> f64 {
+        let p = self.parameters(keys);
+        if p.fatigue == 0. {
+            return 0.;
+        }
+        p.fatigue * fatigue_hours(fatigue_load(history, now, p.fatigue_tau), p.fatigue_onset)
     }
 
     /// A family's readiness loss alone: session_cold depends on the clock, so a table of this can't hold it.
@@ -89,10 +103,11 @@ impl Model {
         p.amplitudes[family] * (-minutes.max(0.) / p.tau).exp()
     }
 
-    pub fn penalty(&self, c: &Consts, keys: i64, skill: Option<&str>, minutes: f64, seconds: f64, slope: Option<f64>, clock: f64) -> f64 {
+    /// `fatigue`: `Model::fatigue` now.
+    pub fn penalty(&self, c: &Consts, keys: i64, skill: Option<&str>, minutes: f64, seconds: f64, slope: Option<f64>, clock: f64, fatigue: f64) -> f64 {
         let p = self.parameters(keys);
         let d = (seconds / 60.).clamp(0., 10.);
-        let loss = self.amplitude(c, keys, skill) * (-minutes.max(0.) / p.tau).exp() * over(d, p.tau) + self.session_cold(keys, clock, seconds);
+        let loss = self.amplitude(c, keys, skill) * (-minutes.max(0.) / p.tau).exp() * over(d, p.tau) + self.session_cold(keys, clock, seconds) + fatigue;
         if p.log_rate { loss * slope.unwrap_or(3.) } else { loss }
     }
 }
@@ -139,6 +154,11 @@ pub fn activation(history: &[Done], now: f64, keys: i64, target: Option<usize>, 
         Some(last) if now - last <= GAP => state * (-(now - last).max(0.) / COOLING).exp(),
         _ => 0.,
     }
+}
+
+/// Played minutes that still tire at `now`, recovering with `tau` minutes (personal::loads for the fit).
+pub fn fatigue_load(history: &[Done], now: f64, tau: f64) -> f64 {
+    distinct(history, now).iter().map(|a| tiring(a.seconds / 60., now - a.end, tau)).sum()
 }
 
 /// Minutes since the current session's first completed map began, any keymode; 0 when no session is running.

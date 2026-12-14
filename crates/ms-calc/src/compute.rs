@@ -56,18 +56,17 @@ pub struct Shared {
 
 /// Rates every skill series. A series `rated` already holds unchanged keeps its rating: the pass after
 /// execution::attribute changes few series, and rating them all again cost a fifth of a chart's analysis.
-fn series_dict_scores(sc: &mut Dict, series: &Series, judged: &skills::Judged, keys: usize, prm: &Params, rated: &mut Vec<(Vec<f64>, skills::Pool, f64)>, only: Option<&[&str]>) {
+fn series_dict_scores(sc: &mut Dict, series: &Series, judged: &skills::Judged, keys: usize, prm: &Params, rated: &mut Vec<(Vec<f64>, f64)>, only: Option<&[&str]>) {
     for &key in &series.keys {
         if key == Sk::switch || only.is_some_and(|o| !o.contains(&key.name())) {
             continue;
         }
         let s = series.get(key);
-        let pool = skills::Pool::of(key.name());
-        let r = match rated.iter().find(|(v, p, _)| *p == pool && v.as_slice() == s) { // the rating reads only the series and its pooling: equal ones share it
-            Some(hit) => hit.2,
+        let r = match rated.iter().find(|(v, _)| v.as_slice() == s) { // the rating reads only the series: equal ones share it
+            Some(hit) => hit.1,
             None => {
-                let r = skills::rating_as(s, judged, keys, pool, &prm.k);
-                rated.push((s.to_vec(), pool, r));
+                let r = skills::rating(s, judged, keys, &prm.k);
+                rated.push((s.to_vec(), r));
                 r
             }
         };
@@ -476,9 +475,10 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     model::apply(prm, &mut res, chart.od, rate);
     crate::tick::lap("model::apply");
     // The population's note model reads the notes as written and this pass's strain, as its records were made (`notefeat::
-    // chart_records`); not in the physical sub-pass, and not in a trace (the records' own source).
+    // chart_records`); in the no-SV sub-pass too (its rating is the card's without-SV side: without the net it read 24.38 against
+    // the constant-scroll chart's 24.39), not in a trace (the records' own source).
     // on top of the fitted calculator only: the net's level curves are fitted against its ratings
-    if !lean && !tracing && (k.NOTE_W != 0.0 || k.NOTE_W_TOP != 0.0) && prm.model["joint"]["modes"][chart.keys.to_string()].is_object() {
+    if !tracing && (k.NOTE_W != 0.0 || k.NOTE_W_TOP != 0.0) && prm.model["joint"]["modes"][chart.keys.to_string()].is_object() {
         // the switch strain (`mix_factor`) sits outside every public-fitted corrector (model::final_from_base): the public scores hold
         // no chart in its regime, so the net reads, and is compared at, the rating without it (with it, its level curve took most
         // of BURDEN [st_3]'s lift back: note factor .873 against Snow Drive's 1.005, plan 2026-12-02)
@@ -493,6 +493,7 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
                 (Some((had, r)), None) if had.holds(want) => net.rating(&r, shipped, chart.keys, &total, &named, k.BIN),
                 _ => {
                     let records = crate::notefeat::records_of(written, rate, &total, named("chordjack"), k.BIN, want);
+                    crate::tick::lap("note records_of");
                     net.rating(&records, shipped, chart.keys, &total, &named, k.BIN)
                 }
             };
@@ -503,6 +504,7 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
                 let mut taps = written.clone();
                 taps.end.clone_from(&taps.t);
                 let records = crate::notefeat::records_of(&taps, rate, rice, named("chordjack"), k.BIN, net.need());
+                crate::tick::lap("press records_of");
                 net.rating(&records, res.fget("press_overall", shipped * mix) / mix, chart.keys, rice, &named, k.BIN).0
             });
             model::note_correction(prm, &mut res, net, note, press_note, mix);
