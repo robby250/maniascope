@@ -4,7 +4,7 @@ use crate::pyjson::dumps;
 use crate::realm::dump;
 use crate::replays;
 use crate::stable::{self, sha256_files};
-use crate::store::{acc320, kv_get, kv_set, local_stamp, now, score_key, stable_key, stable_miss_ratio, timestamp, tracking_allowed, upsert_score, variant, Db, Score, Stats};
+use crate::store::{acc320, kv_get, kv_set, local_stamp, now, score_key, stable_key, StableLoss, timestamp, tracking_allowed, upsert_score, variant, Db, Score, Stats};
 use chrono::DateTime;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -158,7 +158,7 @@ pub struct Imported {
     pub seen: usize,
     pub new: i64,
     pub installed: usize,
-    pub miss_ratio: Option<f64>,
+    pub stable_loss: Option<StableLoss>,
     /// the installed library changed (maps added, removed or re-ranked)
     pub changed: bool,
 }
@@ -171,7 +171,7 @@ pub fn import_realm(db: &Db, realm: Option<&Path>, user_id: Option<i64>) -> R<Im
     let last = kv_get(db, "realm_stamp").unwrap_or(Value::Null);
     if stamp.is_some() && last.get("file") == stamp.as_ref() {
         let installed = last["maps"].as_u64().unwrap_or(0) as usize; // as the full read counted them
-        return Ok(Imported { user_id: kv_get(db, "user_id").and_then(|v| v.as_i64()), seen: 0, new: 0, installed, miss_ratio: None, changed: false });
+        return Ok(Imported { user_id: kv_get(db, "user_id").and_then(|v| v.as_i64()), seen: 0, new: 0, installed, stable_loss: None, changed: false });
     }
     let raw = snapshot(Some(&source), true, None).inspect_err(|e| {
         let _ = kv_set(db, "manifest_error", &json!(e.lines().next().unwrap_or("").chars().take(160).collect::<String>()));
@@ -223,7 +223,7 @@ pub fn import_realm(db: &Db, realm: Option<&Path>, user_id: Option<i64>) -> R<Im
         kv_set(db, "realm_stamp", &json!({"file": stamp, "maps": maps.len()})).map_err(sql)?; // last: a failed import retries
         kv_set(db, "stable_stamp", &Value::Null).map_err(sql)?; // the library is lazer's now
     }
-    Ok(Imported { user_id, seen: scores.len(), new: after - before, installed: maps.len(), miss_ratio: None, changed })
+    Ok(Imported { user_id, seen: scores.len(), new: after - before, installed: maps.len(), stable_loss: None, changed })
 }
 
 /// The Songs folder: osu!.<user>.cfg's BeatmapDirectory when it exists here, else <root>/Songs.
@@ -283,7 +283,7 @@ pub fn import_stable(db: &Db, root: Option<&Path>) -> R<Imported> {
     let last = kv_get(db, "stable_stamp").unwrap_or(Value::Null);
     if stamp[0].is_array() && last.get("files") == Some(&stamp) {
         return Ok(Imported { user_id: kv_get(db, "user_id").and_then(|v| v.as_i64()), seen: 0, new: 0, installed: last["maps"].as_u64().unwrap_or(0) as usize,
-                             miss_ratio: kv_get(db, "stable_miss_ratio").and_then(|v| v.as_f64()), changed: false });
+                             stable_loss: Some(StableLoss::of(db).map_err(sql)?), changed: false });
     }
     // stable writes osu!.db when it first closes; until then its library is empty here, not an error
     let read = (root.join("osu!.db").is_file() || !root.join("osu!.exe").is_file())
@@ -382,12 +382,12 @@ pub fn import_stable(db: &Db, root: Option<&Path>) -> R<Imported> {
     kv_set(db, "stable_player", &json!(player)).map_err(sql)?;
     kv_set(db, "realm_stamp", &Value::Null).map_err(sql)?; // the library is stable's now: the next lazer import reads it all
     replays::archive_stable(db, Some(&root)).map_err(sql)?;
-    let ratio = stable_miss_ratio(db).map_err(sql)?;
-    kv_set(db, "stable_miss_ratio", &json!(ratio)).map_err(sql)?;
+    let loss = StableLoss::fit(db).map_err(sql)?;
+    loss.save(db).map_err(sql)?;
     let (host, store) = local_origin("stable");
     set_origin(db, &host, &store).map_err(sql)?;
     kv_set(db, "stable_stamp", &json!({"files": stamp, "maps": maps.len()})).map_err(sql)?; // last: a failed import retries
-    Ok(Imported { user_id, seen: scores.len(), new: after - before, installed: maps.len(), miss_ratio: Some(ratio), changed })
+    Ok(Imported { user_id, seen: scores.len(), new: after - before, installed: maps.len(), stable_loss: Some(loss), changed })
 }
 
 /// The active client's scores and installed maps.

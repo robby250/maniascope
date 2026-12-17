@@ -471,7 +471,7 @@ impl App {
                 self.toggle_details(ui.ctx());
             }
             // Beside Details, by name (user 2026-11-21: "get rid of the '...' button and add a \"Settings\" button").
-            if ui.add(theme::Btn::new("Settings").selected(self.open.menu)).on_hover_text("Settings and website charts").clicked() {
+            if ui.add(theme::Btn::new("Settings").selected(self.open.menu)).on_hover_text("Settings and website maps").clicked() {
                 self.open.menu = !self.open.menu;
             }
         });
@@ -579,7 +579,7 @@ impl App {
                     ui.ctx().request_repaint_after(f.1.saturating_duration_since(Instant::now()));
                 }
                 let progress = if busy { note.as_str() } else { "" };
-                let foot = [flash, progress, self.foot.as_str(), if continuing { "website charts continuing" } else { "" }].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                let foot = [flash, progress, self.foot.as_str(), if continuing { "website maps continuing" } else { "" }].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" · ");
                 ui.add(egui::Label::new(RichText::new(&foot).color(DIM).text_style(TextStyle::Small)).truncate()).on_hover_text(foot);
             });
         });

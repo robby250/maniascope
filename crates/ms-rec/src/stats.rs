@@ -114,7 +114,7 @@ pub struct Page {
     pub peak: Option<(i64, f64)>,
     pub maps: usize,
     pub plays: usize,
-    pub diagnostics: Vec<(String, f64, usize)>, // skill, delta, maps
+    pub diagnostics: Vec<(String, f64, usize)>, // skill, delta (shown accuracy points), maps
     pub session: bool,
 }
 
@@ -309,30 +309,26 @@ struct Ctx<'a> {
     model: &'a PredModel,
     fit: &'a Fit,
     warmup: &'a Arc<Model>,
-    rec: &'a Engine,
+    b: &'a Basis,
     dicts: HashMap<(String, u64), Arc<Dict>>,
     shown: (f64, f64), // displayed log miss = a + b · the model's
     attempt_sd: HashMap<i64, f64>, // attempt_sd
-    stable_ratio: Vec<(f64, f64)>, // (pass mark, the player's stable/lazer miss ratio there) of every stable dan mark
+    stable_loss: ms_data::store::StableLoss, // the player's stable loss from lazer's, for stable dan marks
 }
 
 impl Ctx<'_> {
     fn feats(&self, r: &Evidence) -> &Feats {
-        &self.rec.r.fitted.rows.feats[r.f]
+        &self.b.fitted.rows.feats[r.f]
     }
 
     fn dict(&self, r: &Evidence) -> Option<&Arc<Dict>> {
         self.dicts.get(&(r.chart.clone(), r.rate.to_bits()))
     }
 
-    fn stable_ratio(&self, mark: f64) -> f64 {
-        self.stable_ratio.iter().find(|r| (r.0 - mark).abs() < 1e-9).map_or(0.88, |r| r.1)
-    }
-
     /// Predicted lazer miss of a chart as the playlist predicts an unseen one: rested, warm, neutral form, no rust, practised
     /// once (the model's retry gain). `id` never matches a played chart, so own scores on it get no say.
     fn miss(&self, f: &Feats, id: &str, rate: f64) -> Option<f64> {
-        let families = self.rec.c.families.len();
+        let families = self.b.c.families.len();
         let neutral = KeyState { form: vec![0.; families + 1], penalty: vec![0.; families], session: 0., session_tau: 1., fatigue: 0., activation: vec![10.; families], warmth: 10., rust: 0. };
         let mut session = PredSession { warm: true, by_keys: HashMap::default(), charts: HashMap::default() };
         session.by_keys.insert(f.keys, neutral);
@@ -364,7 +360,7 @@ impl Ctx<'_> {
         // lazer miss × the player's stable/lazer miss ratio at that accuracy × e^(STABLE_LN_Y × LN share) (user 2026-11-13:
         // "doing the acc targets for all dans for stable then converting the acc to lazer").
         let pass = |tier: &str| dans::pass(series, tier);
-        let songs = dans::songs(series, &self.rec.c);
+        let songs = dans::songs(series, &self.b.c);
         let (mut y, mut bar) = (Vec::new(), None);
         // Each song counts by its standing in the skill (user 2026-11-13: every 7K skill read the same 7.7): dan songs hold every
         // skill above the card's cut, so counting each counted song fully made every skill's songs the same set.
@@ -377,7 +373,7 @@ impl Ctx<'_> {
             bar.get_or_insert(mark);
             let misses: Vec<(f64, f64)> = picked.iter().filter_map(|(id, f, w)| {
                 let lazer = self.miss(f, id, 1.)? * (-BEST_OF_3_Z * self.attempt_sd.get(&f.keys).copied().unwrap_or(0.)).exp();
-                Some((if stable { lazer * self.stable_ratio(mark) * (crate::evidence::STABLE_LN_Y * f.z_tail[0]).exp() } else { lazer }, *w))
+                Some((if stable { self.stable_loss.stable(lazer) * (crate::evidence::STABLE_LN_Y * f.z_tail[0]).exp() } else { lazer }, *w))
             }).collect();
             let mass: f64 = misses.iter().map(|m| m.1).sum();
             y.push((mass > 0.).then(|| ((misses.iter().map(|m| m.0 * m.1).sum::<f64>() / mass).max(1e-6).ln() - (1. - mark).ln(), mass)));
@@ -408,10 +404,10 @@ impl Ctx<'_> {
         if !self.fit.keys.contains(&keys) {
             return None;
         }
-        let c = &self.rec.c;
+        let c = &self.b.c;
         let rows: Vec<personal::Row> = local.iter().map(|r| personal_row(r, r.y, 0.)).collect();
         let transfer = crate::recommender::family_transfer(c);
-        let steps = personal::steps(c, &rows, &self.rec.r.fitted.rows.feats, &transfer, personal::GAP, personal::COOLING);
+        let steps = personal::steps(c, &rows, &self.b.fitted.rows.feats, &transfer, personal::GAP, personal::COOLING);
         let mut ids: Vec<i64> = steps.iter().map(|s| s.session).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -460,14 +456,28 @@ impl Ctx<'_> {
     }
 }
 
-pub fn build(rec: &Engine, db: &Db) -> Result<Profile> {
-    let f = &rec.r.fitted;
+/// What `build` reads of the engine: shared parts, so the profile builds on a thread of its own while selections are served.
+pub struct Basis {
+    pub fitted: Arc<crate::recommender::Fitted>,
+    pub public: Arc<ms_data::public::Public>,
+    pub calc: String,
+    pub c: Arc<ms_model::predict::Consts>,
+}
+
+impl Basis {
+    pub fn of(rec: &Engine) -> Self {
+        Basis { fitted: rec.r.fitted.clone(), public: rec.public.clone(), calc: rec.source.calc.clone(), c: rec.c.clone() }
+    }
+}
+
+pub fn build(b: &Basis, db: &Db) -> Result<Profile> {
+    let f = &b.fitted;
     let target = f.display.as_ref().unwrap_or(&f.pp);
     // Without a displayed-accuracy model the pp model's log miss maps to the displayed one by the fitted line.
     let shown = if f.display.is_some() { (0., 1.) } else { f.shown };
     let usable: Vec<&Evidence> = f.rows.rows.iter().filter(|r| SUPPORTED_KEYS.contains(&r.keys) && !r.rd && f.rows.feats[r.f].overall > 0.1).collect();
     // The representative charts' features, once: Feats keep no display fields.
-    let mut source = FeatureSource { public: rec.public.clone(), calc: rec.source.calc.clone(), cache: HashMap::default() };
+    let mut source = FeatureSource { public: b.public.clone(), calc: b.calc.clone(), cache: HashMap::default() };
     let mut dicts: HashMap<(String, u64), Arc<Dict>> = HashMap::default();
     source.prefetch(db, usable.iter().filter_map(|r| Some(source_key(r.sha.as_deref()?, r.rate))))?;
     for r in &usable {
@@ -479,12 +489,11 @@ pub fn build(rec: &Engine, db: &Db) -> Result<Profile> {
             }
         }
     }
-    let stable_ratio = dans::stable_marks().into_iter().map(|m| Ok((m, ms_data::store::stable_miss_ratio_at(db, Some(m))?))).collect::<Result<Vec<_>>>()?;
-    let ctx = Ctx { model: &target.model, fit: &target.fit, warmup: &target.warmup, rec, dicts, shown, stable_ratio, attempt_sd: attempt_sd(&usable) };
+    let ctx = Ctx { model: &target.model, fit: &target.fit, warmup: &target.warmup, b, dicts, shown, stable_loss: ms_data::store::StableLoss::of(db)?, attempt_sd: attempt_sd(&usable) };
     let month = crate::evidence::now_months();
     let mut pages = BTreeMap::new();
     // Vibro charts are mashed: only the Vibro skill reads them (Consts::vibro_chart).
-    let vibro = |r: &Evidence| rec.c.vibro_chart(&f.rows.feats[r.f]);
+    let vibro = |r: &Evidence| b.c.vibro_chart(&f.rows.feats[r.f]);
     let of_keys = |keys: i64| usable.iter().filter(|r| r.keys == keys && !vibro(r)).copied().collect::<Vec<&Evidence>>();
     let vibro_of = |keys: i64| usable.iter().filter(|r| r.keys == keys && vibro(r)).copied().collect::<Vec<&Evidence>>();
     for keys in SUPPORTED_KEYS {
@@ -505,8 +514,8 @@ pub fn build(rec: &Engine, db: &Db) -> Result<Profile> {
         let shown = |r: &Evidence| ctx.dict(r).map_or(0., |d| d.f("overall"));
         for group in &names {
             // Vibro charts are mashed: only Vibro reads them; every other row reads the charts counted for it (P3's rank).
-            let member = |r: &Evidence| if group == VIBRO { rec.c.vibro_chart(ctx.feats(r)) } else {
-                !rec.c.vibro_chart(ctx.feats(r)) && (group == "overall" || ctx.dict(r).is_some_and(|d| skills::demanded(d).contains(&group.as_str())))
+            let member = |r: &Evidence| if group == VIBRO { b.c.vibro_chart(ctx.feats(r)) } else {
+                !b.c.vibro_chart(ctx.feats(r)) && (group == "overall" || ctx.dict(r).is_some_and(|d| skills::demanded(d).contains(&group.as_str())))
             };
             let relevant: Vec<(&(&str, u64), &&Evidence)> = charts.iter().filter(|(_, r)| member(r)).collect();
             let played: Vec<&&Evidence> = rows.iter().chain(&vibro_rows).filter(|r| r.src != "public" && member(r)).collect();
@@ -560,7 +569,8 @@ pub fn build(rec: &Engine, db: &Db) -> Result<Profile> {
                                   peak: history.iter().filter(|h| !h.rough).map(|h| (h.month, h.level)).max_by(|a, b| a.1.total_cmp(&b.1)), maps: charts.len(), plays: rows.len(), groups, ..Page::default() });
     }
     // Only frozen pre-play predictions can support a model-error diagnosis. Collapse retries by exact chart, and require
-    // several charts before a label.
+    // several charts before a label. In the active client's units, as the plays and their forecasts were shown.
+    let units = crate::history::Shown::of(db)?;
     let mut residuals: HashMap<(i64, String), HashMap<String, Vec<f64>>> = HashMap::default();
     for row in play_history(db, 300, false, None)? {
         let (Some(expected), Some(keys), Some(features)) = (row.expected, row.keys, row.prediction.get("features").filter(|f| f.is_object())) else { continue };
@@ -569,7 +579,7 @@ pub fn build(rec: &Engine, db: &Db) -> Result<Profile> {
         }
         let ms_calc::val::Val::Dict(f) = ms_data::codec::from_json(features) else { continue };
         for group in skills::matched_families(&f) {
-            residuals.entry((keys, group.to_string())).or_default().entry(row.sha256.clone().unwrap_or_default()).or_default().push(100. * (row.actual - expected));
+            residuals.entry((keys, group.to_string())).or_default().entry(row.sha256.clone().unwrap_or_default()).or_default().push(100. * (units.play(&row.stats, row.actual) - units.acc(expected)));
         }
     }
     for (keys, page) in &mut pages {

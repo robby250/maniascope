@@ -164,6 +164,8 @@ pub struct Card {
     pub random: bool, // Random before its seed: the mean over three shuffles (worker::mean_card)
     /// How much wider than a usual map's this map's results swing, when it passes `predict::UNSTABLE_SHOWN` (plan 2026-11-26)
     pub unstable: Option<f64>,
+    /// The chance a play now fails on the chart's health (`PerNote::fail_chance`): the selected map's card only, sent after it.
+    pub fail: Option<f64>,
 }
 
 /// recommend.top_skill
@@ -303,8 +305,10 @@ impl Engine {
         Ok(all)
     }
 
-    /// All PP candidates under this session, the keymodes' best first.
-    pub fn scored(&mut self, db: &Db, keys: &[i64], n: &Now) -> Result<Vec<Pick>> {
+    /// All PP candidates under this session, the keymodes' best first. Their leading difficulties read the per-note forecast's
+    /// answers made this minute (`PerNote::answered`); the (sha, rate) not answered yet go in `missing`, for the caller to answer
+    /// off its thread (`PerNote::answer_all`: their net passes held the selected map's card 13 s on G835LX 2026-12-15).
+    pub fn scored(&mut self, db: &Db, keys: &[i64], n: &Now, missing: &mut Vec<(String, f64)>) -> Result<Vec<Pick>> {
         let variants = self.variants(db, keys)?;
         let month = now_months();
         let typ = typical(&self.r.fitted.rows, month);
@@ -315,24 +319,29 @@ impl Engine {
         let stable = ms_data::store::kv_get(db, "client").is_some_and(|c| c == "stable");
         let today = crate::pernote::today();
         let pernote = self.pernote.as_ref();
-        Ok(score(&variants, &s, threads, &mut |sha, rate| pernote.and_then(|p| p.accuracy(db, sha, None, round_digits(rate, 3), stable, today))))
+        Ok(score(&variants, &s, threads, &mut |sha, rate| {
+            let rate = round_digits(rate, 3);
+            pernote.and_then(|p| p.answered(sha, rate, stable, today).unwrap_or_else(|| {
+                missing.push((sha.to_string(), rate));
+                None
+            }))
+        }))
     }
 
     /// The PP list's rows, best first in the session's weighted shuffle: (phase, the eligible maps, note). The worker's list
     /// gives them their places, as it does on every tab.
-    pub fn pool(&mut self, db: &Db, keys: &[i64], n: &Now) -> Result<(&'static str, Vec<Pick>, String)> {
-        let list = self.scored(db, keys, n)?;
+    pub fn pool(&self, list: &[Pick], keys: &[i64], n: &Now) -> (&'static str, Vec<Pick>, String) {
         let phase = n.session.phase();
         let month = now_months();
         let typ = typical(&self.r.fitted.rows, month);
         let f = self.r.fitted.clone();
         let home = home_keys(&self.r.ledger, &self.public, &f.rows, month);
-        let (mut rows, relaxed) = prepare(&list, &n.session, &self.r.ledger, &self.r.references, &self.settings, home);
+        let (mut rows, relaxed) = prepare(list, &n.session, &self.r.ledger, &self.r.references, &self.settings, home);
         if rows.is_empty() && phase == "warmup" {
             let k0 = n.session.current_keys().filter(|k| keys.contains(k)).or(Some(home).filter(|k| keys.contains(k))).or(keys.first().copied());
             if let Some(k0) = k0 {
                 let by_chart = |chart: &str| self.r.installed.get(chart).cloned();
-                rows = warmups(&f, &list, &n.session, k0, &n.tables, &n.view_tables, &by_chart, &typ);
+                rows = warmups(&f, list, &n.session, k0, &n.tables, &n.view_tables, &by_chart, &typ);
             }
         }
         let ids: Vec<(String, f64)> = rows.iter().map(|c| (c.md5.clone().or_else(|| c.sha.clone()).or_else(|| c.bid.map(|b| b.to_string())).unwrap_or_else(|| c.title.clone()), c.weight)).collect();
@@ -343,7 +352,7 @@ impl Engine {
         if relaxed {
             note += " · all cycled, repeats allowed";
         }
-        Ok((phase, shown, note))
+        (phase, shown, note)
     }
 
     /// Pre-play expectation for a chart about to be played (frozen into the start event). None: no features yet.
@@ -370,6 +379,12 @@ impl Engine {
             }
         }
         Some(e)
+    }
+
+    /// The card's chance to fail chart `data` (its `sha`) at `rate` on health with mods `hp`, to simulate (`PerNote::fail_job`).
+    pub fn fail_job(&self, db: &Db, sha: &str, data: &[u8], rate: f64, hp: &ms_calc::hp::Play, c: &Card) -> Option<crate::pernote::FailJob> {
+        let stable = ms_data::store::kv_get(db, "client").is_some_and(|c| c == "stable");
+        self.pernote.as_ref()?.fail_job(db, sha, data, round_digits(rate, 3), stable, crate::pernote::today(), hp, (c.acc_mid, c.acc_lo, c.acc_hi))
     }
 
     fn own_plays(&self, keys: i64) -> usize {
@@ -428,7 +443,7 @@ impl Engine {
         let nps = f.dict("nps").and_then(|d| d.get("nps")).filter(|v| !v.is_none()).map(Val::f); // None under two notes (structure.rs)
         Ok(Some(Card { mods: Vec::new(), without: Vec::new(), bid, md5, keys: feats.keys, title, var: rate_label_pp(rate), rate, ranked, artist, song, version, acc_mid: e.shown.acc_mid, acc_lo: e.shown.acc_lo, acc_hi: e.shown.acc_hi, unread: e.shown.read_note(crate::evidence::now_months()), random: false, sure: self.own_plays(feats.keys) >= SURE_PLAYS,
                        form: n.session.form_state(feats.keys), length: f.f("length") / 1000. / rate, skill: top_skill(&f), nps, pp, beat, pp_expected: stars.map(|s| crate::pp::expected(&e.pp, s, hits, self.r.fitted.stable)), plays_like,
-                       unstable: Some(ms_model::predict::spread_factor(&feats)).filter(|&x| x >= ms_model::predict::UNSTABLE_SHOWN) }))
+                       unstable: Some(ms_model::predict::spread_factor(&feats)).filter(|&x| x >= ms_model::predict::UNSTABLE_SHOWN), fail: None }))
     }
 
     /// (stars, scores) the public scores say a chart plays like at this rate, its stars moved by its map effect; None

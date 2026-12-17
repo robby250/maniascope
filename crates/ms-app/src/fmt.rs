@@ -136,11 +136,27 @@ pub fn clock(seconds: f64) -> String {
 /// The selected map's prediction, one line in the main window: title, rate, length, skill and NPS are already there, so
 /// the playlist no longer repeats them (user 2026-11-02). `pp`: only on the PP tab or for a PP map the NPS list mixed
 /// in. The full prediction is its tooltip.
+/// The card warns of failing on the map's health from this chance on (user 2026-12-15: "past 30%").
+pub const FAIL_SHOWN: f64 = 0.3;
+
+/// The fail warning's colour: yellow at 30 %, orange at 45 %, red from 60 % (user 2026-12-15).
+pub fn fail_colour(f: f64) -> Color32 {
+    let stops = [(0.3, [0xff, 0xd8, 0x30]), (0.45, [0xff, 0x99, 0x22]), (0.6, [0xff, 0x44, 0x44])];
+    let i = stops.iter().rposition(|s| s.0 <= f).unwrap_or(0).min(stops.len() - 2);
+    let (a, b) = (stops[i], stops[i + 1]);
+    let w = ((f - a.0) / (b.0 - a.0)).clamp(0., 1.);
+    let mix = |k: usize| (f64::from(a.1[k]) + w * (f64::from(b.1[k]) - f64::from(a.1[k]))).round() as u8;
+    Color32::from_rgb(mix(0), mix(1), mix(2))
+}
+
 pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
     let pct = |x: f64| 100. * shown.acc(x);
     let (mid, lo, hi) = (pct(c.acc_mid), pct(c.acc_lo), pct(c.acc_hi));
     // the usual range: tooltip only (user 2026-11-22)
     let mut parts: Vec<Line> = vec![vec![bold(format!("Expected{} ~{mid:.1}%", if c.unstable.is_some() { " (unstable)" } else { "" }))]];
+    if let Some(f) = c.fail.filter(|&f| f >= FAIL_SHOWN) {
+        parts.push(vec![Span { bold: true, color: Some(fail_colour(f)), ..small(format!("⚠ {:.0}% fail", 100. * f)) }]);
+    }
     if c.random {
         parts.push(vec![small("≈ with Random")]);
     }
@@ -161,6 +177,9 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
     }
     let line = parts.join(&small(" · "));
     let mut tip = vec![format!("Your expected accuracy on this map at this rate, from your own plays: ~{mid:.1}%, usually {lo:.1}–{hi:.1}%")];
+    if let Some(f) = c.fail.filter(|&f| f >= FAIL_SHOWN) {
+        tip.push(format!("Fail chance {:.0}%: at your expected accuracy, judged note by note where this map is hardest, its HP drain empties the health bar in about {:.0}% of plays. Easy, Difficulty Adjust's drain, No Fail or a lower rate change it", 100. * f, 100. * f));
+    }
     if let Some(x) = c.unstable {
         tip.push(format!("Unstable: results on this map swing about {x:.1}× wider than on a usual map. Its hands keep re-striking the same chords, so a run either stays clean or one slip throws you off the pattern and is hard to recover from; Expected is the average of both"));
     }
@@ -339,8 +358,24 @@ mod tests {
     }
 
     #[test]
+    fn a_likely_fail_is_warned_from_30_percent_and_reddens() {
+        let shown = Shown { client: "lazer".into(), loss: ms_data::store::StableLoss::DEFAULT };
+        let text = |l: &Line| l.iter().map(|s| s.text.as_str()).collect::<String>();
+        let card = |fail| Card { acc_mid: 0.95, acc_lo: 0.93, acc_hi: 0.96, fail, ..Default::default() };
+        let (line, tip) = prediction_line(&card(Some(0.29)), false, &shown);
+        assert!(!text(&line).contains("fail") && !tip.contains("Fail chance"));
+        let (line, tip) = prediction_line(&card(Some(0.42)), false, &shown);
+        assert!(text(&line).contains("⚠ 42% fail") && tip.contains("Fail chance 42%"), "{}", text(&line));
+        assert_eq!(fail_colour(0.3), Color32::from_rgb(0xff, 0xd8, 0x30));
+        assert_eq!(fail_colour(0.6), Color32::from_rgb(0xff, 0x44, 0x44));
+        assert_eq!(fail_colour(0.95), Color32::from_rgb(0xff, 0x44, 0x44));
+        let (g30, g50) = (fail_colour(0.3).g(), fail_colour(0.5).g());
+        assert!(g50 < g30 && g50 > 0x44);
+    }
+
+    #[test]
     fn an_unstable_map_says_so_on_the_card_and_why_in_the_tooltip() {
-        let shown = Shown { client: "lazer".into(), miss_ratio: 0.88 };
+        let shown = Shown { client: "lazer".into(), loss: ms_data::store::StableLoss::DEFAULT };
         let text = |l: &Line| l.iter().map(|s| s.text.as_str()).collect::<String>();
         let (line, tip) = prediction_line(&Card { acc_mid: 0.95, acc_lo: 0.90, acc_hi: 0.97, unstable: Some(2.2), ..Default::default() }, false, &shown);
         assert!(text(&line).starts_with("Expected (unstable) ~") && tip.contains("usually ") && tip.contains("Unstable: results on this map swing about 2.2× wider"), "{} | {tip}", text(&line));
@@ -350,7 +385,7 @@ mod tests {
 
     #[test]
     fn form_text_says_what_it_costs() {
-        let shown = Shown { client: "lazer".into(), miss_ratio: 0.88 };
+        let shown = Shown { client: "lazer".into(), loss: ms_data::store::StableLoss::DEFAULT };
         assert_eq!(form_text((Some("warming up"), 0.2), 0.95, &shown), "warming up −0.9%");
         assert_eq!(form_text((None, 0.), 0.95, &shown), "");
     }
@@ -358,7 +393,7 @@ mod tests {
     #[test]
     fn an_invert_pick_is_set_on_its_source_with_invert() {
         let c = Pick { sha: Some("i".repeat(64)), invert_of: Some("a".repeat(64)), rate: 1., ..Pick::default() };
-        let shown = Shown { client: "lazer".into(), miss_ratio: 0.88 };
+        let shown = Shown { client: "lazer".into(), loss: ms_data::store::StableLoss::DEFAULT };
         let off = Obs { source: Some("game"), path: Some("a".repeat(64).into()), rate: Some(1.), ..Obs::default() };
         let on = Obs { mods: Some(vec![serde_json::json!({"acronym": "IN"})]), ..off.clone() };
         assert!(!set_check(&c, &off).1 && set_check(&c, &on).1);
@@ -367,7 +402,7 @@ mod tests {
         // stable: the written Invert chart selected is the pick, no mod
         let written = Obs { path: Some("i".repeat(64).into()), ..off.clone() };
         assert!(set_check(&c, &written).1);
-        let stable = Shown { client: "stable".into(), miss_ratio: 0.88 };
+        let stable = Shown { client: "stable".into(), loss: ms_data::store::StableLoss::DEFAULT };
         let first = line_text(&target_lines(&c, &written, None, &stable)[0]);
         assert!(first.starts_with("✓ SET 1.00× · NM ") && !first.contains("IN") && !first.contains("Updated"), "{first}");
     }

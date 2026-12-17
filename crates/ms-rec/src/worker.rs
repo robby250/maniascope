@@ -4,14 +4,14 @@ use crate::builder::{self, rank, ranked_pick, taste, web_factor, Builder, Publis
 use crate::catalog::{one_by_md5, one_by_sha, Inst, Pick};
 use crate::engine::{forecast_chart, hashes, refit, Card, Engine, Now, Refit, CALC_ID, PREDICTOR_ID};
 use crate::evidence::y_of;
-use crate::history::{client_name, default_client, history_text, play_history, recover_results, Shown};
+use crate::history::{client_name, history_text, play_history, recover_results, Shown};
 use crate::navigation::{perform, same_map, ACTIONS};
 use crate::pp::{self, PpSettings, LEGACY_SHOWN_SHIFT};
 use crate::stats;
 use ms_calc::features::features_batch;
 use ms_data::imports::{self, add_live_score, import_library, Imported};
 use ms_data::public::Public;
-use ms_data::store::{acc_lazer, acc320, connect, kv_get, kv_set, log_event, now, parse_stats, predictable_context, stable_miss_ratio, timestamp, tracking_allowed, Db, Result, Stats, SUPPORTED_KEYS};
+use ms_data::store::{acc_lazer, acc320, connect, kv_get, kv_set, log_event, now, parse_stats, predictable_context, timestamp, StableLoss, tracking_allowed, Db, Result, Stats, SUPPORTED_KEYS};
 use ms_data::{replays, webmaps};
 use ms_model::choices::{deal, key_shares, ChoiceList, Prepared, Shares, Tags, CONVERT, PP, REAL, WEB, WEB_CONVERT};
 use crate::converts::{self, Setting};
@@ -80,6 +80,48 @@ pub struct Config {
 
 const SELECTED: &str = "selected"; // a convert's mode when it comes from the selected map, not a list
 
+impl Task {
+    /// The kind of task, for the log's slow-task and card-latency lines.
+    fn label(&self) -> &'static str {
+        match self {
+            Task::ConvertDone { .. } => "convert done",
+            Task::ConvertSelected { .. } => "convert selected",
+            Task::Configure(_) => "configure",
+            Task::Selected { .. } => "selected",
+            Task::FeatureReady { .. } => "feature ready",
+            Task::Start(_) => "start",
+            Task::Abort(_) => "abort",
+            Task::Void => "void",
+            Task::Score { .. } => "score",
+            Task::Next { .. } => "next",
+            Task::Open { .. } => "open",
+            Task::Publish => "publish",
+            Task::Refresh => "refresh",
+            Task::Carried(_) => "carried",
+            Task::WebUpdated => "web updated",
+            Task::Stats(_) => "stats",
+            Task::Snooze { .. } => "snooze",
+            Task::Profile => "profile",
+            Task::ProfileBuilt { .. } => "profile built",
+            Task::NpsUpdate(_) => "nps update",
+            Task::SkipWarmup => "skip warm-up",
+            Task::Lock(_) => "lock",
+            Task::Import => "import",
+            Task::Client(_) => "client",
+            Task::WebsiteUser(_) => "website user",
+            Task::Imported { .. } => "imported",
+            Task::Tracking => "tracking",
+            Task::History(_) => "history",
+            Task::Refit => "refit",
+            Task::RefitDone(_) => "refit done",
+            Task::ReplayDone { .. } => "replay done",
+            Task::CleanupScan => "cleanup scan",
+            Task::Cleanup { .. } => "cleanup",
+            Task::CleanupCopies { .. } => "cleanup copies",
+        }
+    }
+}
+
 pub enum Task {
     ConvertDone { pick: Box<Pick>, mode: String, error: Option<String> },
     ConvertSelected { path: PathBuf, keys: i64 }, // the shown map: needs no worker state, so it runs during the startup carry too
@@ -99,6 +141,7 @@ pub enum Task {
     Stats(bool),
     Snooze { pick: Box<Pick>, mode: String }, // "Skip for 12 h": out of every list until then; the current pick moves on
     Profile, // the Stats pages without opening Stats: the main window compares maps with them
+    ProfileBuilt { generation: u64, built: std::result::Result<Arc<stats::Profile>, String> },
     NpsUpdate(Update),
     SkipWarmup,
     Lock(Option<i64>),
@@ -354,8 +397,13 @@ pub struct Worker {
     feature_pending: Arc<Mutex<(std::collections::VecDeque<(String, Vec<u8>, f64, bool)>, bool)>>,
     stats_visible: bool,
     stats_cache: Option<(u64, Arc<stats::Profile>)>,
+    profile_building: Option<(u64, bool)>, // (generation, for an open Stats) of the build in flight
     current: Option<String>,
     yielding: bool,
+    /// The task the worker is in (the outermost when one runs inside another's yield) and when it began.
+    running: Option<(&'static str, Instant)>,
+    last_yield: (Instant, Option<&'static std::panic::Location<'static>>), // the running task's last selection check (None: its start)
+    held: Option<String>, // what kept the selection waiting: the stretch without a selection check it arrived in
 }
 
 #[derive(Default)]
@@ -468,8 +516,7 @@ impl Worker {
     fn new(q: Arc<Queue>, h: Hooks, halt: Arc<AtomicBool>, db: Db, db_path: PathBuf) -> Worker {
         let c = Arc::new(Consts::standard());
         let store = FeatStore::new(skills::feat_trees(), builder::profile(), c.clone(), STRUCTURE_VERSION).expect("skill trees");
-        let client = kv_get(&db, "client").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| default_client().to_string());
-        let miss_ratio = kv_get(&db, "stable_miss_ratio").and_then(|v| v.as_f64()).unwrap_or(0.88);
+        let shown = Shown::of(&db).expect("stable loss");
         let first_import = kv_get(&db, "realm_import").is_none();
         let empty = || MODES.into_iter().map(|m| (m, Vec::new())).collect();
         Worker {
@@ -480,9 +527,9 @@ impl Worker {
             converts: [("nps", BTreeMap::new()), ("skills", BTreeMap::new())].into_iter().collect(), mix_logged: HashMap::default(), ahead: None, convert_turn: Arc::new(AtomicU64::new(0)),
             acc_targets: [("nps", (DEFAULT_TARGET, DEFAULT_TARGET)), ("skills", (DEFAULT_TARGET, DEFAULT_TARGET))].into_iter().collect(), rates: [("nps", builder::DEFAULT_RATES), ("skills", builder::DEFAULT_RATES)].into_iter().collect(), key_targets: Default::default(), skill_targets: Default::default(), pp_mix: PpMix::default(), settings: PpSettings::default(), practice_skills: Vec::new(),
             states: [("nps", ListState::default()), ("skills", ListState::default())].into_iter().collect(), restored: HashSet::new(),
-            shown: Shown { client, miss_ratio }, session_cache: None, events_cache: None, taste_cache: (None, HashMap::default()), nps_pool: HashMap::default(), sel: (None, None, None), loading: None, learning: Arc::default(), first_import, refresh_queued: false, rest_pending: false,
+            shown, session_cache: None, events_cache: None, taste_cache: (None, HashMap::default()), nps_pool: HashMap::default(), sel: (None, None, None), loading: None, learning: Arc::default(), first_import, refresh_queued: false, rest_pending: false, running: None, last_yield: (Instant::now(), None), held: None,
             refit_due: false, refit_running: false, refit_again: false, last_refit: now(), last_idle_check: Instant::now(), nps_requested: Instant::now(), clock_due: true, replay_due: Some(Instant::now() + Duration::from_secs(10)),
-            replay_retries: 0, jobs: Arc::default(), feature_errors: Arc::default(), feature_pending: Arc::default(), stats_visible: false, stats_cache: None, current: None, yielding: false,
+            replay_retries: 0, jobs: Arc::default(), feature_errors: Arc::default(), feature_pending: Arc::default(), stats_visible: false, stats_cache: None, profile_building: None, current: None, yielding: false,
         }
     }
 
@@ -510,7 +557,11 @@ impl Worker {
         for task in self.q.take(|t| matches!(t, Task::Configure(_))) {
             self.run_task(task);
         }
-        match self.startup(public) {
+        let (started, startup) = (Instant::now(), self.startup(public));
+        if self.q.selected_at.lock().unwrap().is_some() {
+            self.held = Some(format!(" behind startup ({:.1} s) from {} to its end", started.elapsed().as_secs_f64(), at(self.last_yield.1)));
+        }
+        match startup {
             Ok(()) => self.stage(None, false),
             Err(e) => {
                 eprintln!("startup failed: {e}");
@@ -558,18 +609,30 @@ impl Worker {
 
     fn run_task(&mut self, task: Task) {
         let started = Instant::now();
+        let label = task.label();
+        let outer = self.running.take();
+        self.running = Some(outer.unwrap_or((label, started))); // a task served inside another's yield: the card waited behind the outer
+        if outer.is_none() {
+            self.last_yield = (started, None);
+        }
         if let Err(e) = self.dispatch(task) {
             eprintln!("recommendation task failed: {e}");
             self.status("recommendation task failed (see maniascope.log)");
         }
+        self.running = outer;
         let took = started.elapsed().as_secs_f64();
+        if outer.is_none() && self.q.selected_at.lock().unwrap().is_some() {
+            // a selection queued meanwhile waits for the next task: this one never checked for it after its last check
+            self.held = Some(format!(" behind {label} ({took:.1} s) from {} to its end", at(self.last_yield.1)));
+        }
         if took > 1.5 {
-            eprintln!("slow recommender task {took:.1} s"); // every later tab switch or Next waits behind it
+            eprintln!("slow recommender task {label} {took:.1} s"); // every later tab switch or Next waits behind it
         }
     }
 
     fn startup(&mut self, public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String>) -> std::result::Result<(), String> {
         let start = Instant::now();
+        self.last_yield = (start, None);
         let mut laps: Vec<(&str, f64)> = Vec::new();
         let lap = |name, laps: &mut Vec<(&str, f64)>| laps.push((name, start.elapsed().as_secs_f64()));
         std::thread::spawn(crate::modcharts::remove_old_files);
@@ -864,7 +927,8 @@ impl Worker {
             }
             Task::ConvertSelected { path, keys } => self.t_convert_selected(path, keys),
             Task::Stats(v) => self.t_stats(v)?,
-            Task::Profile => self.emit_stats()?,
+            Task::Profile => self.emit_stats(false)?,
+            Task::ProfileBuilt { generation, built } => self.t_profile_built(generation, built)?,
             Task::Snooze { pick, mode } => self.t_snooze(&pick, mode)?,
             Task::NpsUpdate(u) => self.t_nps_update(u)?,
             Task::SkipWarmup => {
@@ -1115,7 +1179,7 @@ impl Worker {
         let offered = Self::offered(&n);
         let local = (mode != "pp").then(|| self.prepared(mode));
         let selected = self.practice_skills.clone();
-        let miss_ratio = (self.shown.client == "stable").then_some(self.shown.miss_ratio);
+        let units = self.shown.clone();
         let (mut phase, mut note) = (n.session.phase().to_string(), String::new());
         let (mut pool, mut tags): (Vec<Row>, Vec<Tags>) = Default::default();
         let (mut shares, mut ledger, mut relax, mut floor) = (Shares::default(), Vec::new(), false, BTreeMap::new());
@@ -1164,7 +1228,8 @@ impl Worker {
             }
         } else {
             let keys = self.keys["pp"].clone();
-            let (at, rows, text) = self.rec.as_mut().unwrap().pool(&self.db, &keys, &n)?;
+            let list = self.pp_scored(&keys, &n)?;
+            let (at, rows, text) = self.rec.as_ref().unwrap().pool(&list, &keys, &n);
             (phase, note) = (at.to_string(), text);
             pp_rows = rows;
         }
@@ -1282,7 +1347,7 @@ impl Worker {
             let row = match place {
                 Some((c, _)) => Some(c),
                 None => dealt.next().and_then(|i| match (pool[i].take()?, &local) {
-                    (Row::Ranked(r), Some((st, prepared))) => ranked_pick(prepared, r, relax, &st.catalog, mode, &selected, &self.store.read().unwrap(), miss_ratio),
+                    (Row::Ranked(r), Some((st, prepared))) => ranked_pick(prepared, r, relax, &st.catalog, mode, &selected, &self.store.read().unwrap(), &units),
                     (Row::Made(p), _) => Some(p),
                     _ => None,
                 }),
@@ -1381,12 +1446,28 @@ impl Worker {
         if mode == "nps" { &self.pp_mix } else { &self.skills_mix }
     }
 
+    /// The PP pool (`Engine::scored`) with the per-note forecast on its leading difficulties, whose net passes run off the worker
+    /// while it serves selections (G835LX 2026-12-15: 13 s on the worker at each minute's first list, the card behind them).
+    fn pp_scored(&mut self, keys: &[i64], n: &Now) -> Result<Vec<Pick>> {
+        let mut missing = Vec::new();
+        let mut picks = self.rec.as_mut().unwrap().scored(&self.db, keys, n, &mut missing)?;
+        for _ in 0..2 {
+            // twice: the minute can turn between the answers and the second scoring; rows still unanswered go without
+            let Some(pn) = self.rec.as_ref().unwrap().pernote.clone().filter(|_| !missing.is_empty()) else { break };
+            let (path, stable, today) = (self.db_path.clone(), kv_get(&self.db, "client").is_some_and(|c| c == "stable"), crate::pernote::today());
+            let wanted = std::mem::take(&mut missing);
+            self.while_urgent(|| pn.answer_all(&path, &wanted, stable, today));
+            picks = self.rec.as_mut().unwrap().scored(&self.db, keys, n, &mut missing)?;
+        }
+        Ok(picks)
+    }
+
     /// The PP maps past the mix bars that the NPS list or a custom playlist may take (user 2026-10-30, 2026-11-06): the biggest
     /// expected gains first, each map at its rate with the biggest gain past the bars (user 2026-12-12: Kairikou came at HT
     /// +5pp 74 % where NM gave +40pp 83 %). `choices::deal` gives them one place in `every`.
     fn pp_rows(&mut self, mode: &'static str, n: &Now) -> Result<Vec<Pick>> {
         let keys = self.keys[mode].clone();
-        let cands = self.rec.as_mut().unwrap().scored(&self.db, &keys, n)?;
+        let cands = self.pp_scored(&keys, n)?;
         let m = self.mix_of(mode).clone();
         // A row carries its list's skill selection: Next and a click drop rows of another selection (user 2026-11-19: a PP row
         // on top of a custom playlist could not be selected, and a finished play stayed on its map).
@@ -1416,19 +1497,33 @@ impl Worker {
     }
 
     /// Run a waiting map/rate selection inside a long rebuild, so its card never waits for it.
+    #[track_caller]
     fn yield_urgent(&mut self) {
+        self.yield_at(std::panic::Location::caller());
+    }
+
+    fn yield_at(&mut self, here: &'static std::panic::Location<'static>) {
         if self.yielding {
             return;
         }
         self.yielding = true;
+        let from = std::mem::replace(&mut self.last_yield, (Instant::now(), Some(here))).1;
+        let mut first = true;
         while let Some(task) = self.q.urgent() {
+            if std::mem::take(&mut first) {
+                let label = self.running.map_or("startup", |r| r.0);
+                self.held = Some(format!(" behind {label} ({:.1} s in) from {} to {}", self.running.map_or(0., |r| r.1.elapsed().as_secs_f64()), at(from), at(Some(here))));
+            }
             self.run_task(task);
         }
+        self.last_yield = (Instant::now(), Some(here));
         self.yielding = false;
     }
 
     /// `work` on a thread of its own while this one runs the selections queued meanwhile (`yield_urgent`).
+    #[track_caller]
     fn while_urgent<T: Send>(&mut self, work: impl FnOnce() -> T + Send) -> T {
+        let here = std::panic::Location::caller();
         let (q, done) = (self.q.clone(), AtomicBool::new(false));
         std::thread::scope(|s| {
             let job = s.spawn(|| {
@@ -1437,7 +1532,7 @@ impl Worker {
                 out
             });
             while !done.load(Ordering::SeqCst) {
-                self.yield_urgent();
+                self.yield_at(here);
                 self.q.wait_urgent(&done);
             }
             job.join().unwrap().unwrap_or_else(|e| std::panic::resume_unwind(e))
@@ -1490,21 +1585,55 @@ impl Worker {
         if !visible {
             return self.publish(None);
         }
-        self.emit_stats()
+        self.emit_stats(true)
     }
 
-    fn emit_stats(&mut self) -> Result<()> {
-        if self.rec.is_none() {
+    /// The Stats pages. `stats::build` takes up to half a minute on a busy PC and ran on this thread, so a selection waited
+    /// behind it while Stats was closed (G835LX 2026-12-15: card 12.8 s after a 31 s profile; user: "stats wasn't even open
+    /// that should be the lowest priority"). It builds on a thread of its own with its own connection: at the lowest
+    /// priority for the main window's comparisons (`wanted` false), at this thread's when Stats is open, then
+    /// `Task::ProfileBuilt` hands it back. An open Stats starts its own build when only an idle one runs.
+    fn emit_stats(&mut self, wanted: bool) -> Result<()> {
+        let Some(rec) = self.rec.as_ref() else { return Ok(()) };
+        if let Some(profile) = self.stats_cache.as_ref().filter(|c| c.0 == self.generation).map(|c| c.1.clone()) {
+            let n = self.session()?;
+            (self.h.emit)(Out::Stats(Box::new(stats::current(&profile, &n, self.rec.as_ref().unwrap()))));
             return Ok(());
         }
-        if self.stats_cache.as_ref().is_none_or(|c| c.0 != self.generation) {
-            let profile = stats::build(self.rec.as_ref().unwrap(), &self.db)?;
-            self.stats_cache = Some((self.generation, Arc::new(profile)));
+        if self.profile_building.is_some_and(|(g, open)| g == self.generation && (open || !wanted)) {
+            return Ok(());
         }
-        let n = self.session()?;
-        let profile = self.stats_cache.as_ref().unwrap().1.clone();
-        (self.h.emit)(Out::Stats(Box::new(stats::current(&profile, &n, self.rec.as_ref().unwrap()))));
+        let (basis, path, q, generation) = (stats::Basis::of(rec), self.db_path.clone(), self.q.clone(), self.generation);
+        self.profile_building = Some((generation, wanted));
+        std::thread::spawn(move || {
+            if !wanted {
+                ms_data::priority::idle();
+            }
+            let built = connect(&path).and_then(|db| stats::build(&basis, &db)).map(Arc::new).map_err(|e| e.to_string());
+            q.put(Task::ProfileBuilt { generation, built });
+        });
         Ok(())
+    }
+
+    fn t_profile_built(&mut self, generation: u64, built: std::result::Result<Arc<stats::Profile>, String>) -> Result<()> {
+        if self.profile_building.is_some_and(|b| b.0 == generation) {
+            self.profile_building = None;
+        }
+        let profile = match built {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("stats profile failed: {e}");
+                return Ok(());
+            }
+        };
+        if self.stats_cache.as_ref().is_some_and(|c| c.0 == generation) {
+            return Ok(()); // the other build of this generation came first
+        }
+        if generation != self.generation {
+            return if self.stats_visible { self.emit_stats(true) } else { Ok(()) }; // a refit came meanwhile
+        }
+        self.stats_cache = Some((generation, profile));
+        self.emit_stats(self.stats_visible)
     }
 
     fn t_nps_update(&mut self, update: Update) -> Result<()> {
@@ -1977,19 +2106,22 @@ impl Worker {
     }
 
     fn card(&mut self) {
-        let (path, rate, mods) = self.sel.clone();
+        let (began, held) = (Instant::now(), self.held.take());
+        let asked = self.sel.clone();
+        let (path, rate, mods) = asked.clone();
         let Some(path) = path.filter(|_| self.rec.is_some()) else {
             let note = self.sel.0.as_ref().and(self.loading.clone());
             (self.h.emit)(Out::Card { c: None, note, path: self.sel.0.clone(), rate });
             return;
         };
-        let (mut c, mut note) = (None, None);
+        let (mut c, mut note, mut fail) = (None, None, None);
         match mods {
             Some(m) => match std::fs::read(&path) {
                 Err(_) => note = Some("Selected chart file is unavailable".to_string()),
                 Ok(data) => {
                     // Every mod list gets a forecast: of the chart as its modelled mods make it, without the others (named on the card).
                     let played = as_played(&self.db, &data, rate, &m);
+                    fail = Some((played.sha.clone(), played.data.clone(), played.rate, played.m.hp));
                     let r = played.rate;
                     if let Ok(n) = self.session() {
                         c = self.rec.as_mut().unwrap().card(&self.db, &played.data, r, &n).ok().flatten();
@@ -2019,11 +2151,25 @@ impl Worker {
         if c.is_some() {
             if let Some(asked) = self.q.selected_at.lock().unwrap().take() {
                 if asked.elapsed().as_secs_f64() > 1. {
-                    eprintln!("selected card latency {:.1} s", asked.elapsed().as_secs_f64());
+                    // where it went: queued behind a task (which, and how long that one had run), or the card's own work
+                    let behind = held.unwrap_or_default();
+                    eprintln!("selected card latency {:.1} s: waited {:.1} s{behind}, card {:.1} s", asked.elapsed().as_secs_f64(), began.saturating_duration_since(asked).as_secs_f64(), began.elapsed().as_secs_f64());
                 }
             }
         }
-        (self.h.emit)(Out::Card { c: c.map(Box::new), note, path: Some(path), rate });
+        let first = c.clone();
+        (self.h.emit)(Out::Card { c: c.map(Box::new), note, path: Some(path.clone()), rate });
+        // then the fail chance on the chart's health: simulated off the worker, which serves selections meanwhile; sent only
+        // while this map is still the selected one (the card never waits for it)
+        if let (Some(mut card), Some((sha, data, r, hp))) = (first, fail) {
+            let Some(job) = self.rec.as_ref().and_then(|rec| rec.fail_job(&self.db, &sha, &data, r, &hp, &card)) else { return };
+            // a card served while another's chance runs simulates its own in place (one level of serving)
+            let chance = if self.yielding { job.run() } else { self.while_urgent(|| job.run()) };
+            if self.sel == asked {
+                card.fail = Some(chance);
+                (self.h.emit)(Out::Card { c: Some(Box::new(card)), note: None, path: Some(path), rate });
+            }
+        }
     }
 
     /// After a play the current pick is aimed again with the newest results (`aim`); only the current pick, the rest of
@@ -2139,6 +2285,13 @@ impl Worker {
                 }
             }
             let Some(f) = w.store.read().unwrap().feats(&sha, rate).cloned() else { return Ok(None) };
+            // the per-note pass (a calculator pass and the net: seconds on a long chart while osu! runs) on a thread of its own with
+            // its own connection, the selection served meanwhile; `expected` then reads its answer (`PerNote::accuracy` keeps it)
+            if let Some(pn) = w.rec.as_ref().unwrap().pernote.clone() {
+                let (path, stable) = (w.db_path.clone(), kv_get(&w.db, "client").is_some_and(|c| c == "stable"));
+                let bytes = local.clone();
+                w.while_urgent(|| connect(&path).ok().map(|db| pn.accuracy(&db, &sha, bytes.as_deref(), ms_calc::py::round_digits(rate, 3), stable, crate::pernote::today())));
+            }
             Ok(w.rec.as_ref().unwrap().expected(&w.db, &f, &sha, &chart, c.bid, rate, &n, local.as_deref()).map(|e| (Arc::new(f), e)))
         };
         let mut tried: Vec<(f64, Arc<ms_model::predict::Feats>, crate::engine::Expected)> = Vec::new();
@@ -2461,7 +2614,7 @@ impl Worker {
             return Ok(());
         }
         self.shown.client = name.to_string();
-        self.shown.miss_ratio = stable_miss_ratio(&self.db)?;
+        self.shown.loss = StableLoss::of(&self.db)?;
         self.first_import = true;
         self.begin_import();
         Ok(())
@@ -2527,8 +2680,8 @@ impl Worker {
             return Ok(());
         }
         let Some(r) = result else { return Ok(()) };
-        if let Some(m) = r.miss_ratio {
-            self.shown.miss_ratio = m;
+        if let Some(l) = r.stable_loss {
+            self.shown.loss = l;
         }
         let head = if r.new != 0 { format!("Read {} new plays and {} installed maps from {game}", crate::engine::commas(r.new as usize), crate::engine::commas(r.installed)) } else { format!("Up to date with {game} ({} maps)", crate::engine::commas(r.installed)) };
         self.status(format!("{head}{}", if recovered != 0 { format!(" · {recovered} predictions recovered") } else { String::new() }));
@@ -2815,3 +2968,8 @@ impl Worker {
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+/// A selection check's place for the log ("worker.rs:2193"); None: the task's start.
+fn at(l: Option<&'static std::panic::Location<'static>>) -> String {
+    l.map_or_else(|| "its start".to_string(), |l| format!("{}:{}", l.file().rsplit('/').next().unwrap_or(l.file()), l.line()))
+}

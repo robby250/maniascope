@@ -153,14 +153,14 @@ fn stable_library_scores_replays_and_units() {
     assert!(song_search(&pick, "lazer").starts_with("artist=\"Art\""));
     let st = [900, 80, 10, 5, 2, 3];
     assert!(acc_stable(&st) > acc_lazer(&st));
-    let shown = Shown { client: "stable".into(), miss_ratio: 0.8 };
-    assert!((shown.model(shown.acc(0.95)) - 0.95).abs() < 1e-12 && shown.acc(0.95) > 0.95 && shown.points(1.) < 1.);
+    let shown = Shown { client: "stable".into(), loss: ms_data::store::StableLoss::DEFAULT };
+    assert!((shown.model(shown.acc(0.95)) - 0.95).abs() < 1e-12 && shown.acc(0.95) > 0.95);
     let played = Played { key: "k".into(), played: Some("2026-10-31T01:00:00".into()), title: "T".into(), rate: Some(1.5), keys: Some(7), actual: acc_lazer(&st), expected: Some(0.95), z: Some(0.5),
                           prediction: Value::Null, sha256: None, stats: st, pauses: None, recovered: true, ..Default::default() };
     let text = history_text(&[played], &shown);
     assert!(text.contains(&format!("{:.2}%", 100. * acc_stable(&st))) && text.contains(&format!("expected {:.2}%", 100. * shown.acc(0.95))), "{text}");
     assert!(text.contains("from osu!stable"), "{text}");
-    assert_eq!(Shown { client: "lazer".into(), miss_ratio: 0.8 }.acc(0.95), 0.95);
+    assert_eq!(Shown { client: "lazer".into(), loss: ms_data::store::StableLoss::DEFAULT }.acc(0.95), 0.95);
 
     // a tracked stable play archives its replay and tosu's pauses
     let head = |score: i32| {

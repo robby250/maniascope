@@ -11,7 +11,7 @@ use ms_data::paths::rec_dir;
 use ms_data::store::{connect, kv_get, kv_set, now, played_keys, set_tracking, tracking_enabled, Db};
 use ms_rec::catalog::Pick;
 use ms_rec::engine::Card;
-use ms_rec::history::{default_client, Shown};
+use ms_rec::history::Shown;
 use ms_rec::navigation::{perform, same_map};
 use ms_rec::stats::Current;
 use ms_rec::worker::{spawn, Config, Done as Sent, Hooks, Job, Out, Queue, Task, Verdict};
@@ -183,8 +183,8 @@ impl App {
         let mail = Mail { tx, ctx: ctx.clone() };
         let db = connect(db_path).map_err(|e| e.to_string())?;
         let debug = std::env::var(DEBUG_ENV).is_ok_and(|v| v == "1");
-        let client = kv_get(&db, "client").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| default_client().to_string());
-        let miss_ratio = kv_get(&db, "stable_miss_ratio").and_then(|v| v.as_f64()).unwrap_or(0.88);
+        let units = Shown::of(&db).map_err(|e| e.to_string())?;
+        let client = units.client.clone();
         let (q, halt) = (Arc::new(Queue::default()), Arc::new(AtomicBool::new(false)));
         let (busy, game) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let play = Arc::new(Mutex::new(None));
@@ -195,7 +195,7 @@ impl App {
             s, rx, list_open, mail, q, halt, play, busy, game, client_name: Arc::new(Mutex::new(client.clone())), viewer: Arc::default(), backdrop, db,
             obs: Obs { note: "starting…".into(), ..Obs::default() }, shown: None, pending: None, generation: 0, requested: None, live: None, card: None, card_note: None,
             views: MODES.into_iter().map(|m| (m, view())).collect(), stats: None, cleanup: Default::default(), stats_open: false, stats_wait: None, chips_open: HashSet::new(), revision: 0, selection_id: 0,
-            units: Shown { client, miss_ratio }, result: None, status_text: String::new(), delivery: None, jobs: Vec::new(), blocker: None, foot: String::new(), recs_opened: None, open: Open::default(), save_at: None, page: None, tracking, debug,
+            units, result: None, status_text: String::new(), delivery: None, jobs: Vec::new(), blocker: None, foot: String::new(), recs_opened: None, open: Open::default(), save_at: None, page: None, tracking, debug,
             web: Default::default(), resized: None, extra: 0., extra_scale: 1., clipboard: arboard::Clipboard::new().ok(), flash: None, profile_asked: false, keys_checked: None,
         };
         app.auto_keys(true);
@@ -510,7 +510,9 @@ impl App {
             if Some(client) != self.obs.client.as_ref() {
                 self.q.put(Task::Client(client.clone())); // the worker ignores the one it already serves
                 self.units.client = client.clone();
-                self.units.miss_ratio = kv_get(&self.db, "stable_miss_ratio").and_then(|v| v.as_f64()).unwrap_or(self.units.miss_ratio);
+                if let Ok(l) = ms_data::store::StableLoss::of(&self.db) {
+                    self.units.loss = l;
+                }
                 *self.client_name.lock().unwrap() = client.clone();
             }
         }

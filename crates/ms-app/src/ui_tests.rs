@@ -830,7 +830,7 @@ fn slider_values_and_the_website_button_stay_inside_the_settings_page() {
     for width in [440., 320.] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 200.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, v: &mut f64| {
             crate::playlist::slider(ui, "Variety to high NPS", v, (0., 1., 0.05), 0.5, |x| format!("{} · 78,999 maps", crate::playlist::focus_label(x)), None);
-            crate::playlist::slider(ui, "Maps you don't have", v, (0., 1., 0.05), 0.5, |_| "10.0× per map, weighted".to_string(), None);
+            crate::playlist::slider(ui, "Website maps", v, (0., 1., 0.05), 0.5, |_| "10.0× per map, weighted".to_string(), None);
         }, 0.8);
         h.step();
         for text in ["80% NPS · 78,999 maps", "10.0× per map, weighted"] {
@@ -843,8 +843,8 @@ fn slider_values_and_the_website_button_stay_inside_the_settings_page() {
     a.views.get_mut("nps").unwrap().settings = true;
     let mut h = Harness::builder().with_size(egui::vec2(440., 760.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| a.playlist_ui(ui), a);
     h.step();
-    let right = h.get_by_label("Website charts…").rect().right() as f32;
-    assert!(right <= 440., "Website charts ends at {right}");
+    let right = h.get_by_label("Website maps…").rect().right() as f32;
+    assert!(right <= 440., "Website maps ends at {right}");
 }
 
 #[test]
@@ -1015,14 +1015,14 @@ fn the_main_window_scales_by_its_tighter_side_and_black_leaves_only_the_cards() 
 }
 
 #[test]
-fn settings_is_one_window_with_the_website_charts_as_its_second_tab() {
+fn settings_is_one_window_with_the_website_maps_as_its_second_tab() {
     // user 2026-11-21: "settings menu with 2 tabs at the top, one general, one website charts"
     let ctx = egui::Context::default();
     let mut a = app(prefs(), &ctx);
     a.views.get_mut("nps").unwrap().settings = true;
     let mut h = harness(a);
     h.step();
-    h.get_by_label("Website charts…").click();
+    h.get_by_label("Website maps…").click();
     h.run();
     assert!(h.state().open.menu && h.state().open.web, "the playlist's button opens Settings on that tab");
     let a = std::mem::replace(h.state_mut(), app(prefs(), &ctx));
@@ -1030,16 +1030,16 @@ fn settings_is_one_window_with_the_website_charts_as_its_second_tab() {
     h.step();
     // the tab's first show reads its choice off the UI thread (it froze the window, user 2026-11-22)
     let asked = std::time::Instant::now();
-    while h.query_by_label("Next downloads maps I don't have").is_none() && asked.elapsed().as_secs() < 10 {
+    while h.query_by_label("Next downloads website maps into osu!").is_none() && asked.elapsed().as_secs() < 10 {
         std::thread::sleep(std::time::Duration::from_millis(5));
         h.step();
     }
-    h.get_by_label("Next downloads maps I don't have");
+    h.get_by_label("Next downloads website maps into osu!");
     assert!(h.query_by_label("Always on top").is_none());
     h.get_by_label("General").click();
     h.run();
     h.get_by_label("Always on top");
-    assert!(!h.state().open.web && h.query_by_label("Next downloads maps I don't have").is_none());
+    assert!(!h.state().open.web && h.query_by_label("Next downloads website maps into osu!").is_none());
 }
 
 #[test]

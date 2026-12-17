@@ -1,7 +1,7 @@
 //! Saved results and their frozen predictions (recommend.play_history, recover_results).
 use crate::evidence::y_of;
 use crate::pp::LEGACY_SHOWN_SHIFT;
-use ms_data::store::{acc_lazer, event_info, log_event, now, parse_stats, timestamp, tracking_allowed, Db, Result, Stats};
+use ms_data::store::{acc_lazer, event_info, StableLoss, log_event, now, parse_stats, timestamp, tracking_allowed, Db, Result, Stats};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -16,25 +16,27 @@ pub fn default_client() -> &'static str {
     if paths::lazer_data().join("client.realm").is_file() || !paths::stable_data().join("osu!.db").is_file() { "lazer" } else { "stable" }
 }
 
+#[derive(Clone, Debug)]
 pub struct Shown {
     pub client: String,
-    pub miss_ratio: f64,
+    pub loss: StableLoss,
 }
 
 impl Shown {
+    /// The saved client (else the installed one) and the player's stable loss curve.
+    pub fn of(db: &Db) -> Result<Shown> {
+        let client = ms_data::store::kv_get(db, "client").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| default_client().to_string());
+        Ok(Shown { client, loss: StableLoss::of(db)? })
+    }
+
     /// A lazer-unit accuracy (predictions, targets inside the model) as the active client displays it.
     pub fn acc(&self, acc: f64) -> f64 {
-        if self.client == "stable" { 1. - (1. - acc) * self.miss_ratio } else { acc }
+        if self.client == "stable" { 1. - self.loss.stable(1. - acc) } else { acc }
     }
 
     /// shown acc's inverse: a displayed accuracy (the target slider) in the model's lazer units.
     pub fn model(&self, acc: f64) -> f64 {
-        if self.client == "stable" { 1. - (1. - acc) / self.miss_ratio } else { acc }
-    }
-
-    /// A lazer-unit accuracy difference (points) in the active client's units.
-    pub fn points(&self, points: f64) -> f64 {
-        if self.client == "stable" { points * self.miss_ratio } else { points }
+        if self.client == "stable" { 1. - self.loss.lazer(1. - acc) } else { acc }
     }
 
     /// A play's accuracy as the active client shows it: on stable, stable's formula on the same judgements.

@@ -34,12 +34,14 @@ pub struct Mods {
     /// Whether osu! ranks a score with them (osu! wiki: custom speeds and any other setting are unranked; adjust_pitch
     /// alone keeps a score ranked).
     pub ranked: bool,
+    /// What the mods do to health: HP drain (Hard Rock, Easy, Difficulty Adjust) and how a play fails (`hp::Play`).
+    pub hp: crate::hp::Play,
 }
 
 impl Default for Mods {
     fn default() -> Mods {
         Mods { rate: Some(1.), ramp: None, invert: false, hold_off: false, constant_speed: false, no_release: false, random: None, od: None, window: 1.,
-               without: Vec::new(), tracked: true, ranked: true }
+               without: Vec::new(), tracked: true, ranked: true, hp: crate::hp::Play::default() }
     }
 }
 
@@ -71,9 +73,12 @@ pub fn plan(mods: &[Value]) -> Mods {
             "CS" => m.constant_speed = true,
             "NR" => m.no_release = true,
             "RD" => m.random = Some(setting("seed").and_then(Value::as_i64).map(|s| s as i32)),
-            "DA" => m.od = number("overall_difficulty"),
-            "HR" => m.window = 1. / WINDOW_STEP,
-            "EZ" => m.window = WINDOW_STEP,
+            "DA" => (m.od, m.hp.drain) = (number("overall_difficulty"), number("drain_rate")),
+            "HR" => (m.window, m.hp.scale) = (1. / WINDOW_STEP, 1.4),
+            "EZ" => (m.window, m.hp.scale, m.hp.rules.lives) = (WINDOW_STEP, 0.5, number("retries").map_or(2, |r| r.max(0.) as u32)),
+            "NF" => m.hp.rules.no_fail = true,
+            "SD" => m.hp.rules.sudden_death = true,
+            "PF" => (m.hp.rules.perfect, m.hp.rules.perfect_hits) = (true, setting("require_perfect_hits").and_then(Value::as_bool).unwrap_or(false)),
             a if PLAIN.contains(&a) => {}
             // Auto and Cinema play by themselves; Adaptive Speed's rate follows the hits; the rest is unknown here
             a => {

@@ -364,7 +364,7 @@ fn tracking_history_and_recovery() {
     let saved = play_history(&db, 500, false, None).unwrap();
     assert_eq!(saved[0].pauses, Some(json!([-1200, 76740])));
     assert_eq!(saved[1].pauses, Some(json!([])));
-    let shown = Shown { client: "lazer".into(), miss_ratio: 0. };
+    let shown = Shown { client: "lazer".into(), loss: ms_data::store::StableLoss::DEFAULT };
     assert!(history_text(&saved, &shown).contains("2 play pauses (duration unknown)"));
     assert!(!history_text(&saved[1..], &shown).contains("play pause"));
     let s = session(ms_data::events::load_events(&db, 0.).unwrap(), now());

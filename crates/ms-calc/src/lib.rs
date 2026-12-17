@@ -11,6 +11,7 @@ pub mod features;
 pub mod flow;
 pub mod forest;
 pub mod gestures;
+pub mod hp;
 pub mod kern;
 pub mod layout;
 pub mod lazer;

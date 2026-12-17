@@ -20,6 +20,22 @@ pub fn background() {
     }
 }
 
+/// Lowest priority, for work nobody waits on yet (the Stats pages built before Stats is opened): this thread only, nice
+/// 19 on Unix, background mode on Windows. It takes a core only when nothing else wants it.
+pub fn idle() {
+    #[cfg(unix)]
+    // SAFETY: plain syscall on the calling thread (Linux); failure leaves the priority unchanged.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+    }
+    #[cfg(windows)]
+    // SAFETY: the current-thread pseudo handle is always valid.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
 /// A program we start for the player (osu!, explorer) at normal priority: Windows otherwise hands it our below-normal
 /// class. Unix: a child gets the nice of the thread that starts it and nice can only go up, so osu! started from a
 /// worker thread (a convert handed over while osu! was closed) runs at the worker's nice 10, level with our own work as

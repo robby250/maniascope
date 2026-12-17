@@ -7,7 +7,7 @@ use crate::evidence::evidence_mods;
 use crate::pp::chart_path;
 use ms_calc::notefeat::chart_records;
 use ms_calc::notenet::{expected_loss, theta_of, Net};
-use ms_data::store::{acc_lazer, parse_stats, Db};
+use ms_data::store::{acc_lazer, connect, parse_stats, Db};
 use rusqlite::Result;
 use serde_json::Value;
 
@@ -58,15 +58,29 @@ struct Memo {
     history: Option<std::sync::Arc<History>>,
     charts: std::collections::VecDeque<(String, std::sync::Arc<ms_calc::chart::Chart>)>,
     answers: std::collections::HashMap<(String, u64, bool), Option<f64>>,
+    /// The latest answers' difficulties, newest first: the card's fail chance reads its chart's (`fail_chance`).
+    dd: std::collections::VecDeque<((String, u64, bool), std::sync::Arc<Vec<f32>>)>,
 }
 
 const CHARTS: usize = 4;
+/// The fail chance's quantiles of the accuracy band, and simulated plays at each.
+const QUANTILES: usize = 16;
+const SIMS: usize = 64;
+const FAIL_THREADS: usize = 4;
+/// `answer_all`'s threads (G835LX runs osu! beside them).
+const ANSWER_THREADS: usize = 4;
+/// The play's passing form in the fail simulation (σ, τ s: `hp::fail_share`). `calib hp_fit` on the developer's replays (3,139
+/// held-out-song plays, each scored at drains 6–10 on its own judgements): with every judgement on its own, plays the model gave
+/// 10–20 % failed 39 % (log loss .137); σ 0.25–1.5 × τ 1–30 s, then 0.4–0.7 × 5–20 s: vertex σ 0.5, τ 7 s (.0957, flat within
+/// .001 over σ 0.4–0.6 × τ 5–15 s); at drain 9 it gives 20.5 % against 20.5 % failed.
+const WOBBLE: (f64, f64) = (0.5, 7.);
 
 impl Memo {
     fn at(&mut self, minute: i64) -> &mut Memo {
         if self.minute != minute {
             (self.minute, self.history) = (minute, None);
             self.answers.clear();
+            self.dd.clear();
         }
         self
     }
@@ -75,6 +89,28 @@ impl Memo {
     fn forget(&mut self) {
         self.history = None;
         self.answers.clear();
+    }
+}
+
+/// A card's fail chance to simulate (`PerNote::fail_job`).
+pub struct FailJob {
+    seq: ms_calc::hp::Seq,
+    d: std::sync::Arc<Vec<f32>>,
+    health: ms_calc::hp::Health,
+    rules: ms_calc::hp::Rules,
+    thetas: Vec<f64>,
+}
+
+impl FailJob {
+    /// The share of simulated plays that fail, over the band's quantiles (a few threads: G835LX runs osu! beside it).
+    pub fn run(&self) -> f64 {
+        let judge = ms_calc::hp::Judge::shipped();
+        let at = |q: usize| ms_calc::hp::fail_share(&self.seq, &self.d, self.thetas[q], &self.health, &self.rules, judge, WOBBLE, SIMS, q as u64 + 1);
+        let shares: Vec<f64> = std::thread::scope(|s| {
+            let parts: Vec<_> = (0..FAIL_THREADS).map(|k| s.spawn(move || (k..self.thetas.len()).step_by(FAIL_THREADS).map(at).sum::<f64>())).collect();
+            parts.into_iter().map(|p| p.join().unwrap_or(0.)).collect()
+        });
+        shares.iter().sum::<f64>() / self.thetas.len().max(1) as f64
     }
 }
 
@@ -235,10 +271,11 @@ impl PerNote {
             Some(c) => c,
             None => std::sync::Arc::new(ms_calc::chart::parse(&match data { Some(d) => d.to_vec(), None => crate::modcharts::bytes(db, sha)? }).ok()?),
         };
+        let mut dd = None;
         let got = (|| {
             let theta = self.forecast(&h, now, c.keys as i64, sha, rate)?;
-            let d = self.net.difficulties(&chart_records(&c, rate, &self.prm).ok()?, place(&h.plays, now), !stable);
-            Some(1. - (expected_loss(&d, theta) * ms_calc::mods::window_law(c.window_shift).exp()).min(1.))
+            let d = dd.insert(std::sync::Arc::new(self.net.difficulties(&chart_records(&c, rate, &self.prm).ok()?, place(&h.plays, now), !stable)));
+            Some(1. - (expected_loss(d, theta) * ms_calc::mods::window_law(c.window_shift).exp()).min(1.))
         })();
         if let Ok(mut m) = self.memo.lock() {
             let m = m.at(minute);
@@ -247,9 +284,79 @@ impl PerNote {
                 m.charts.push_front((sha.to_string(), c));
                 m.charts.truncate(CHARTS);
             }
+            if let Some(d) = dd {
+                m.dd.push_front((answer.clone(), d));
+                m.dd.truncate(CHARTS);
+            }
             m.answers.insert(answer, got);
         }
         got
+    }
+
+    /// `accuracy`'s answer for chart `sha` at `rate` if it was made this minute, without making it.
+    pub fn answered(&self, sha: &str, rate: f64, stable: bool, now: f64) -> Option<Option<f64>> {
+        let m = self.memo.lock().ok()?;
+        if m.minute != (now * 1440.).floor() as i64 {
+            return None;
+        }
+        m.answers.get(&(sha.to_string(), rate.to_bits(), stable)).copied()
+    }
+
+    /// `accuracy` for each (sha, rate) of `wanted`, on a few threads with connections of their own to the database at `path`.
+    pub fn answer_all(&self, path: &std::path::Path, wanted: &[(String, f64)], stable: bool, now: f64) {
+        let ask = |part: &[(String, f64)]| {
+            if let Ok(db) = connect(path) {
+                for (sha, rate) in part {
+                    self.accuracy(&db, sha, None, *rate, stable, now);
+                }
+            }
+        };
+        let Some((first, rest)) = wanted.split_first() else { return };
+        ask(std::slice::from_ref(first)); // reads the history the others share
+        std::thread::scope(|s| {
+            for k in 0..ANSWER_THREADS {
+                let part: Vec<(String, f64)> = rest.iter().skip(k).step_by(ANSWER_THREADS).cloned().collect();
+                s.spawn(move || ask(&part));
+            }
+        });
+    }
+
+    /// What the chance a play now fails chart `data` (its `sha`) at `rate` on health (`ms_calc::hp`) needs, for the selected
+    /// map's card only: the difficulties `accuracy` found for the card, the judgements in time order, the health rules, and the
+    /// abilities at the quantiles of the card's band (`acc` = mid, lo, hi; lo and hi at ±`BAND_Z` sd of ln(1 − accuracy), read
+    /// as a normal over ln(1 − accuracy)): each the ability that loses that much on the chart's notes. None without the
+    /// difficulties, or with No Fail. `FailJob::run` simulates, off the worker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fail_job(&self, db: &Db, sha: &str, data: &[u8], rate: f64, stable: bool, now: f64, mods: &ms_calc::hp::Play, acc: (f64, f64, f64)) -> Option<FailJob> {
+        use ms_calc::hp;
+        if mods.rules.no_fail {
+            return None;
+        }
+        let key = (sha.to_string(), rate.to_bits(), stable);
+        let found = |me: &Self| me.memo.lock().ok()?.at((now * 1440.).floor() as i64).dd.iter().find(|x| x.0 == key).map(|x| x.1.clone());
+        let d = match found(self) {
+            Some(d) => d,
+            None => {
+                self.accuracy(db, sha, Some(data), rate, stable, now)?;
+                found(self)?
+            }
+        };
+        let c = ms_calc::chart::parse(data).ok()?;
+        let seq = hp::sequence(&c.t, &c.end, !stable);
+        if seq.len() != d.len() || seq.is_empty() {
+            return None;
+        }
+        let (chart_drain, breaks) = hp::read(data);
+        let drain = mods.drain(chart_drain);
+        let (mid, lo, hi) = acc;
+        let ln = |a: f64| (1. - a).max(1e-6).ln();
+        let (up, down) = ((ln(lo) - ln(mid)) / ms_model::predict::BAND_Z, (ln(mid) - ln(hi)) / ms_model::predict::BAND_Z);
+        let law = (-ms_calc::mods::window_law(c.window_shift)).exp(); // the net reads the chart's own windows (`solve`)
+        let thetas = (0..QUANTILES).map(|q| {
+            let z = hp::normal_quantile((q as f64 + 0.5) / QUANTILES as f64);
+            hp::theta_for(&d, ((ln(mid) + z * if z > 0. { up } else { down }).exp() * law).min(1.), WOBBLE.0)
+        }).collect();
+        Some(FailJob { health: hp::Health { drain, mult: hp::multiplier(&c.t, &c.end, &breaks, drain) }, rules: mods.rules, seq, d, thetas })
     }
 
     /// thetafc's "ship: last+retry+form+chart": a same-keymode ewma (3-day decay, same session ×4), moved by the session's last

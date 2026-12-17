@@ -336,7 +336,7 @@ fn the_mix_takes_each_maps_biggest_gain_past_its_bars_biggest_first() {
     l.w.t_configure(Config { pp_mix: Some(PpMix { on: true, every: 2, min_gain: 0., chance: 0., ht_chance: 0. }), ..configure("nps", 1) }).unwrap();
     let n = l.w.session().unwrap();
     let keys = l.w.keys["nps"].clone();
-    let all = l.w.rec.as_mut().unwrap().scored(&l.w.db, &keys, &n).unwrap();
+    let all = l.w.pp_scored(&keys, &n).unwrap();
     let rows = l.w.pp_rows("nps", &n).unwrap();
     assert!(!rows.is_empty() && rows.windows(2).all(|w| w[0].gain >= w[1].gain), "biggest gains first");
     let mut bids = HashSet::new();
@@ -441,7 +441,7 @@ fn the_first_run_learns_the_level_before_suggesting() {
     assert!(pools(&l).is_empty(), "the reason, not 4K Beginner maps");
     *l.w.learning.lock().unwrap() = None;
     l.w.first_import = true;
-    l.w.t_imported(Some(ms_data::imports::Imported { user_id: None, seen: 0, new: 11049, installed: 52988, miss_ratio: None, changed: true }), 0, true, None).unwrap();
+    l.w.t_imported(Some(ms_data::imports::Imported { user_id: None, seen: 0, new: 11049, installed: 52988, stable_loss: None, changed: true }), 0, true, None).unwrap();
     assert!(!l.w.first_import);
     assert!(l.w.refit_running, "the import restarts the fit");
     assert!(l.w.jobs.filling.load(Ordering::SeqCst), "and the analysis of the played charts");
@@ -501,16 +501,20 @@ fn an_updated_map_keeps_its_offer_link_without_reusing_the_old_revision() {
 }
 
 #[test]
-fn an_offer_keeps_the_prepared_forecast_as_it_was_generated() {
+fn an_offer_logs_the_forecast_it_was_opened_with() {
+    // An opened pick is aimed at the target again (user 2026-11-30: a list's rate and forecast date from when it was built), so
+    // the offer logs the aimed rate and forecast, never the list's older ones.
     let mut l = live("forecast", 240, busy(false));
-    let list = fresh_list(&mut l); // its first row is aimed at the target; the others are as prepared
+    let list = fresh_list(&mut l);
     l.w.t_open(Box::new(list[1].clone()), Some("nps".into()), Some(l.w.revision.wrapping_sub(1)), Some(done()), Some(1990.), 0).unwrap();
     let (t, saved) = events(&l, "offer").remove(0);
     assert_eq!(t, 1990.);
-    assert_eq!(saved["accuracy"].as_f64(), Some(list[1].pred.acc_mid));
-    assert_eq!(saved["accuracy_forecast"]["mid"].as_f64(), Some(list[1].pred.acc_mid));
+    let mut aimed = list[1].clone();
+    l.w.aim(&mut aimed, "nps").unwrap();
+    assert_eq!((saved["rate"].as_f64(), saved["accuracy_forecast"]["rate"].as_f64()), (Some(aimed.rate), Some(aimed.rate)));
+    assert_eq!(saved["accuracy"].as_f64(), Some(aimed.pred.acc_mid));
+    assert_eq!(saved["accuracy_forecast"]["mid"].as_f64(), Some(aimed.pred.acc_mid));
     assert!(saved["accuracy_forecast_recorded_at"].as_f64().unwrap() > 1990.);
-    assert_eq!(saved["accuracy_forecast"]["rate"], 1.);
     assert_eq!(saved["calculator"].as_str(), Some(CALC_ID));
 }
 
@@ -800,4 +804,18 @@ fn another_playlists_skills_drop_the_held_pool() {
     assert_eq!(l.w.states["skills"].total, 5, "the same skills keep their pool");
     l.w.t_configure(Config { practice_skills: skills("stream"), ..configure("skills", 3) }).unwrap();
     assert!(l.w.states["skills"].total == 0 && l.w.playlists["skills"].is_empty());
+}
+
+#[test]
+fn the_stats_pages_build_off_the_worker_and_reach_the_window_when_built() {
+    let mut l = live("profile", 240, busy(false));
+    l.w.run_task(Task::Profile); // returns at once: the build runs on a thread of its own
+    assert!(!l.rx.try_iter().any(|m| matches!(m, Out::Stats(_))));
+    let Some(Task::ProfileBuilt { generation, built }) = l.w.q.get(Duration::from_secs(120)) else { panic!("the build hands its pages back") };
+    assert!(built.is_ok());
+    l.w.run_task(Task::ProfileBuilt { generation, built });
+    assert!(l.rx.try_iter().any(|m| matches!(m, Out::Stats(_))));
+    l.w.run_task(Task::Stats(true)); // opening Stats reads the built pages, no second build
+    assert!(l.rx.try_iter().any(|m| matches!(m, Out::Stats(_))));
+    assert!(l.w.profile_building.is_none());
 }

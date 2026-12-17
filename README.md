@@ -21,8 +21,9 @@ with [Torosu](https://github.com/Manolo-dl/Torosu) and imported into the game wh
 2. Run it. On first start it downloads the population data for predictions (~200 MB).
 3. Optional: in ⋯ → **osu! profile…**, enter your username. Your public top-100 plays are then used as
    bests.
-4. Optional: in the playlist window, NPS tab → ⚙ → **Website charts**, pick a ★ range and press Download. This
-   runs in the background at low priority and fetches only chart text, never audio.
+4. Optional: Settings → **Website maps** adds maps you don't have to the NPS and Skills lists. Tick a keymode, pick a
+   ★ range and the least plays, and press Start. This runs in the background at low priority and fetches only chart
+   text, never audio. The playlist's **Website maps** slider sets how often they come up next to your own maps.
 
 Your lazer scores are read locally from lazer's database (read-only copy).
 
@@ -65,7 +66,7 @@ start it as `LAZER_DATA=/path/to/osu ./maniascope-linux-x86_64`.
 
 - Difficulty ratings are provisional; dan labels are the community courses rated with the same
   calculator.
-- Website charts come from osu.direct, with ppy as a slow fallback. Beatmaps belong to their mappers.
+- Website maps come from osu.direct, with ppy as a slow fallback. Beatmaps belong to their mappers.
 - osu! is a trademark of ppy Pty Ltd; ManiaScope is an unaffiliated third-party tool. MIT licence, except
   `crates/ms-osumem`: reading the game is ported from [tosu](https://github.com/tosuapp/tosu) and stays LGPL-3.0.
   ManiaScope no longer runs or downloads tosu. If you run your own tosu, ManiaScope can add its page there

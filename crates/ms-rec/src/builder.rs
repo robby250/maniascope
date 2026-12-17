@@ -991,16 +991,15 @@ pub fn rank(prepared: &ms_model::choices::Prepared, catalog: &HashMap<String, Ar
     })
 }
 
-/// A ranked row as a list entry. miss_ratio: the active client is stable (recdata.shown_acc).
+/// A ranked row as a list entry, its accuracy as the active client shows it.
 #[allow(clippy::too_many_arguments)]
 pub fn ranked_pick(prepared: &ms_model::choices::Prepared, (i, value, weight, share): (usize, f64, f64, f64), relax: bool, catalog: &HashMap<String, Arc<Inst>>, mode: &str, selected: &[String], store: &FeatStore,
-                   miss_ratio: Option<f64>) -> Option<Pick> {
+                   shown: &crate::history::Shown) -> Option<Pick> {
     let mut p = prepared_pick(prepared, i, catalog, mode, selected, store)?;
     let c = &prepared.list.items[i];
     let headline = if mode == "nps" { format!("{:.1} raw NPS", c.nps) } else { c.practice.clone() };
-    let shown = miss_ratio.map_or(c.acc_mid, |m| 1. - (1. - c.acc_mid) * m);
     (p.value, p.weight, p.category_share) = (value, weight, share);
-    p.why = format!("{headline} · {} · expect ~{:.1}%{}", c.description, 100. * shown, if relax { " · freshness relaxed" } else { "" });
+    p.why = format!("{headline} · {} · expect ~{:.1}%{}", c.description, 100. * shown.acc(c.acc_mid), if relax { " · freshness relaxed" } else { "" });
     Some(p)
 }
 

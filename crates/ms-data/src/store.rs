@@ -439,25 +439,74 @@ pub fn parse_stats(text: &str) -> Option<Stats> {
     v.try_into().ok()
 }
 
-/// (1 − stable accuracy) / (1 − lazer accuracy) of the same judgements: predictions stay in lazer units, stable shows
-/// MAX as 300 (≈0.88 for a 95 % player). The player's own median when they have lazer plays.
-pub fn stable_miss_ratio(db: &Db) -> Result<f64> {
-    stable_miss_ratio_at(db, None)
+/// Stable's accuracy loss from lazer's on the same judgements: stable loss = slope · x² / (x + knee), x = lazer loss
+/// (stable shows MAX as 300, so GREATs cost nothing there and the gap closes towards SS). Predictions stay in lazer units.
+/// Fitted on the player's plays: within ±.05 pp in every accuracy band 88–99.7 % on two players (2026-12-17), where one
+/// loss ratio for all levels showed 89 % plays .85 pp high and 99 % plays .28 pp low.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StableLoss {
+    pub slope: f64,
+    pub knee: f64,
 }
 
-/// stable_miss_ratio among plays whose stable accuracy is within half a point of `at` (the ratio falls with accuracy:
-/// 0.87 at 96 %, 0.80 at 98 % on the user's plays, 2026-11-13); all plays when fewer than 20 are there.
-pub fn stable_miss_ratio_at(db: &Db, at: Option<f64>) -> Result<f64> {
-    let mut statement = db.prepare("SELECT stats FROM scores WHERE stats IS NOT NULL ORDER BY played DESC LIMIT 2000")?;
-    let stats = statement.query_map([], |r| r.get::<_, String>(0))?;
-    let all: Vec<Stats> = stats.filter_map(|s| parse_stats(&s.ok()?)).filter(|s| s.iter().sum::<i64>() >= 100 && acc_lazer(s) < 0.995).collect();
-    let median = |near: bool| {
-        let mut ratios: Vec<f64> = all.iter().filter(|s| !near || at.is_some_and(|a| (acc_stable(s) - a).abs() <= 0.005))
-            .map(|s| (1. - acc_stable(s)) / (1. - acc_lazer(s))).collect();
-        ratios.sort_by(f64::total_cmp);
-        (ratios.len() >= 20).then(|| ratios[ratios.len() / 2])
+impl StableLoss {
+    /// The two fitted players' mean (stable tester .986 / .0073, own lazer plays .989 / .0059).
+    pub const DEFAULT: StableLoss = StableLoss { slope: 0.987, knee: 0.0066 };
+
+    pub fn stable(&self, lazer_loss: f64) -> f64 {
+        let x = lazer_loss.max(0.);
+        self.slope * x * x / (x + self.knee)
+    }
+
+    /// `stable`'s inverse.
+    pub fn lazer(&self, stable_loss: f64) -> f64 {
+        let y = stable_loss.max(0.);
+        (y + (y * y + 4. * self.slope * y * self.knee).sqrt()) / (2. * self.slope)
+    }
+
+    /// Least squares over the player's latest 2,000 plays of ≥ 100 judgements: the knee searched (golden section), the
+    /// slope solved for each; DEFAULT under 20 plays.
+    pub fn fit(db: &Db) -> Result<StableLoss> {
+        let mut statement = db.prepare("SELECT stats FROM scores WHERE stats IS NOT NULL ORDER BY played DESC LIMIT 2000")?;
+        let stats = statement.query_map([], |r| r.get::<_, String>(0))?;
+        let xy: Vec<(f64, f64)> = stats.filter_map(|s| parse_stats(&s.ok()?)).filter(|s| s.iter().sum::<i64>() >= 100).map(|s| (1. - acc_lazer(&s), 1. - acc_stable(&s))).collect();
+        Ok(fit_loss(&xy).unwrap_or(Self::DEFAULT))
+    }
+
+    /// The last stable import's fit; fitted and saved now when none is saved.
+    pub fn of(db: &Db) -> Result<StableLoss> {
+        match kv_get(db, "stable_loss").and_then(|v| Some(StableLoss { slope: v["slope"].as_f64()?, knee: v["knee"].as_f64()? })) {
+            Some(l) => Ok(l),
+            None => {
+                let l = Self::fit(db)?;
+                l.save(db)?;
+                Ok(l)
+            }
+        }
+    }
+
+    pub fn save(&self, db: &Db) -> Result<()> {
+        kv_set(db, "stable_loss", &json!({"slope": self.slope, "knee": self.knee}))
+    }
+}
+
+fn fit_loss(xy: &[(f64, f64)]) -> Option<StableLoss> {
+    if xy.len() < 20 {
+        return None;
+    }
+    let at = |knee: f64| {
+        let g: Vec<f64> = xy.iter().map(|&(x, _)| x * x / (x + knee)).collect();
+        let gg: f64 = g.iter().map(|v| v * v).sum();
+        let slope = if gg > 0. { g.iter().zip(xy).map(|(v, p)| v * p.1).sum::<f64>() / gg } else { 1. };
+        (g.iter().zip(xy).map(|(v, p)| (p.1 - slope * v).powi(2)).sum::<f64>(), StableLoss { slope, knee })
     };
-    Ok(median(at.is_some()).or_else(|| median(false)).unwrap_or(0.88))
+    let (mut a, mut b) = (1e-4f64, 0.05f64);
+    let r = (5f64.sqrt() - 1.) / 2.;
+    for _ in 0..60 {
+        let (c, d) = (b - r * (b - a), a + r * (b - a));
+        if at(c).0 < at(d).0 { b = d } else { a = c }
+    }
+    Some(at((a + b) / 2.).1).filter(|l| l.slope.is_finite() && l.slope > 0.)
 }
 
 fn stats_text(stats: &Stats) -> String {
@@ -559,6 +608,20 @@ mod tests {
 
     fn db() -> Db {
         connect(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn stable_loss_fits_the_curve_and_inverts() {
+        let truth = StableLoss { slope: 0.98, knee: 0.007 };
+        let xy: Vec<(f64, f64)> = (1..60).map(|i| i as f64 * 0.002).map(|x| (x, truth.stable(x))).collect();
+        let l = fit_loss(&xy).unwrap();
+        assert!((l.slope - truth.slope).abs() < 1e-4 && (l.knee - truth.knee).abs() < 1e-5, "{l:?}");
+        assert!(fit_loss(&xy[..19]).is_none());
+        for x in [0., 0.001, 0.02, 0.1] {
+            assert!((l.lazer(l.stable(x)) - x).abs() < 1e-12);
+        }
+        // the gap closes towards SS: a GREAT-only play loses nothing on stable
+        assert!(l.stable(0.) == 0. && l.stable(0.002) / 0.002 < 0.3 && l.stable(0.1) / 0.1 > 0.9);
     }
 
     #[test]

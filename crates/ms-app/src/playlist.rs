@@ -415,19 +415,21 @@ impl App {
         }
     }
 
-    /// How often this tab suggests website charts (maps you don't have) next to your own.
+    /// How often this tab suggests website maps (maps you don't have) next to your own. Set before any is downloaded too:
+    /// greyed out until then, its default (on, same per map) read as off and locked (a player, 2026-12-17); the value
+    /// says none are there yet instead (a player, 2026-10-31: set "Never", saw no difference).
     fn web_bias(&mut self, ui: &mut Ui, mode: &str) {
-        // Without website charts it can change nothing (a player, 2026-10-31: set "Never", saw no difference).
         let have = web_dir().join("web.msp").is_file() || web_dir().join("web.pkl").is_file();
-        let tip = if have { "Website charts (Website charts…): their share of your picks. Middle: half. Right end: 80 %. Left end: never, only maps you own." } else { "Nothing to mix yet: add charts with Website charts… on the NPS tab. Until then every pick is a map you own." };
+        let tip = if have { "How often website maps come up next to your own: with Weight by map count, a chance per map (middle: the same as one of your maps); without, a share of your picks (middle: half, right end: 80 %). Left end: never, only maps you own." } else { "None downloaded yet: download them with Website maps… below. Until then every pick is a map you own." };
         let mut v = self.s.web_bias[mode];
         let weighted = self.s.web_weighted[mode];
-        if ui.add_enabled_ui(have, |ui| slider(ui, "Maps you don't have", &mut v, (0., 1., 0.05), 0.5, |v| how_often(v, weighted), Some(tip))).inner {
+        let show = |v: f64| if have || web_factor(v) <= 0. { how_often(v, weighted) } else { format!("{} · none downloaded yet", how_often(v, weighted)) };
+        if slider(ui, "Website maps", &mut v, (0., 1., 0.05), 0.5, show, Some(tip)) {
             self.s.web_bias.insert(mode.to_string(), normalize_focus(v));
             self.sync_rec();
         }
         let mut on = weighted;
-        if ui.add_enabled_ui(have, |ui| switch(ui, "Weight website maps by map count", &mut on, Some(WEIGHT_TIP))).inner {
+        if switch(ui, "Weight website maps by map count", &mut on, Some(WEIGHT_TIP)) {
             self.s.web_weighted.insert(mode.to_string(), on);
             self.sync_rec();
         }
@@ -436,8 +438,8 @@ impl App {
     fn web_button(&mut self, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             let label = self.web_label();
-            if theme::button(ui, label).on_hover_text("Add maps you don't have to the playlists (chart text only, no audio).").clicked() {
-                (self.open.menu, self.open.web) = (true, true); // Settings, on its Website charts tab
+            if theme::button(ui, label).on_hover_text("Website maps: download maps you don't have for the playlists (chart text only, no audio).").clicked() {
+                (self.open.menu, self.open.web) = (true, true); // Settings, on its Website maps tab
             }
         });
     }
@@ -833,7 +835,7 @@ impl App {
         let (mut clicked, mut copied, mut snoozed) = (None, None, None);
         let height = ui.available_height().max(40.);
         let (shown, loaded, status) = (self.views[mode].shown.clone(), self.views[mode].loaded, self.status_lines());
-        let units = (self.units.client.clone(), self.units.miss_ratio);
+        let units = self.units.clone();
         let area = ScrollArea::vertical().id_salt(mode).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             if shown.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -846,7 +848,6 @@ impl App {
                     theme::dim(ui, if status.is_empty() { head } else { format!("{head}\n\n{status}") });
                 });
             }
-            let units = ms_rec::history::Shown { client: units.0.clone(), miss_ratio: units.1 };
             ui.spacing_mut().item_spacing.y = theme::px(4.);
             for (i, c) in shown.iter().enumerate() {
                 let (number, sub) = row_text(c, mode, &units);

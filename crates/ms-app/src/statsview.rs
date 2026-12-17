@@ -569,7 +569,7 @@ impl App {
             }
         }
         egui::CollapsingHeader::new("Prediction strengths & blind spots").show(ui, |ui| {
-            let mut messages: Vec<String> = page.diagnostics.iter().map(|(skill, delta, maps)| format!("{}: {:.1} accuracy points {} the saved pre-play predictions across {maps} charts.", skills::name(skill), self.units.points(*delta).abs(), if *delta > 0. { "above" } else { "below" })).collect();
+            let mut messages: Vec<String> = page.diagnostics.iter().map(|(skill, delta, maps)| format!("{}: {:.1} accuracy points {} the saved pre-play predictions across {maps} charts.", skills::name(skill), delta.abs(), if *delta > 0. { "above" } else { "below" })).collect();
             if messages.is_empty() {
                 messages.push("No repeatable large prediction bias supported by enough distinct tracked charts yet.".to_string());
             }

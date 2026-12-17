@@ -183,14 +183,14 @@ fn poll(mail: Mail, view: Option<Vec<Want>>, opening: Option<std::path::PathBuf>
 
 impl App {
     pub fn web_label(&self) -> String {
-        let Some(info) = &self.web.info else { return "Website charts…".into() };
+        let Some(info) = &self.web.info else { return "Website maps…".into() };
         let phase = info.progress["phase"].as_str().unwrap_or("");
         if info.running && phase != "check" {
-            format!("Website charts… {:.0}%", 100. * info.done.max(0.))
+            format!("Website maps… {:.0}%", 100. * info.done.max(0.))
         } else if matches!(phase, "paused" | "failed") {
-            "Website charts… paused".into()
+            "Website maps… paused".into()
         } else {
-            "Website charts…".into()
+            "Website maps…".into()
         }
     }
 
@@ -314,9 +314,9 @@ impl App {
             theme::dim(ui, "Loading…"); // read off this thread: `web_show` brings it
             return;
         }
-        ui.label("Adds maps you don't have from osu.direct to the NPS and Skills lists.").on_hover_text("Downloads the chart text only (no audio) and analyses it at low priority; Next offers the download in osu!. Closing ManiaScope pauses it; it continues the next time you open the app.");
+        ui.label("Website maps: maps you don't have, from osu.direct, for the NPS and Skills lists.").on_hover_text("Downloads the chart text only (no audio) and analyses it at low priority; Next offers the download in osu!. Closing ManiaScope pauses it; it continues the next time you open the app.");
         let mut auto = kv_get(&self.db, ms_rec::worker::AUTO_DOWNLOAD).and_then(|v| v.as_bool()).unwrap_or(true);
-        if theme::checkbox(ui, &mut auto, "Next downloads maps I don't have").on_hover_text("On: a picked website map or website convert is downloaded and imported into osu! by itself.\nOff: Next opens the map in osu! so you can look at it first; a website convert opens its original, then Settings → Convert this map adds the convert.").changed() {
+        if theme::checkbox(ui, &mut auto, "Next downloads website maps into osu!").on_hover_text("On: a picked website map or website convert is downloaded and imported into osu! by itself.\nOff: Next opens the map in osu! so you can look at it first; a website convert opens its original, then Settings → Convert this map adds the convert.").changed() {
             let _ = ms_data::store::kv_set(&self.db, ms_rec::worker::AUTO_DOWNLOAD, &Value::Bool(auto));
         }
         let mut ranked = kv_get(&self.db, ms_rec::worker::AUTO_RANKED).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -381,7 +381,7 @@ impl App {
                 let p = &info.progress;
                 let num = |k: &str| p[k].as_i64().unwrap_or(0);
                 if let Some(e) = &info.error {
-                    ui.label(format!("Could not read the website chart state: {e}"));
+                    ui.label(format!("Could not read the website maps' state: {e}"));
                 } else if running && phase == "check" {
                     ui.label(format!("Listing osu.direct: {} map sets…", i64n(num("sets"))));
                 } else if running {
@@ -419,7 +419,7 @@ impl App {
                     self.web_run("crawl", &self.web.wants.clone());
                 }
             }
-            if ui.add_enabled(!running && on, theme::Btn::new("Check for new charts")).on_hover_text("Only reads the listing, to see the counts first").clicked() {
+            if ui.add_enabled(!running && on, theme::Btn::new("Check for new maps")).on_hover_text("Only reads the listing, to see the counts first").clicked() {
                 self.web_run("check", &self.web.wants.clone());
             }
         });
@@ -438,7 +438,7 @@ impl App {
                     self.web.delete_asked = false;
                 }
             });
-        } else if ui.add_enabled(!running && disk > 0, theme::Btn::new(format!("Delete website maps ({})…", fmt::size(disk as f64)))).on_hover_text("Frees the disk space of the downloaded website charts (text and analyses, no audio). Maps already in osu! stay.").clicked() {
+        } else if ui.add_enabled(!running && disk > 0, theme::Btn::new(format!("Delete website maps ({})…", fmt::size(disk as f64)))).on_hover_text("Frees the disk space of the downloaded website maps (text and analyses, no audio). Maps already in osu! stay.").clicked() {
             self.web.delete_asked = true;
         }
         if let Some(text) = &self.web.deleted {
@@ -465,7 +465,7 @@ impl App {
             if ui.add(theme::Btn::new("General").selected(!self.open.web && !self.open.cleanup)).clicked() {
                 (self.open.web, self.web.saved, self.web.loaded, self.open.cleanup) = (false, false, false, false);
             }
-            if ui.add(theme::Btn::new(self.web_label().replace('…', "")).selected(self.open.web)).on_hover_text("Maps you don't have, from the osu! website, for the NPS and Skills playlists").clicked() {
+            if ui.add(theme::Btn::new(self.web_label().replace('…', "")).selected(self.open.web)).on_hover_text("Maps you don't have, from the osu! website, for the NPS and Skills lists").clicked() {
                 (self.open.web, self.open.cleanup) = (true, false);
             }
             // lazer only: the stable paths were never tried on a real stable install (user 2026-11-26)

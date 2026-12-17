@@ -109,14 +109,6 @@ pub fn pass(series: &str, tier: &str) -> Option<(f64, bool)> {
     Some((number.parse::<f64>().ok()? / 100., !v2))
 }
 
-/// Every distinct stable pass mark of the courses.
-pub fn stable_marks() -> Vec<f64> {
-    let mut marks: Vec<f64> = data().series.iter().flat_map(|(s, t)| t.iter().filter_map(|(tier, _)| pass(s, tier).filter(|p| p.1).map(|p| p.0))).collect();
-    marks.sort_by(f64::total_cmp);
-    marks.dedup();
-    marks
-}
-
 pub fn tiers(series: &str) -> Option<&'static Tiers> {
     data().series.get(series)
 }

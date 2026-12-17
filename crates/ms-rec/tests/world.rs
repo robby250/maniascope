@@ -70,7 +70,7 @@ fn run(w: &World, busy: bool) -> Running {
 fn the_ability_number_inverts_the_shared_model_and_the_session_overlay_is_separate() {
     let w = world("ability", sloped, 240);
     let e = engine(&w);
-    let profile = ms_rec::stats::build(&e, &w.db).unwrap();
+    let profile = ms_rec::stats::build(&ms_rec::stats::Basis::of(&e), &w.db).unwrap();
     let group = |p: &ms_rec::stats::Profile| p.pages[&7].groups["overall"].clone();
     let base = group(&profile).value.unwrap();
     let truth = 4. * ((1. - ms_rec::stats::TARGET) / 0.06).sqrt(); // where `sloped` plays at the Level target
@@ -90,7 +90,7 @@ fn on_the_dan_ladder_the_level_is_where_the_dan_songs_cross_their_pass_mark() {
     // Players at 96 % around 7★ and 9★: both inside the 7K Regular ladder, read from its songs, not from their own charts.
     let level = |tag: &str, at: f64| {
         let w = world(tag, move |o| 1. - 0.04 * (o / at).powi(2), 240);
-        let g = ms_rec::stats::build(&engine(&w), &w.db).unwrap().pages[&7].groups["overall"].clone();
+        let g = ms_rec::stats::build(&ms_rec::stats::Basis::of(&engine(&w)), &w.db).unwrap().pages[&7].groups["overall"].clone();
         g.value.unwrap()
     };
     let (low, high) = (level("dan-low", 7.), level("dan-high", 9.));
@@ -107,12 +107,12 @@ fn sparse_and_unmeasured_limits_are_not_numeric_ratings() {
     // ≥ 99.8 % up to the hardest fixture chart (9★) and over every dan song: 95 % sits near 40★, past the ladder's top tier
     // (at 0.0005 it sat near 20★, inside the 7K Regular ladder, where the dan songs measure a level)
     let w = world("sparse", |o| 1. - 0.0001 * (o / 2.).powi(2), 240);
-    let profile = ms_rec::stats::build(&engine(&w), &w.db).unwrap();
+    let profile = ms_rec::stats::build(&ms_rec::stats::Basis::of(&engine(&w)), &w.db).unwrap();
     let g = &profile.pages[&7].groups["overall"];
     assert!(g.value.is_none() && g.extrapolated, "{:?}", g.value);
     assert!(profile.pages[&10].groups["overall"].value.is_none());
     let few = world("few", sloped, 2);
-    assert!(ms_rec::stats::build(&engine(&few), &few.db).unwrap().pages[&7].groups["overall"].value.is_none());
+    assert!(ms_rec::stats::build(&ms_rec::stats::Basis::of(&engine(&few)), &few.db).unwrap().pages[&7].groups["overall"].value.is_none());
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn history_follows_the_monthly_level_and_marks_the_peak() {
     // Seven months of plays, the oldest clearly better than the rest.
     let w = dated("history", 2400, 210., |o, age| { let v = sloped(o); if age > 170. { 1. - (1. - v) * 0.5 } else { v } });
     let e = engine(&w);
-    let profile = ms_rec::stats::build(&e, &w.db).unwrap();
+    let profile = ms_rec::stats::build(&ms_rec::stats::Basis::of(&e), &w.db).unwrap();
     let page = &profile.pages[&7];
     let now = page.groups["overall"].value.unwrap();
     assert!(page.history.len() >= 2, "{:?}", page.history);
@@ -229,7 +229,7 @@ fn the_card_matches_its_list_entry_and_a_custom_rate_shows_no_pp() {
     let shas = install(&w);
     let mut e = engine(&w);
     let n = e.state_at(&w.db, 0.94, ms_data::store::now()).unwrap();
-    let rows = e.scored(&w.db, &[7], &n).unwrap();
+    let rows = e.scored(&w.db, &[7], &n, &mut Vec::new()).unwrap(); // no per-note forecast here: nothing goes unanswered
     let c = rows.iter().find(|c| c.rate == 1. && c.gain.unwrap_or(0.) > 0. && shas.iter().any(|s| Some(&s.1) == c.md5.as_ref())).expect("an improvable chart");
     let path = ms_data::paths::local_file(c.sha.as_ref().unwrap(), &sandbox()).unwrap();
     let data = std::fs::read(&path).unwrap();
