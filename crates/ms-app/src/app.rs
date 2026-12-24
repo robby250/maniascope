@@ -4,7 +4,7 @@ use crate::settings::{Ui as Settings, MODES};
 use crate::viewer::{self, Analysis, Viewer};
 use crate::watcher::{self, Event, Obs, Tracker};
 use eframe::egui;
-use ms_calc::features::standard_params;
+use ms_calc::features::shared_params;
 use ms_data::feedback;
 use ms_data::imports::score_allowed;
 use ms_data::paths::rec_dir;
@@ -32,6 +32,7 @@ pub enum Msg {
     Raise,
     Web(Box<crate::windows::WebInfo>),
     Backdrop(std::path::PathBuf, Option<Box<crate::backdrop::Images>>),
+    CardImage(String, Option<egui::ColorImage>),
 }
 
 /// Sends to the UI and wakes it: a hidden window still runs `logic`.
@@ -217,7 +218,7 @@ impl App {
         let hooks = Hooks { emit: Arc::new(move |o| m.send(Msg::Rec(o))), busy: { let b = busy; Arc::new(move || b.load(Ordering::Relaxed)) }, game: { let g = game; Arc::new(move || g.load(Ordering::Relaxed)) }, list_open: Arc::new(move || open.load(Ordering::Relaxed)) };
         let _ = spawn(crate::public::load, q.clone(), hooks, halt.clone(), db_path);
         let (v, m) = (app.viewer.clone(), mail.clone());
-        std::thread::Builder::new().name("selected".into()).spawn(move || { let prm = standard_params(); v.run(&prm, |d| m.send(Msg::Analysed(d))); }).map_err(|e| e.to_string())?;
+        std::thread::Builder::new().name("selected".into()).spawn(move || { let prm = shared_params(); v.run(&prm, |d| m.send(Msg::Analysed(d))); }).map_err(|e| e.to_string())?;
         let (m, stop) = (mail, halt);
         let (tx2, rx2) = channel();
         std::thread::spawn(move || for e in rx2 { m.send(Msg::Watch(e)); });
@@ -622,7 +623,7 @@ impl App {
     fn header(&self, path: &std::path::Path, rate: f64) -> Pending {
         let meta = std::fs::read(path).ok().and_then(|d| ms_data::lazer_index::metadata(&d)).unwrap_or_default();
         let get = |a: &str, b: &str| meta.get(a).or_else(|| meta.get(b)).cloned().unwrap_or_default();
-        let keys = get("CircleSize", "CircleSize").split('.').next().unwrap_or("").to_string();
+        let keys = get("CircleSize", "CircleSize").trim().parse::<f64>().map_or(String::new(), |cs| ms_calc::chart::key_count(cs).to_string());
         let mut title = get("Title", "TitleUnicode");
         if title.is_empty() {
             title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -711,6 +712,7 @@ impl App {
                 Msg::Raise => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
                 Msg::Web(info) => self.web_show(*info),
                 Msg::Backdrop(chart, images) => self.backdrop.arrived(ctx, chart, images),
+                Msg::CardImage(sha, image) => self.backdrop.card_arrived(ctx, sha, image),
                 Msg::Watch(Event::Obs(o)) => self.on_obs(o),
                 Msg::Watch(Event::Status(t)) => self.foot = t,
                 Msg::Watch(Event::Score { score, path, fresh, attempt }) => self.on_score(score, path, fresh, attempt),

@@ -4,7 +4,6 @@
 mod testkit;
 
 use ms_data::store::kv_set;
-use ms_model::predict::Consts;
 use ms_rec::engine::{Card, Engine};
 use ms_rec::worker::{spawn, Config, Hooks, Out, Queue, Task};
 use serde_json::json;
@@ -68,12 +67,13 @@ fn run(w: &World, busy: bool) -> Running {
 
 #[test]
 fn the_ability_number_inverts_the_shared_model_and_the_session_overlay_is_separate() {
-    let w = world("ability", sloped, 240);
+    // the Level target lies inside the fixture charts' 3.1–8.0★ (`sloped`'s, 3.3★, under their lowest ★ bin)
+    let w = world("ability", |o| 1. - 0.06 * (o / 5.).powi(2), 240);
     let e = engine(&w);
     let profile = ms_rec::stats::build(&ms_rec::stats::Basis::of(&e), &w.db).unwrap();
     let group = |p: &ms_rec::stats::Profile| p.pages[&7].groups["overall"].clone();
     let base = group(&profile).value.unwrap();
-    let truth = 4. * ((1. - ms_rec::stats::TARGET) / 0.06).sqrt(); // where `sloped` plays at the Level target
+    let truth = 5. * ((1. - ms_rec::stats::TARGET) / 0.06).sqrt();
     assert!((base - truth).abs() < 0.02, "{base} {truth}");
     let now = ms_data::store::now();
     let cold = ms_rec::stats::current(&profile, &e.state_at(&w.db, 0.94, now).unwrap(), &e);
@@ -127,7 +127,8 @@ fn history_follows_the_monthly_level_and_marks_the_peak() {
     assert!((page.history.last().unwrap().level - now).abs() < 1e-9);
     let peak = page.peak.unwrap();
     assert_eq!(peak, (page.history[0].month, page.history[0].level));
-    assert!(page.history.iter().all(|h| h.plays >= 1.), "each month counts its plays");
+    assert!(page.history.iter().all(|h| h.near >= 1. && h.plays as f64 >= h.near), "each month counts its plays, the near ones among them");
+    assert_eq!(page.history.iter().map(|h| h.plays).sum::<usize>(), 2400, "every play counted in its month");
     assert!(peak.1 > now);
     let shown = ms_rec::stats::current(&profile, &e.state_at(&w.db, 0.94, ms_data::store::now()).unwrap(), &e);
     assert!(!shown.pages[&7].session && shown.pages[&7].peak.unwrap().1 > shown.pages[&7].groups["overall"].value.unwrap());
@@ -209,14 +210,12 @@ fn the_library_keeps_only_charts_that_can_be_played() {
 #[test]
 fn a_new_ranked_revision_is_not_hidden_by_its_snapshot_status() {
     use ms_rec::catalog::installed_by_md5;
-    use ms_rec::pp::candidates;
     let w = world("ranked", sloped, 0);
     install(&w);
-    let c = Consts::standard();
     let qualified = w.charts.len() - 1;
     let count = |db: &ms_data::store::Db| {
         let installed = installed_by_md5(db).unwrap();
-        candidates(&w.public, &installed, &[7], &c, Vec::new()).iter().filter(|v| v.md5 == w.charts[qualified].1).count()
+        ms_rec::ranked::base(&w.public, &[7], &w.dir.join("rec.db")).iter().filter(|v| v.md5 == w.charts[qualified].1 && ms_rec::pp::status(v, &installed).is_some()).count()
     };
     assert_eq!(count(&w.db), 1, "the installed revision says ranked");
     w.db.execute("UPDATE installed SET status=-2 WHERE md5=?", [&w.charts[qualified].1]).unwrap();
@@ -228,8 +227,9 @@ fn the_card_matches_its_list_entry_and_a_custom_rate_shows_no_pp() {
     let w = world("cardlist", spread, 240);
     let shas = install(&w);
     let mut e = engine(&w);
-    let n = e.state_at(&w.db, 0.94, ms_data::store::now()).unwrap();
-    let rows = e.scored(&w.db, &[7], &n, &mut Vec::new()).unwrap(); // no per-note forecast here: nothing goes unanswered
+    e.r.references.insert(7, ms_rec::pp::Reference { comfort: 0.9, ..Default::default() }); // under the fixture's forecasts: a cold session offers above it only
+    let n = Arc::new(e.state_at(&w.db, 0.94, ms_data::store::now()).unwrap());
+    let rows = e.scorer(&w.db, &[7], &n).run(&w.dir.join("rec.db")).unwrap();
     let c = rows.iter().find(|c| c.rate == 1. && c.gain.unwrap_or(0.) > 0. && shas.iter().any(|s| Some(&s.1) == c.md5.as_ref())).expect("an improvable chart");
     let path = ms_data::paths::local_file(c.sha.as_ref().unwrap(), &sandbox()).unwrap();
     let data = std::fs::read(&path).unwrap();
@@ -297,7 +297,7 @@ fn a_keymode_joining_with_a_playlist_switch_reads_its_stored_analyses() {
         let chart = osu(4, 160. - 12. * i as f64, i);
         std::fs::write(&path, &chart).unwrap();
         let f = ms_calc::features::chart_features(&chart, &[1.], &ms_calc::features::standard_params()).unwrap().remove(0).1;
-        w.db.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@1.000|{}", ms_rec::engine::CALC_ID), ms_data::codec::encode(&ms_calc::val::Val::Dict(f))]).unwrap();
+        w.db.execute("INSERT OR REPLACE INTO feats(key,data) VALUES (?,?)", rusqlite::params![format!("{sha}@1.000|{}", ms_rec::engine::CALC_ID), ms_data::codec::encode(&ms_calc::val::Val::Dict(f))]).unwrap();
         w.db.execute("INSERT OR REPLACE INTO installed VALUES (?,?,?,?,1,4,8,180,?,'a','v')", rusqlite::params![sha, 5000 + i, 5000 + i, md5, format!("four {i}")]).unwrap();
     }
     let r = run(&w, false);

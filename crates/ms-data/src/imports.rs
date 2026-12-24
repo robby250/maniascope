@@ -59,7 +59,7 @@ pub fn realm_rows(raw: &[Value], user_id: Option<i64>) -> Vec<Score> {
     let imported = local_stamp();
     let mut out = Vec::new();
     for s in raw {
-        if s.get("map").is_some() || s.get("user_id").and_then(Value::as_i64) != user_id {
+        if s.get("user_id").and_then(Value::as_i64) != user_id {
             continue; // explicit account identity, not the most frequent name
         }
         let stats = stats_of(s);
@@ -94,7 +94,7 @@ pub fn with_copy<T>(source: &Path, read: impl FnOnce(&Path) -> R<T>) -> R<T> {
 }
 
 /// A dump of the live file through a private copy.
-pub fn snapshot(realm: Option<&Path>, maps: bool, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
+pub fn snapshot(realm: Option<&Path>, maps: Option<&mut dyn FnMut(Value)>, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
     let source = realm.map_or_else(|| paths::lazer_data().join("client.realm"), Path::to_path_buf);
     with_copy(&source, |copy| dump(copy, maps, recent))
 }
@@ -173,13 +173,23 @@ pub fn import_realm(db: &Db, realm: Option<&Path>, user_id: Option<i64>) -> R<Im
         let installed = last["maps"].as_u64().unwrap_or(0) as usize; // as the full read counted them
         return Ok(Imported { user_id: kv_get(db, "user_id").and_then(|v| v.as_i64()), seen: 0, new: 0, installed, stable_loss: None, changed: false });
     }
-    let raw = snapshot(Some(&source), true, None).inspect_err(|e| {
+    let (mut maps, mut local) = (Vec::new(), Vec::new());
+    let mut each = |s: Value| {
+        let s = &s;
+        let Some(sha) = s["map"].as_str().filter(|m| !m.is_empty()).map(str::to_string) else { return };
+        if s["keys"].as_f64().is_some_and(|k| k != 0.) {
+            maps.push((sha.clone(), int(s, "beatmap_id"), int(s, "set_id"), text(s, "md5"), s["status"].as_i64(), ms_calc::chart::key_count(s["keys"].as_f64().unwrap()), s["od"].as_f64(), s["length"].as_f64(),
+                       text(s, "title"), text(s, "artist"), text(s, "version")));
+        }
+        local.push((sha, text(s, "online_md5"), text(s, "audio_sha"), i64::from(s["audio_required"].as_bool().unwrap_or(false)), text(s, "creator")));
+    };
+    let raw = snapshot(Some(&source), Some(&mut each), None).inspect_err(|e| {
         let _ = kv_set(db, "manifest_error", &json!(e.lines().next().unwrap_or("").chars().take(160).collect::<String>()));
     })?;
     let mut user_id = user_id;
     if user_id.is_none() {
         let mut users: BTreeMap<i64, i64> = BTreeMap::new();
-        for s in raw.iter().filter(|s| s.get("map").is_none()) {
+        for s in &raw {
             if let Some(u) = s["user_id"].as_i64().filter(|&u| u != 0) {
                 *users.entry(u).or_default() += 1;
             }
@@ -190,15 +200,6 @@ pub fn import_realm(db: &Db, realm: Option<&Path>, user_id: Option<i64>) -> R<Im
         }
     }
     let scores = realm_rows(&raw, user_id);
-    let (mut maps, mut local) = (Vec::new(), Vec::new());
-    for s in raw.iter().filter(|s| s.get("map").is_some_and(|m| m.as_str().is_some_and(|m| !m.is_empty()))) {
-        let sha = s["map"].as_str().unwrap().to_string();
-        if s["keys"].as_f64().is_some_and(|k| k != 0.) {
-            maps.push((sha.clone(), int(s, "beatmap_id"), int(s, "set_id"), text(s, "md5"), s["status"].as_i64(), s["keys"].as_f64().unwrap() as i64, s["od"].as_f64(), s["length"].as_f64(),
-                       text(s, "title"), text(s, "artist"), text(s, "version")));
-        }
-        local.push((sha, text(s, "online_md5"), text(s, "audio_sha"), i64::from(s["audio_required"].as_bool().unwrap_or(false)), text(s, "creator")));
-    }
     let tx = db.unchecked_transaction().map_err(sql)?;
     let count = |db: &Db| db.query_row("SELECT COUNT(*) FROM scores", [], |r| r.get::<_, i64>(0));
     let before = count(db).map_err(sql)?;
@@ -329,7 +330,7 @@ pub fn import_stable(db: &Db, root: Option<&Path>) -> R<Imported> {
         stable_link(path, &sha).map_err(|e| e.to_string())?;
         md5_sha.insert(c.md5.clone(), sha.clone());
         md5_bid.insert(c.md5.clone(), (c.beatmap_id != 0).then_some(c.beatmap_id as i64));
-        maps.push((sha.clone(), c.beatmap_id as i64, c.set_id as i64, Some(c.md5.clone()), Some(stable_status(c.status)), (c.cs as f64).round_ties_even() as i64, Some(c.od as f64), Some(c.total_ms as f64),
+        maps.push((sha.clone(), c.beatmap_id as i64, c.set_id as i64, Some(c.md5.clone()), Some(stable_status(c.status)), ms_calc::chart::key_count(c.cs as f64), Some(c.od as f64), Some(c.total_ms as f64),
                    Some(c.title.clone()), Some(c.artist.clone()), Some(c.version.clone())));
         local.push((sha, Some(c.md5.clone()), None, 0, Some(c.creator.clone())));
     }

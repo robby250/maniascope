@@ -14,7 +14,7 @@ fn feats(c: &Consts, skill: &str) -> Feats {
 }
 
 fn row(key: &str, chart: &str, ts: f64, t: f64, y: f64) -> Row {
-    Row { keys: 7, y, base: 0., t, ts, public: false, local: true, rd: false, completed: true, chart: chart.to_string(), rate: 1., rate3: 1., best: Best::Key(key.to_string()), family: chart.to_string(), f: 0 }
+    Row { keys: 7, y, base: 0., t, ts, public: false, local: true, rd: false, completed: true, chart: chart.to_string(), rate: 1., rate3: 1., best: Best::Key(key.to_string()), family: chart.to_string(), f: 0, convert: false }
 }
 
 fn args(c: &Consts) -> WarmupArgs {
@@ -97,4 +97,24 @@ fn historical_and_live_exposure_match_without_future_knowledge() {
     }
     assert!(steps(&c, &[Row { public: true, local: false, ..rows[0].clone() }], &f, &transfer, GAP, COOLING).is_empty());
     assert!(steps(&c, &[Row { completed: false, ..rows[0].clone() }], &f, &transfer, GAP, COOLING).is_empty());
+}
+
+/// Plan 2026-12-19: converts that play a known step worse than the keymode's native charts get that step (shrunk by
+/// CONVERT_RIDGE), natives the rest; a keymode without converts gets no term.
+#[test]
+fn the_fit_reads_how_much_harder_converts_play() {
+    let c = Consts::standard();
+    let mut rows = Vec::new();
+    for i in 0..120 {
+        let convert = i % 3 == 0;
+        let y = -3. + if convert { 0.3 } else { 0. } + 0.01 * ((i * 7) % 5) as f64;
+        rows.push(Row { base: -3., convert, ..row(&format!("{i}"), &format!("{i:032x}"), 1000. * i as f64, 290. + i as f64 / 20., y) });
+    }
+    let fitted = fit(&c, rows.clone(), &[feats(&c, "chordstream")], 297.);
+    let (share, step) = fitted.convert[&7];
+    assert!((share - 1. / 3.).abs() < 0.01, "{share}"); // recency-weighted
+    // the residual step 0.3 over Σ w·x² = 120 · (1/3)(2/3) ≈ 26.7, shrunk by the ridge
+    assert!(step > 0.3 * 26.7 / (26.7 + ms_model::personal::CONVERT_RIDGE) - 0.03 && step < 0.3, "{step}");
+    let none = fit(&c, rows.into_iter().map(|r| Row { convert: false, ..r }).collect(), &[feats(&c, "chordstream")], 297.);
+    assert!(none.convert.is_empty());
 }

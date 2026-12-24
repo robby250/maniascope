@@ -160,6 +160,8 @@ knobs! {
     MIRROR: f64 = 0.25,
     W_SPLIT: f64 = 1.5,
     W_ALT: f64 = 0.75,
+    BRACKET_MOVE: f64 = 0.0, // a hand's bracket credit on a disjoint shape change that is not a return to its shape of two rows before (A→B→A gets 1), at 7K
+    BRACKET_MOVE_KEYS: f64 = 1.0, // its change from 7K to 10K (linear in keys, the credit kept in 0–1)
     W_CROSS: f64 = 0.15,
     W_CROSS_WIDE: f64 = 0.05,
     W_TECH: f64 = 0.3,
@@ -389,6 +391,8 @@ knobs! {
     // flow descriptors (flow.rs)
     FLOW_LINK: f64 = 0.25,   // s: a hand's next note further than this starts a new phrase
     FLOW_FLOOR: f64 = 0.04,  // s: faster than this counts the same
+    COUPLE_FADE: f64 = 0.1,  // s: coupling's re-strikes fade out over the last this much of their 0.5 s window (0 = a hard edge)
+    COUPLE_FLOOR: f64 = 2.0, // coupling's re-strike weight per note bin under which it falls toward 0 (0 = none: a chart without re-strikes jumps from 0)
     FLOW_MEMORY: usize = 32, // rows: a pair of rows seen this recently is no new pattern
     FAST_LN: f64 = 0.05,     // s: LN heads this close on adjacent columns roll
 }
@@ -416,6 +420,15 @@ impl Params {
     /// The families fit's tree stage, if the calibration has one (`joint.forest`, calib joint).
     pub fn forest(&self) -> Option<&crate::forest::Forest> {
         self.forest.get_or_init(|| crate::forest::Forest::from_json(&self.model["joint"]["forest"])).as_ref()
+    }
+
+    /// The same calculator for calculating only: the trees' JSON (95 MB as a `Value`) goes once they are read.
+    pub(crate) fn lean(mut self) -> Params {
+        (self.id(), self.forest());
+        if let Some(joint) = self.model["joint"].as_object_mut() {
+            joint.remove("forest");
+        }
+        self
     }
 
     /// Equal for equal calculators, whichever instance holds them.

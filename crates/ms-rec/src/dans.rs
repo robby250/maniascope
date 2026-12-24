@@ -3,10 +3,10 @@
 //! series and the place; titles never enter (user: "no cheating").
 //!
 //! Series: LN-heavy charts are placed among LN dans, the rest among rice dans; 4K charts with sustained same-column runs
-//! are also placed among vibro dans. A chart mostly made of vibro runs shows the vibro dan alone: its mashing reads as fast
-//! rice/LN to the calculator (user 2026-10-01), unless the notes outside the runs are dense on their own: REFORM
-//! Iota/Kappa are 26/43 % vibro yet hard rice besides (user 2026-10-11). Vibro dans are placed by the chart's vibro rating
-//! together with its vibro speed (`value_with`).
+//! are also placed among vibro dans. Every chart shows its rice dan (user 2026-12-23: "make sure the reform dan on 4k shows on
+//! every map including vibro maps", in place of the vibro dan alone since 2026-10-01); one mostly made of vibro runs shows no LN
+//! dan, its mashed holds read as fast LN. Vibro dans are placed by the chart's vibro rating together with its vibro speed
+//! (`value_with`).
 use ms_data::codec::from_json;
 use ms_calc::val::Val;
 use ms_model::predict::{Consts, Feats};
@@ -355,13 +355,13 @@ pub fn label(keys: i64, rating: f64, press: f64, ln_share: f64, course_secs: Opt
     let vibro = vibro.filter(|_| keys == 4);
     // Every chart reads on the regular dans first; an LN chart on the LN dans too (user 2026-11-15: a 71 % LN chart
     // showed only "LN Yokaze−", "regular first everywhere"; 2026-10-01: a 29 % LN rice chart only "LN Gamma").
-    let plain = !vibro.is_some_and(vibro_only);
+    let mashed = vibro.is_some_and(vibro_only);
     let lanes = [
-        (series(keys, "rice"), long * regular(keys, press, ln_share), None, plain),
-        (series(keys, "ln"), long * rating, None, plain && ln_shown(keys, rating, press)),
-        // a chart too vibro for its rice/LN dans reads on the Vibro dans whatever its run share (a 0.92× vibro marathon with
+        (series(keys, "rice"), long * regular(keys, press, ln_share), None, true),
+        (series(keys, "ln"), long * rating, None, !mashed && ln_shown(keys, rating, press)),
+        // a chart mostly vibro reads on the Vibro dans whatever its run share (a 0.92× vibro marathon with
         // runs under VIBRO_SHARE showed no dan at all, 2026-12-06)
-        (vibro.map(|_| "4K Vibro"), rating, vibro, !plain || vibro.is_some_and(|v| v.share >= VIBRO_SHARE)),
+        (vibro.map(|_| "4K Vibro"), rating, vibro, mashed || vibro.is_some_and(|v| v.share >= VIBRO_SHARE)),
     ];
     let parts: Vec<String> = lanes.into_iter().filter_map(|(s, r, v, shown)| {
         let s = s?;
@@ -541,10 +541,14 @@ mod shipped_tests {
     }
 
     #[test]
-    fn a_chart_too_vibro_for_its_rice_dans_shows_a_vibro_dan() {
+    fn a_mostly_vibro_chart_shows_its_reform_dan_before_its_vibro_dan() {
         let v = Vibro { share: 0.04, speed: 12., rest: 8., rating: 5. };
         assert!(vibro_only(&v) && v.share < VIBRO_SHARE);
-        assert!(label(4, 5., 5., 0., None, None, Some(&v), None).is_some_and(|l| l.contains("Vibro")));
+        let l = label(4, 5., 5., 0., None, None, Some(&v), None).unwrap();
+        assert!(l.starts_with(&place("4K REFORM", 5., None).unwrap()) && l.contains("Vibro"), "{l}");
+        // a vibro dan course: its own tier, and the REFORM dan too
+        let l = label(4, 5., 5., 0.5, None, None, Some(&v), Some(("4K Vibro", "Vibro 6"))).unwrap();
+        assert!(l.starts_with(&place("4K REFORM", regular(4, 5., 0.5), None).unwrap()) && l.ends_with(" · Vibro 6"), "{l}");
     }
 
     #[test]

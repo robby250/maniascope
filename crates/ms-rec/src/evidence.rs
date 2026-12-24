@@ -6,8 +6,7 @@ use ms_data::codec;
 use ms_data::public::Public;
 use ms_data::store::{acc_lazer, parse_stats, timestamp, Db, Result};
 use ms_model::personal::{Best, Row};
-use ms_model::predict::{Consts, Feats, HashMap};
-use rusqlite::types::ValueRef;
+use ms_model::predict::{Feats, HashMap};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -36,6 +35,7 @@ pub fn y_of(acc: f64) -> f64 {
 }
 
 /// A score row with its features.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Evidence {
     pub y: f64,
     pub y_lazer: f64,
@@ -55,16 +55,24 @@ pub struct Evidence {
     pub ln: f64,
     pub overall: f64,
     pub family: String,     // nps.family, else the chart
+    pub convert: bool,      // the chart is a keymode convert (`Rows::converts`)
 }
 
 #[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rows {
     pub rows: Vec<Evidence>,
     pub feats: Vec<Feats>,
     /// Every local play of each chart, failed and short ones too (`personal::Reads`).
     pub reads: ms_model::personal::Reads,
+    #[serde(skip)] // the audit's count, of its own fit
     pub skipped: std::collections::BTreeMap<&'static str, usize>,
+    /// Charts made by a keymode converter, under both names (md5 and sha): `PredModel::converts`.
+    pub converts: Arc<HashSet<String>>,
 }
+
+/// Analyses a source keeps from single lookups (~15 KB each).
+const CACHED: usize = 2000;
 
 /// Chart features for a (chart, rate): the local table first, else the public one when the md5 matches.
 pub struct FeatureSource {
@@ -85,12 +93,7 @@ impl FeatureSource {
         for chunk in need.chunks(900) {
             let query = format!("SELECT key, data FROM feats WHERE key IN ({})", vec!["?"; chunk.len()].join(","));
             let mut statement = db.prepare(&query)?;
-            let rows = statement.query_map(rusqlite::params_from_iter(chunk), |r| {
-                Ok((r.get::<_, String>(0)?, match r.get_ref(1)? {
-                    ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(),
-                    _ => Vec::new(),
-                }))
-            })?;
+            let rows = statement.query_map(rusqlite::params_from_iter(chunk), |r| Ok((r.get::<_, String>(0)?, ms_data::feats::blob(r.get_ref(1)?))))?;
             for row in rows {
                 let (key, data) = row?;
                 if let Ok(Val::Dict(d)) = codec::load(&data) {
@@ -105,18 +108,29 @@ impl FeatureSource {
         if let Some(f) = self.cache.get(key) {
             return Ok(Some(f.clone()));
         }
+        if self.cache.len() > CACHED {
+            self.cache.clear(); // a day of cards held every analysis they had read
+        }
         self.prefetch(db, std::iter::once(key.to_string()))?;
         Ok(self.cache.get(key).cloned())
+    }
+
+    /// The snapshot's beatmap id of a score; None for a stale id: not the snapshot's chart.
+    fn beatmap(&self, md5: Option<&str>, bid: Option<i64>) -> Option<i64> {
+        let b = bid.filter(|&b| b > 0).or_else(|| md5.and_then(|m| self.public.md5_bid.get(m).copied()))?;
+        (md5.is_some() && self.public.map_info(b).map(|m| m.md5.as_str()) == md5).then_some(b)
+    }
+
+    /// The pack holds this calculator's features of this file.
+    fn published(&self, bid: i64, md5: Option<&str>) -> bool {
+        self.public.meta.charts.binary_search_by(|c| c.0.cmp(&bid)).ok().map(|i| &self.public.meta.charts[i]).is_some_and(|c| c.2 == self.calc && Some(c.1.as_str()) == md5)
     }
 
     /// (features, the snapshot's beatmap id) of a score. `stars`/`hits` of the public row are not carried over: only
     /// the PP path reads them, from the public table.
     pub fn of(&mut self, db: &Db, sha: Option<&str>, md5: Option<&str>, bid: Option<i64>, rate: Option<f64>) -> Result<(Option<Arc<Dict>>, Option<i64>)> {
         let Some(rate) = rate else { return Ok((None, None)) };
-        let mut b = bid.filter(|&b| b > 0).or_else(|| md5.and_then(|m| self.public.md5_bid.get(m).copied()));
-        if b.is_some() && (md5.is_none() || b.and_then(|b| self.public.map_info(b)).map(|m| m.md5.as_str()) != md5) {
-            b = None; // a stale id: not the snapshot's chart
-        }
+        let b = self.beatmap(md5, bid);
         let rate = round_digits(if rate == 0. { 1. } else { rate }, 3);
         if let Some(sha) = sha {
             let key = self.key(sha, rate);
@@ -125,8 +139,7 @@ impl FeatureSource {
             }
         }
         if let Some(bid) = b {
-            let chart = self.public.meta.charts.binary_search_by(|c| c.0.cmp(&bid)).ok().map(|i| &self.public.meta.charts[i]);
-            if chart.is_some_and(|c| c.2 == self.calc && Some(c.1.as_str()) == md5) {
+            if self.published(bid, md5) {
                 // Kept, so one chart-rate is one object: the rows share it by address.
                 let key = format!("public:{bid}@{rate}");
                 if let Some(f) = self.cache.get(&key) {
@@ -143,6 +156,47 @@ impl FeatureSource {
     }
 }
 
+/// The analyses a fit reads, one object a chart-rate.
+struct Known<'a> {
+    source: &'a mut FeatureSource,
+    rows: HashMap<String, Analysed>,
+}
+
+struct Analysed {
+    entry: ms_model::predict::Entry,
+    at: Option<usize>, // its place in `Rows::feats`, once a row used it
+}
+
+impl Known<'_> {
+    fn read(&mut self, db: &Db, keys: Vec<String>) -> Result<()> {
+        for r in crate::rows::of_keys(db, &keys)? {
+            self.rows.insert(r.key, Analysed { entry: r.entry, at: None });
+        }
+        Ok(())
+    }
+
+    /// `FeatureSource::of` by the key in `rows`.
+    fn of(&mut self, db: &Db, sha: Option<&str>, md5: Option<&str>, bid: Option<i64>, rate: f64) -> Result<(Option<String>, Option<i64>)> {
+        let (b, rate) = (self.source.beatmap(md5, bid), round_digits(if rate == 0. { 1. } else { rate }, 3));
+        if let Some(sha) = sha {
+            let key = self.source.key(sha, rate);
+            if !self.rows.contains_key(&key) {
+                self.read(db, vec![key.clone()])?;
+            }
+            if self.rows.contains_key(&key) {
+                return Ok((Some(key), b));
+            }
+        }
+        let Some(bid) = b.filter(|&b| self.source.published(b, md5)) else { return Ok((None, b)) };
+        let key = format!("public:{bid}@{rate}");
+        if !self.rows.contains_key(&key) {
+            let Some(Val::Dict(d)) = self.source.public.feature(bid, rate) else { return Ok((None, b)) };
+            self.rows.insert(key.clone(), Analysed { entry: crate::rows::packer().entry(rate, &d), at: None });
+        }
+        Ok((Some(key), b))
+    }
+}
+
 /// A score's mods (lazer's list, or stable's bits) as what they do; None: not the player's own play of a chart the
 /// calculator can build. Stable's Random stays out: its seed is in the replay, not in the score.
 pub fn evidence_mods(text: Option<&str>) -> Option<ms_calc::mods::Mods> {
@@ -153,17 +207,17 @@ pub fn evidence_mods(text: Option<&str>) -> Option<ms_calc::mods::Mods> {
 }
 
 /// recommend.evidence_rows.
-pub fn evidence_rows(db: &Db, source: &mut FeatureSource, c: &Consts) -> Result<Rows> {
+pub fn evidence_rows(db: &Db, source: &mut FeatureSource) -> Result<Rows> {
     struct Raw { key: String, src: String, client: Option<String>, sha: Option<String>, md5: Option<String>, bid: Option<i64>, played: Option<String>,
                  mods: Option<String>, rate: Option<f64>, stats: Option<String>, acc: Option<f64>, n: Option<i64> }
     let mut statement = db.prepare("SELECT key,src,client,sha256,md5,beatmap_id,played,mods,rate,stats,acc,n FROM scores")?;
     let scores: Vec<Raw> = statement.query_map([], |r| Ok(Raw { key: r.get(0)?, src: r.get(1)?, client: r.get(2)?, sha: r.get(3)?, md5: r.get(4)?, bid: r.get(5)?,
         played: r.get(6)?, mods: r.get(7)?, rate: r.get(8)?, stats: r.get(9)?, acc: r.get(10)?, n: r.get(11)? }))?.collect::<Result<_>>()?;
-    source.prefetch(db, scores.iter().filter(|r| r.rate.is_some()).filter_map(|r| {
-        Some(format!("{}@{:.3}|{}", r.sha.as_ref()?, round_digits(r.rate?.max(0.) + f64::from(u8::from(r.rate? == 0.)), 3), source.calc))
-    }).collect::<Vec<_>>().into_iter())?;
-    let mut out = Rows::default();
-    let mut dedupe: HashMap<*const Dict, usize> = HashMap::default();
+    let mut known = Known { source, rows: HashMap::default() };
+    known.read(db, scores.iter().filter(|r| r.rate.is_some()).filter_map(|r| {
+        Some(format!("{}@{:.3}|{}", r.sha.as_ref()?, round_digits(r.rate?.max(0.) + f64::from(u8::from(r.rate? == 0.)), 3), known.source.calc))
+    }).collect::<HashSet<_>>().into_iter().collect())?;
+    let mut out = Rows { converts: Arc::new(convert_keys(db)), ..Rows::default() };
     for r in &scores {
         // a read of the chart: any local play but Constant Speed (it reads no SV), keyed as an unmodded play's chart
         let constant = r.mods.as_deref().is_some_and(|m| serde_json::from_str::<Value>(m).ok().and_then(|v| v.as_array().map(|a| a.iter().any(|x| x["acronym"] == "CS"))).unwrap_or(false));
@@ -191,36 +245,34 @@ pub fn evidence_rows(db: &Db, source: &mut FeatureSource, c: &Consts) -> Result<
             *out.skipped.entry("no features").or_default() += 1; // the worker's fill builds the chart, then it counts
             continue;
         }
-        let (f, b) = match &modded {
-            Some(sha) => source.of(db, Some(sha), None, None, Some(rate))?,
-            None => source.of(db, r.sha.as_deref(), r.md5.as_deref(), r.bid, Some(rate))?,
+        let (key, b) = match &modded {
+            Some(sha) => known.of(db, Some(sha), None, None, rate)?,
+            None => known.of(db, r.sha.as_deref(), r.md5.as_deref(), r.bid, rate)?,
         };
-        let Some(f) = f else {
+        let Some(f) = key.and_then(|k| known.rows.get_mut(&k)) else {
             *out.skipped.entry("no features").or_default() += 1;
             continue;
         };
         let Some(t) = months(r.played.as_deref().unwrap_or("")) else { continue };
-        let at = match dedupe.get(&Arc::as_ptr(&f)) {
-            Some(&at) => at,
+        let at = match f.at {
+            Some(at) => at,
             None => {
-                let Ok(feats) = Feats::of(&f, c) else { continue };
+                let Some(feats) = f.entry.feats.take() else { continue };
                 out.feats.push(feats);
-                dedupe.insert(Arc::as_ptr(&f), out.feats.len() - 1);
+                f.at = Some(out.feats.len() - 1);
                 out.feats.len() - 1
             }
         };
         let chart = modded.clone().or_else(|| r.md5.clone().filter(|m| !m.is_empty())).or_else(|| r.sha.clone()).unwrap_or_default();
-        let ln = f.fget("ln", 0.);
-        let family = f.dict("nps").and_then(|n| n.get("family")).filter(|v| v.truthy()).map_or_else(|| chart.clone(), |v| match v {
-            Val::Str(s) => s.clone(),
-            other => format!("{other:?}"),
-        });
-        let notes = f.fget("notes", 0.);
+        let ln = out.feats[at].z_tail[0];
+        let family = if f.entry.family.is_empty() { chart.clone() } else { f.entry.family.clone() };
+        let notes = f.entry.notes;
         let stats = r.stats.as_deref().and_then(parse_stats);
         let mods: Value = r.mods.as_deref().and_then(|m| serde_json::from_str(m).ok()).unwrap_or(Value::Array(Vec::new()));
         let stable = stable_judged(&r.key, r.client.as_deref(), &mods);
         let shift = if stable { ln } else { 0. };
         let ceiling = 1. - out.feats[at].unhittable; // stacked notes are sure misses: the fit reads the hittable notes
+        let convert = [Some(&chart), r.sha.as_ref()].into_iter().flatten().any(|k| out.converts.contains(k));
         out.rows.push(Evidence {
             y: y_of(acc / ceiling) - STABLE_LN_Y320 * shift,
             y_lazer: y_of(stats.as_ref().map_or(0., acc_lazer) / ceiling) - STABLE_LN_Y * shift,
@@ -229,6 +281,7 @@ pub fn evidence_rows(db: &Db, source: &mut FeatureSource, c: &Consts) -> Result<
             chart,
             sha: modded.or_else(|| r.sha.clone()),
             f: at,
+            convert,
             src: r.src.clone(),
             client: r.client.clone(),
             ts: r.played.as_deref().and_then(timestamp),
@@ -297,12 +350,19 @@ pub fn play_levels(rows: &[&Evidence], now: f64) -> HashMap<i64, f64> {
     }).collect()
 }
 
+/// Every chart a keymode converter made (`converts`), by md5 and by sha; none without the table.
+pub fn convert_keys(db: &Db) -> HashSet<String> {
+    let Ok(mut q) = db.prepare("SELECT sha, md5 FROM converts") else { return HashSet::new() };
+    let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))) else { return HashSet::new() };
+    rows.flatten().flat_map(|(s, m)| [s, m]).flatten().filter(|k| !k.is_empty()).collect()
+}
+
 /// Row of the Personal fit: `y` and `base` chosen by the caller.
 pub fn personal_row(r: &Evidence, y: f64, base: f64) -> Row {
     Row {
         keys: r.keys, y, base, t: r.t, ts: r.ts.unwrap_or(0.), public: r.src == "public", local: recorded(&r.src), rd: r.rd,
         completed: r.completed, chart: r.chart.clone(), rate: r.rate, rate3: round_digits(r.rate, 3), best: Best::Key(r.key.clone()),
-        family: r.family.clone(), f: r.f,
+        family: r.family.clone(), f: r.f, convert: r.convert,
     }
 }
 
@@ -339,7 +399,7 @@ mod tests {
         // A player, 2026-11-08: stable scores weren't the player's own plays to the warm-up fit and session context, so a stable
         // player never got a warm-up curve and every map paid the generic cold penalty (+0.26 in ln(1 − acc) over their 11
         // tracked finishes; with their own curve +0.03).
-        let row = |src: &str| personal_row(&Evidence { y: 0., y_lazer: 0., keys: 7, t: 0., chart: "c".into(), sha: None, f: 0, src: src.into(), client: None, ts: Some(1.), b: None,
+        let row = |src: &str| personal_row(&Evidence { y: 0., y_lazer: 0., keys: 7, t: 0., chart: "c".into(), sha: None, f: 0, convert: false, src: src.into(), client: None, ts: Some(1.), b: None,
                                                        rate: 1., key: "k".into(), rd: false, completed: true, ln: 0., overall: 1., family: "c".into() }, 0., 0.).local;
         assert!(row("stable") && row("realm") && row("live") && !row("public"));
     }

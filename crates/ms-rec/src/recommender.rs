@@ -10,12 +10,14 @@ use ms_model::session::{Session, HISTORY_S, SESSION_GAP};
 use ms_model::warmup::{FormPrior, Model};
 use std::sync::Arc;
 
-pub const KNOBS: Knobs = Knobs { half_life: 12., level_bw: 4., history_zone: 0.15, recent_months: 2., att_sd: 1., session_gap: SESSION_GAP };
+pub const KNOBS: Knobs = Knobs { half_life: 12., level_bw: 4., history_zone: 0.15, recent_months: 2., recent_half_life: f64::INFINITY, recent_min: 100, att_sd: 1., session_gap: SESSION_GAP };
 
 pub struct Target {
     pub fit: Fit,
+    pub own: Option<Fit>, // vibro charts' (`PredModel::vibro`)
+    pub vibro_pace: Option<f64>,
     pub warmup: Arc<Model>,
-    pub model: Arc<PredModel>,
+    pub model: Arc<PredModel>, // `Target::of` its fits
 }
 
 pub struct Fitted {
@@ -65,7 +67,8 @@ const VIBRO_ROWS: usize = 10;
 
 #[allow(clippy::too_many_arguments)]
 pub fn fit_target(c: &Arc<Consts>, public: &Public, pop: &ms_data::public::Population, rows: &[&Evidence], feats: &[ms_model::predict::Feats],
-              levels: &HashMap<i64, f64>, display: bool, month: f64, shown: (f64, f64), judged_ln: f64, reads: &ms_model::personal::Reads) -> Target {
+              levels: &HashMap<i64, f64>, display: bool, month: f64, shown: (f64, f64), judged_ln: f64, reads: &ms_model::personal::Reads,
+              converts: &Arc<std::collections::HashSet<String>>) -> Target {
     let native = Arc::new(population(pop, c));
     let base_model = PredModel::population(c.clone(), native.clone());
     let personal = |rows: &[&&Evidence]| -> Vec<_> { rows.iter().map(|r| {
@@ -89,18 +92,36 @@ pub fn fit_target(c: &Arc<Consts>, public: &Public, pop: &ms_data::public::Popul
         noise_variance: (fit.sd_all * fit.sd_all).max(1e-4),
     };
     let warmup = Arc::new(Model::new(&fit.warmup, args.slopes, prior, c.families.len()));
-    let mut model = PredModel::fitted(c.clone(), native.clone(), levels.clone(), &fit, &warmup, shown, judged_ln);
-    if let Some(own) = own {
-        let own = PredModel::fitted(c.clone(), native, levels.clone(), &own, &warmup, shown, judged_ln);
-        // the rate response and rate loss read a vibro chart's memory by its id
-        model.aff.extend(own.aff.clone());
-        model.rate_aff.extend(own.rate_aff.clone());
-        model.rate_support.extend(own.rate_support.clone());
-        model.vibro = Some(Arc::new(own));
-    }
-    model.vibro_pace = ms_model::predict::vibro_pace(&vibro.iter().map(|r| (r.ts.unwrap_or(0.), feats[r.f].vibro_speed)).collect::<Vec<_>>());
-    Target { fit, warmup, model: Arc::new(model) }
+    let vibro_pace = ms_model::predict::vibro_pace(&vibro.iter().map(|r| (r.ts.unwrap_or(0.), feats[r.f].vibro_speed)).collect::<Vec<_>>());
+    Target::of(c, native, levels, fit, own, vibro_pace, warmup, shown, judged_ln, converts)
 }
+
+impl Target {
+    #[allow(clippy::too_many_arguments)]
+    pub fn of(c: &Arc<Consts>, native: Arc<ms_model::predict::Pop>, levels: &HashMap<i64, f64>, fit: Fit, own: Option<Fit>, vibro_pace: Option<f64>, warmup: Arc<Model>, shown: (f64, f64), judged_ln: f64,
+              converts: &Arc<std::collections::HashSet<String>>) -> Target {
+        let mut model = PredModel::fitted(c.clone(), native.clone(), levels.clone(), &fit, &warmup, shown, judged_ln);
+        model.converts = converts.clone();
+        if let Some(own) = &own {
+            let own = PredModel::fitted(c.clone(), native, levels.clone(), own, &warmup, shown, judged_ln);
+            // the rate response and rate loss read a vibro chart's memory by its id
+            model.aff.extend(own.aff.clone());
+            model.rate_aff.extend(own.rate_aff.clone());
+            model.rate_support.extend(own.rate_support.clone());
+            model.vibro = Some(Arc::new(own));
+        }
+        model.vibro_pace = vibro_pace;
+        Target { fit, own, vibro_pace, warmup, model: Arc::new(model) }
+    }
+}
+
+/// What a client's judging of holds adds to the shown loss (`PredModel::judged_ln`).
+pub fn judged(stable: bool) -> f64 {
+    if stable { crate::evidence::STABLE_LN_Y } else { 0. }
+}
+
+/// The shown target's own (a, b): it is fitted on the shown accuracy itself.
+pub const SHOWN_AS_FITTED: (f64, f64) = (0., 1.);
 
 /// A keymode with too few vibro plays for its own level reads the ability fit's level there, moved by the vibro fit's mean
 /// gap on the keymodes that have both: the fallback `glob` mixes every keymode's vibro charts, whose bases differ by keymode
@@ -124,7 +145,7 @@ fn borrow_levels(own: &mut Fit, ability: &Fit) {
 /// Recommender._fit's models. The current session's plays are left out: form reads them live.
 pub fn fit(db: &Db, public: &Arc<Public>, calc: &str, c: &Arc<Consts>) -> Result<Fitted> {
     let mut source = FeatureSource { public: public.clone(), calc: calc.to_string(), cache: HashMap::default() };
-    let rows = evidence_rows(db, &mut source, c)?;
+    let rows = evidence_rows(db, &mut source)?;
     let current = now();
     let session = Session::new(load_events(db, ((current - HISTORY_S) / 60.).floor() * 60.)?, current, None, c.clone(), Arc::new(family_transfer(c)));
     let begin = session.events.iter().filter(|e| e.kind == "start").map(|e| e.t).fold(f64::INFINITY, f64::min);
@@ -136,9 +157,9 @@ pub fn fit(db: &Db, public: &Arc<Public>, calc: &str, c: &Arc<Consts>) -> Result
     let reads: ms_model::personal::Reads = rows.reads.iter().map(|(k, v)| (k.clone(), v.iter().copied().filter(|x| x.1 < begin).collect())).collect();
     // Evidence is in lazer units; a stable player's forecasts are what stable judges (more lost per hold).
     let stable = kv_get(db, "client").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| crate::history::default_client().to_string()) == "stable";
-    let judged = if stable { crate::evidence::STABLE_LN_Y } else { 0. };
-    let pp = fit_target(c, public, &public.meta.pop, &historical, &rows.feats, &levels, false, month, shown, judged, &reads);
-    let display = public.meta.pop_lazer.as_ref().map(|pop| fit_target(c, public, pop, &historical, &rows.feats, &levels, true, month, (0., 1.), judged, &reads));
+    let judged = judged(stable);
+    let pp = fit_target(c, public, &public.meta.pop, &historical, &rows.feats, &levels, false, month, shown, judged, &reads, &rows.converts);
+    let display = public.meta.pop_lazer.as_ref().map(|pop| fit_target(c, public, pop, &historical, &rows.feats, &levels, true, month, SHOWN_AS_FITTED, judged, &reads, &rows.converts));
     Ok(Fitted { rows, levels, pp, display, shown, stable })
 }
 

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 /// session_form's fitted prior (Personal.__init__).
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FormPrior {
     pub global_variance: f64,
     pub skill_variance: f64,
@@ -12,6 +13,7 @@ pub struct FormPrior {
     pub noise_variance: f64,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Model {
     pub modes: HashMap<i64, Mode>,
     pub fallback: Mode,

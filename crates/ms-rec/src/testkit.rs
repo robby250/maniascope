@@ -155,7 +155,7 @@ pub fn install(w: &World) -> Vec<(String, String)> {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, data).unwrap();
         let f = chart_features(&chart_bytes(i), &[1.], &standard_params()).unwrap().remove(0).1;
-        w.db.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@1.000|{}", ms_rec::engine::CALC_ID), codec::encode(&Val::Dict(f))]).unwrap();
+        w.db.execute("INSERT OR REPLACE INTO feats(key,data) VALUES (?,?)", rusqlite::params![format!("{sha}@1.000|{}", ms_rec::engine::CALC_ID), codec::encode(&Val::Dict(f))]).unwrap();
         w.db.execute("INSERT OR REPLACE INTO installed VALUES (?,?,?,?,1,7,8,180,?,'a','v')", rusqlite::params![sha, 1000 + i as i64, 1000 + i as i64, md5, format!("song {i}")]).unwrap();
         out.push((sha.clone(), md5.clone()));
     }

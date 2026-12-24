@@ -13,6 +13,7 @@ pub struct Blobs {
     index: usize, // offset of the first entry
     entries: usize,
     blobs: usize,
+    pub made: (u64, std::time::SystemTime), // the open file's size and time: which version it is
 }
 
 /// Records sorted by (id, rate). Written beside the target and renamed: an interrupted write leaves the old file.
@@ -42,6 +43,7 @@ impl Blobs {
     /// The mapped file and the header's byte range.
     pub fn open(path: &Path, magic: &[u8; 8]) -> Result<(Blobs, std::ops::Range<usize>), String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
+        let made = file.metadata().and_then(|m| Ok((m.len(), m.modified()?))).map_err(|e| e.to_string())?;
         // Safety: the file is only ever replaced by rename, never changed in place.
         let map = unsafe { Mmap::map(&file) }.map_err(|e| e.to_string())?;
         if map.len() < 16 || &map[..8] != magic {
@@ -53,7 +55,7 @@ impl Blobs {
         let entries = u64::from_le_bytes(map[end..end + 8].try_into().unwrap()) as usize;
         let index = end + 8;
         let blobs = entries.checked_mul(ENTRY).and_then(|n| n.checked_add(index)).filter(|&b| b <= map.len()).ok_or_else(cut)?;
-        Ok((Blobs { map, index, entries, blobs }, 16..end))
+        Ok((Blobs { map, index, entries, blobs, made }, 16..end))
     }
 
     /// Drop the mapped pages from RSS; the file reads them back when needed.

@@ -136,6 +136,11 @@ fn strip(s: &str) -> &str {
 /// Longest chart span analysed (first note to last end): the longest ranked marathons are under an hour.
 pub const MAX_SPAN_MS: f64 = 3. * 3.6e6;
 
+/// Key count of a mania chart from its CircleSize: lazer's ManiaBeatmapConverter `Math.Round` (half to even), so CS 6.9 is 7K.
+pub fn key_count(circle_size: f64) -> i64 {
+    circle_size.round_ties_even() as i64
+}
+
 pub fn parse(data: &[u8]) -> Result<Chart, ChartError> {
     parse_inner(data, false).map(|x| x.0)
 }
@@ -249,7 +254,7 @@ fn parse_inner(data: &[u8], keep: bool) -> Result<(Chart, Option<Vec<Object>>), 
                 if !f.is_finite() {
                     return Err(ChartError::Value("cannot convert float to integer".into()));
                 }
-                keys = Some(py::round(f) as i64);
+                keys = Some(key_count(f));
             } else if section == 4 && k == "OverallDifficulty" {
                 od = py::float(v).ok_or_else(|| ChartError::Value(format!("could not convert string to float: {v:?}")))?;
             } else if section == 4 && k == "ManiaScopeMods" {
@@ -393,6 +398,12 @@ fn order_key(x: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_count_rounds_like_lazer() {
+        // Masshiro World [Ram's OTAKU WORLD] is CircleSize:6.9, a 7K map in lazer and on the website
+        assert_eq!([6.9, 7.0, 6.5, 7.5, 4.4].map(super::key_count), [7, 7, 6, 8, 4]);
+    }
+
     #[test]
     fn line_endings() {
         assert_eq!(super::lines("a\r\nb\rc\n\nd\r\r\ne\n"), ["a", "b", "c", "", "d", "", "e"]);

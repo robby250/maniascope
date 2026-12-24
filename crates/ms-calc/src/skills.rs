@@ -164,7 +164,8 @@ pub struct Evidence<'a> {
     pub quad: &'a [f64],
     /// gestures VIBRO_SHIFT per bin: fast runs under changing chords
     pub shift: &'a [f64],
-    /// compute::interleaved: the chart's share of interleaving disjoint chord-group moves.
+    /// compute::interleaved: the chart's share of interleaving disjoint chord-group moves, × the bracket credit's share from
+    /// hands going back (`demand::Run::bracket_back`): the Bracket slice's gate.
     pub interleaved: f64,
 }
 

@@ -114,6 +114,11 @@ pub struct Run {
     /// model::final_from_base): the public scores hold no chart in the regime (gate hm10: mix share q995 .015, BURDEN [st_3] .54), so a
     /// fit that saw the lift took it back through the mash inputs st_3 shares with full-chord mash charts.
     pub mix: f64,
+    /// The share of the bracket credit from hands going back to their shape of the row before last (A→B→A): 1 without other
+    /// credit (BRACKET_MOVE 0, every keymode up to 7K). The Bracket label reads it (`skills::Evidence`): the credit of a shape
+    /// change that doesn't return is difficulty, not the pattern (user 2026-12-22: Fortuna [Another (7K to 10K)], 7.5 % returns,
+    /// read Bracket on 10K where every move got full credit; its 7K source leads Chordjack).
+    pub bracket_back: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -748,6 +753,8 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     // the share of a partly jacked row's other notes called chordjack: × jacked/size (plan 2026-11-26 Stage 4)
     let jf_m = k.JF_M * (keys as f64 / 7.0).powf(k.JF_MX);
     let w_altj = k.W_ALTJ * (keys as f64 / 7.0).powf(k.ALTJ_KEYS);
+    // bracket credit of a shape change that does not return (A→B→C): wider hands retarget more fingers on any change
+    let bracket_move = (k.BRACKET_MOVE + k.BRACKET_MOVE_KEYS * (keys as f64 - 7.0) / 3.0).clamp(0.0, 1.0);
     let run_finger: [f64; 32] = std::array::from_fn(|r| ((1 + r) as f64 / k.JACK_RUN_REF).powf(k.JACK_RUN_P));
     let run_arm: [f64; 32] = std::array::from_fn(|r| ((1 + r) as f64 / k.JACK_RUN_REF).powf(k.JACK_ARM_RUN_P));
     let arm_v = k.JACK_ARM_V * (keys as f64 / 4.0).powf(k.JACK_ARM_KEYS);
@@ -787,6 +794,8 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut previous_mask = [0u32; 2];
     let mut sw_strain = [0.0f64; 2]; // each hand's switch strain (`mix`)
     let mut before_mask = [0u32; 2]; // the hand's shape before `previous_mask`
+    let mut before_hand = [f64::NAN; 2]; // when the hand played `before_mask`
+    let mut before_row_t = f64::NAN; // the chart row before `prev_row_t`
     let mut hole_dir = [0i32; 2]; // the hand's last hole move (`hole_step`), kept over repeated rows
     let hand_mask = hand_masks(keys, centre_left);
     // the return rule's state (SW_RET): each hand's shape chain (surprise bits) and lock (share of its recent rows repeating a chord)
@@ -818,6 +827,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     let mut dropped = vec![0.0f64; 2 * nbins]; // per hand: the hold load the press rating drops
     let mut fine = vec![0.0f64; 3 * nfine];
     let (mut mix_part, mut mix_all) = (0.0f64, 0.0f64);
+    let (mut bracket_ret, mut bracket_all) = (0.0f64, 0.0f64); // `Run::bracket_back`
     let mut plain_x = if want_plain { vec![0.0f64; nbins] } else { Vec::new() };
     let mut sv_read = vec![0.0f64; nbins]; // each bin's SV reading: the pattern multipliers (info_x) leave it out
     let mut plain_fine_x = if want_plain { vec![0.0f64; nfine] } else { Vec::new() };
@@ -948,6 +958,8 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
             let mh = if n_jack[0] <= n_jack[1] { 0 } else { 1 };
             mirror[mh] = k.MIRROR;
             // A partial mirror (some fingers of a hand jack, others move), on every keymode.
+            // (MIRROR_SLOW, a fade of this discount on slow two-hand jacks, plan 2026-12-22: public 4K −.0008 map, own audit
+            // +.0025 ± .0012 pp worse, no gain after the joint refit end-refit4: removed.)
             let mut partial = false;
             for h in 0..2 {
                 let old_width = previous_mask[h].count_ones() as usize;
@@ -1277,7 +1289,16 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
                             other += amount;
                         }
                     }
-                    comp[(o(P::bracket)) * nbins + b] += other * (1.0 - jf);
+                    // A hand going back to its shape of the row before last (A→B→A) brackets in full; any other shape change is
+                    // mostly a chordstream moving on (user 2026-12-17: Bloopin' [Arcwin's 7K Teto Frog] read Bracket; its hands
+                    // return on 8 % of these moves, charts named Bracket 41–54 %, named Stream 14–30 %)
+                    let back = row_hand[h] == before_mask[h] && before_hand[h] == before_row_t;
+                    let credit = other * (1.0 - jf) * if back { 1.0 } else { bracket_move };
+                    comp[(o(P::bracket)) * nbins + b] += credit;
+                    bracket_all += credit;
+                    if back {
+                        bracket_ret += credit;
+                    }
                 }
             }
         } else {
@@ -1325,11 +1346,13 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
         }
         for h in 0..2 {
             if row_hand[h] != 0 {
+                before_hand[h] = previous_hand[h];
                 previous_hand[h] = t;
                 before_mask[h] = previous_mask[h];
                 previous_mask[h] = row_hand[h];
             }
         }
+        before_row_t = prev_row_t;
         prev_row_t = t;
         prev_row_mask = row_mask;
     }
@@ -1538,6 +1561,7 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
             totals: pt,
             fine: [side(&fine, 0), side(&fine, 1), plain_fine_x],
             mix: mix_part / mix_all.max(1e-12),
+            bracket_back: if bracket_all > 0.0 { bracket_ret / bracket_all } else { 1.0 },
         })
     } else {
         None
@@ -1559,7 +1583,8 @@ pub fn demand_with(chart: &Chart, g: &Geometry, base: &Base, centre_left: bool, 
     }
     let fine = [side(&fine, 0), side(&fine, 1), side(&fine, 2)];
     crate::tick::lap("d.tail");
-    (Run { parts: Parts { nbins, data: comp, keys: keys_out }, totals, fine, mix: mix_part / mix_all.max(1e-12) }, plain)
+    let bracket_back = if bracket_all > 0.0 { bracket_ret / bracket_all } else { 1.0 };
+    (Run { parts: Parts { nbins, data: comp, keys: keys_out }, totals, fine, mix: mix_part / mix_all.max(1e-12), bracket_back }, plain)
 }
 
 /// One side (left, right, cross) of the interleaved fine bins.

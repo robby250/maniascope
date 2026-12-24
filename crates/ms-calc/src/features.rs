@@ -56,11 +56,22 @@ pub fn compute_selected(data: &[u8], parsed: &chart::Chart, rate: f64, sv: bool,
 /// Skills whose share of the overall a chart row stores (`sk`): what Stats, skill picks and the card read.
 /// calib/difficulty.json: the frozen chart-only calibration.
 pub fn standard_params() -> Params {
-    let model: Value = serde_json::from_str(include_str!("../../../calib/difficulty.json")).expect("difficulty.json");
+    // MS_DIFFICULTY (a path): a calibration candidate in place of the shipped one, as MS_KNOBS for the rules
+    let model: Value = match std::env::var("MS_DIFFICULTY") {
+        Ok(path) => serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))).expect("a difficulty.json"),
+        Err(_) => serde_json::from_str(include_str!("../../../calib/difficulty.json")).expect("difficulty.json"),
+    };
     // MS_KNOBS (JSON): rule knobs for a calibration screen (open loop: the old constants re-tuned with each new system). The app
     // never sets it; a screened pack goes to its own MANIASCOPE_REC.
     let knobs = std::env::var("MS_KNOBS").ok().and_then(|k| serde_json::from_str(&k).ok()).unwrap_or(Value::Null);
     Params::new(model, &knobs).expect("difficulty.json parameters")
+}
+
+/// The app's one copy of `standard_params`, without the trees' JSON (`Params::lean`): each engine, the per-note model and the
+/// card's analysis held their own 95 MB. A calibration that changes `Params::model` takes `standard_params`.
+pub fn shared_params() -> Arc<Params> {
+    static SHARED: OnceLock<Arc<Params>> = OnceLock::new();
+    SHARED.get_or_init(|| Arc::new(standard_params().lean())).clone()
 }
 
 /// The calibration a past calculator used: calib/carry.json holds what differs from today's, null for a key it lacked.
@@ -466,6 +477,9 @@ mod shared_tests {
         model["joint"]["limit"] = serde_json::json!(0.1);
         assert_ne!(Params::new(model, &Value::Null).unwrap().id(), prm.id());
         assert_eq!(standard_params().id(), prm.id());
+        let shared = shared_params();
+        assert!(shared.model["joint"]["forest"].is_null() && shared.id() == prm.id());
+        assert_eq!(compute::compute(&c, 1.1, true, &shared).unwrap(), compute::compute(&c, 1.1, true, &prm).unwrap());
         // Stars at any rate (the card's pp), between the rated rates and equal to them on them.
         let (s1, s15, s11) = (stars_at(text.as_bytes(), 1.).unwrap().0, stars_at(text.as_bytes(), 1.5).unwrap().0, stars_at(text.as_bytes(), 1.1).unwrap().0);
         assert!(s1 < s11 && s11 < s15, "{s1} {s11} {s15}");

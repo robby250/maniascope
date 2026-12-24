@@ -17,6 +17,8 @@ ms-data = { path = "../ms-data" }
 ms-model = { path = "../ms-model" }
 rosu-pp = "4"
 rusqlite = { version = "0.32", features = ["bundled"] }
+rmp-serde = "1"
+serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "0.10"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 

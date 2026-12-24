@@ -308,7 +308,7 @@ impl App {
         let dan = a.dan();
         let mut parts: Vec<(String, String)> = vec![(format!("{}K", a.keys), "Keymode".into())];
         if let Some(d) = dan {
-            parts.push((d, "The dan this map's difficulty matches. Every map reads on the tap dans, its holds counted in part; one whose holds make it about a quarter of a dan harder on the LN dans too; a 4K map with 10% of its notes in fast same-column runs reads on the Vibro dans too.".into()));
+            parts.push((d, "The dan this map's difficulty matches. Every map reads on the tap dans (vibro maps too), its holds counted in part; one whose holds make it about a quarter of a dan harder on the LN dans too; a 4K map with 10% of its notes in fast same-column runs reads on the Vibro dans too.".into()));
         }
         if let Some(l) = a.o2jam_shown().filter(|_| self.s.display.o2jam) {
             parts.push((format!("O2Jam Lv. {l:.0}"), format!("O2Jam level {l:.1} at this rate: our calc's ratings mapped onto O2Jam levels, fitted on 4,400 O2Jam charts, 2,600 osu! conversions of them and osu! maps named with their level (typically off by 5–6 levels). Shown on maps that read on the LN dans: O2Jam's charts are LN charts, so a rice map's level has nothing to read off.")));
@@ -397,7 +397,10 @@ impl App {
         if !(d.title || d.version || d.info) {
             return;
         }
-        theme::card(ui, |ui| {
+        // over its map's own image, like the playlist's rows (user 2026-12-21, from the DanLens fork)
+        let image = self.backdrop.selected_card();
+        theme::card_over(ui, theme::card_frame(theme::CARD), image.as_ref(), |ui| {
+            ui.spacing_mut().item_spacing.y = theme::px(3.);
             ui.set_width(ui.available_width());
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 let full = ui.available_width();

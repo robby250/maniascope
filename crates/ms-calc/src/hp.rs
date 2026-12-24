@@ -2,7 +2,10 @@
 //! to fail the chart's HP drain). Health is lazer's `ManiaHealthProcessor` (ppy/osu, which keeps stable's rules): no drain
 //! over time; each judgement moves health by an amount set by the HP drain rate and by a recovery multiplier that the legacy
 //! drain search (`LegacyDrainingHealthProcessor.ComputeDrainRate`) finds for the chart. Health starts full, stays in 0–1, and
-//! the play fails when it reaches 0. Stable judges a hold once: its judgement moves health as a note's does.
+//! the play fails when it reaches 0. Stable judges a hold once: its judgement moves health as a note's does, and its drain
+//! search counts the hold once (`multiplier`'s `releases`). Checked on a stable player's 2,189 replays against the life bar
+//! each records (`calib hp_stable`): simulated against recorded health rms .052, bias .000; lazer's search on stable plays
+//! read .079, −.027 (health too low, fail chance too high on hold maps); no hold ticks, no drain over time.
 
 /// Which judgement of a note: a note, a hold's head, a hold's release.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,8 +54,9 @@ pub fn read(data: &[u8]) -> (f64, Vec<(f64, f64)>) {
 
 /// lazer's `HpMultiplierNormal` for objects (start, end ms, by start; a hold's end past its start) at HP drain `drain`: the
 /// legacy search lowers a trial drain per ms until a perfect play keeps health above a floor, and raises the multiplier 1 %
-/// each time the end health or the recovery per object falls short.
-pub fn multiplier(t: &[f64], end: &[f64], breaks: &[(f64, f64)], drain: f64) -> f64 {
+/// each time the end health or the recovery per object falls short. `releases`: a hold recovers at its head and its release
+/// (lazer), else once (stable).
+pub fn multiplier(t: &[f64], end: &[f64], breaks: &[(f64, f64)], drain: f64, releases: bool) -> f64 {
     let perfect = 0.0055 - 0.0005 * drain;
     if t.is_empty() || perfect <= 0. {
         return 1.; // lazer: no objects, or a search that diverges (it resets the multiplier to 1)
@@ -76,9 +80,9 @@ pub fn multiplier(t: &[f64], end: &[f64], breaks: &[(f64, f64)], drain: f64) -> 
             let cut = drop * (end[i] - t[i]);
             let overkill = (cut - hp).max(0.);
             (uncapped, hp) = ((uncapped - cut).max(0.), (hp - cut).max(0.));
-            // a hold's head and release (its body and the hold itself give nothing); a note itself
+            // a hold's head and release in lazer, once in stable (its body gives nothing); a note itself
             let inc = mult * perfect;
-            for _ in 0..if end[i] > t[i] { 2 } else { 1 } {
+            for _ in 0..if releases && end[i] > t[i] { 2 } else { 1 } {
                 uncapped += inc;
                 hp = (hp + inc).clamp(0., 1.);
             }
@@ -355,11 +359,21 @@ mod tests {
         // (0.032 at HP 2, 0.008 at HP 8), the trial drain falling as it goes
         let t: Vec<f64> = (0..1000).map(|i| i as f64 * 200.).collect();
         for (d, need) in [(2., 0.032), (8., 0.008)] {
-            let m = multiplier(&t, &t, &[], d);
+            let m = multiplier(&t, &t, &[], d, true);
             let r = m * (0.0055 - 0.0005 * d) / need;
             assert!((1.0..1.05).contains(&r), "HP {d}: multiplier {m}, recovery over need {r}");
         }
-        assert_eq!(multiplier(&[], &[], &[], 8.), 1.);
+        assert_eq!(multiplier(&[], &[], &[], 8., true), 1.);
+    }
+
+    #[test]
+    fn stable_counts_a_hold_once_in_the_drain_search() {
+        // 500 holds 300 ms long, 400 ms apart: two recoveries per hold (lazer) need a smaller multiplier than one (stable)
+        let t: Vec<f64> = (0..500).map(|i| i as f64 * 400.).collect();
+        let end: Vec<f64> = t.iter().map(|x| x + 300.).collect();
+        let (lazer, stable) = (multiplier(&t, &end, &[], 8., true), multiplier(&t, &end, &[], 8., false));
+        assert!(stable > 1.5 * lazer, "lazer {lazer}, stable {stable}");
+        assert_eq!(multiplier(&t, &t, &[], 8., true), multiplier(&t, &t, &[], 8., false), "notes alike");
     }
 
     #[test]
@@ -380,7 +394,7 @@ mod tests {
     fn a_player_far_below_the_notes_fails_and_far_above_passes() {
         let t: Vec<f64> = (0..1000).map(|i| i as f64 * 150.).collect();
         let (seq, d) = (sequence(&t, &t, true), vec![0f32; 1000]);
-        let h = Health { drain: 8., mult: multiplier(&t, &t, &[], 8.) };
+        let h = Health { drain: 8., mult: multiplier(&t, &t, &[], 8., true) };
         let share = |theta: f64, rules: Rules| fail_share(&seq, &d, theta, &h, &rules, Judge::shipped(), (0.5, 7.), 64, 1);
         assert!(share(-4., Rules::default()) > 0.9);
         assert!(share(8., Rules::default()) < 0.05);

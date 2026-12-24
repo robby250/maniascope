@@ -1,11 +1,11 @@
 //! The player profile: rendering only, data comes from ms_rec::stats.
 use crate::app::App;
-use crate::theme::{self, ACCENT, DIM, TEXT};
+use crate::theme::{self, ACCENT, CHIP_OFF, CHIP_ON, DIM, TEXT};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
 use ms_model::skills::{self, Skill};
 use ms_rec::catalog::SUPPORTED_KEYS;
 use ms_rec::dans;
-use ms_rec::stats::{FormHistory, Group, Month, Page, TARGET};
+use ms_rec::stats::{Check, CheckBand, FormHistory, Group, Month, Page, CHECK_DAYS, CHECK_SOLID, TARGET};
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FORM: [(&str, Color32); 4] = [("warm-up", Color32::from_rgb(89, 168, 230)), ("peak", Color32::from_rgb(87, 194, 110)), ("bad", Color32::from_rgb(230, 84, 74)), ("fading", Color32::from_rgb(230, 161, 59))];
@@ -103,6 +103,44 @@ fn skill_bar(ui: &mut Ui, keys: i64, g: Option<&Group>, scale: Scale, session: b
         p.circle_stroke(pos2(scale.x(c, r), y), 6.5, Stroke::new(2., TEXT.gamma_multiply(0.95)));
     }
     response
+}
+
+/// Expected vs actual (plan 2026-12-19): per forecast band a bar to the median result and a mark at the mean Expected, on one
+/// accuracy axis; plays and the share above Expected beside it, a band under CHECK_SOLID plays faint. Families below.
+pub(crate) fn check_ui(ui: &mut Ui, check: &Check) {
+    let shown: Vec<&CheckBand> = check.bands.iter().filter(|b| b.n > 0).collect();
+    if shown.is_empty() {
+        theme::dim(ui, format!("No plays with a saved Expected in the last {CHECK_DAYS:.0} days."));
+        return;
+    }
+    theme::dim_small(ui, format!("Last {CHECK_DAYS:.0} days, {} plays, by the Expected shown before each play. Bar: median result; mark: mean Expected.", check.plays));
+    let lo = shown.iter().flat_map(|b| [b.expected, b.actual]).fold(1f64, f64::min) - 0.01;
+    let hi = (shown.iter().flat_map(|b| [b.expected, b.actual]).fold(0f64, f64::max) + 0.005).min(1.);
+    let width = ui.available_width();
+    let (label_w, text_w) = (theme::px(110.), theme::px(190.));
+    for b in shown {
+        let (r, response) = ui.allocate_exact_size(vec2(width, theme::px(22.)), Sense::hover());
+        let p = ui.painter();
+        let fade = if b.n >= CHECK_SOLID { 1. } else { 0.4 };
+        p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, format!("Expected {}", b.name), small_font(), TEXT.gamma_multiply(0.8 * fade));
+        let axis = Rect::from_x_y_ranges((r.left() + label_w)..=(r.right() - text_w).max(r.left() + label_w + 10.), r.y_range());
+        let x = |acc: f64| axis.left() + ((acc - lo) / (hi - lo)).clamp(0., 1.) as f32 * axis.width();
+        let y = axis.center().y;
+        p.rect_filled(Rect::from_min_max(pos2(axis.left(), y - 5.), pos2(x(b.actual).max(axis.left() + 1.), y + 5.)), 0., ACCENT.gamma_multiply(fade));
+        p.vline(x(b.expected), (y - 9.)..=(y + 9.), Stroke::new(2., TEXT.gamma_multiply(fade)));
+        let ink = if b.actual >= b.expected { CHIP_ON } else { CHIP_OFF };
+        p.text(pos2(axis.right() + 8., y), Align2::LEFT_CENTER, format!("{:.2} vs {:.2} · {} plays · {:.0} % above", 100. * b.actual, 100. * b.expected, b.n, 100. * b.above),
+               small_font(), ink.gamma_multiply(fade));
+        response.on_hover_text(format!("{} plays expected {}: median result {:.2} %, mean Expected {:.2} %, {:.0} % scored above Expected{}", b.n, b.name, 100. * b.actual, 100. * b.expected, 100. * b.above,
+                                       if b.n < CHECK_SOLID { " (few plays: faint)" } else { "" }));
+    }
+    if !check.families.is_empty() {
+        ui.add_space(theme::px(6.));
+        for f in &check.families {
+            ui.label(RichText::new(format!("{}: {:+.2} points vs Expected · {} charts · {:.0} % above", skills::name(&f.family), f.delta, f.charts, 100. * f.above))
+                .color(if f.delta >= 0. { CHIP_ON } else { CHIP_OFF }).size(theme::small()));
+        }
+    }
 }
 
 /// A chart that zooms along x: Ctrl+wheel zooms around the cursor, a drag pans once zoomed, a double-click resets.
@@ -315,8 +353,8 @@ fn history_chart(ui: &mut Ui, keys: i64, h: &[Month], peak: (i64, f64), page: &P
             format!("Peak {:.1} · {} · {}{dan}", st(keys, v), month_name(m), match ago { 0 => "this month".to_string(), 1 => "a month ago".to_string(), n => format!("{n} months ago") })
         } else {
             let before = h.iter().rev().find(|o| o.month < m).map_or(String::new(), |o| format!(" ({:+.2} on {})", st(keys, v) - st(keys, o.level), month_name(o.month)));
-            let rough = if e.rough { " near your level: rough (dotted)" } else { "" };
-            format!("{} · level {:.2}{before} · {:.0} plays{rough}{dan}", month_name(m), st(keys, v), e.plays)
+            let rough = if e.rough { ": too few, rough (dotted)" } else { "" };
+            format!("{} · level {:.2}{before} · {} plays, {:.0} near your limit{rough}{dan}", month_name(m), st(keys, v), e.plays, e.near)
         };
         response.on_hover_text_at_pointer(format!("{text}{hint}"));
     }
@@ -568,14 +606,7 @@ impl App {
                 ui.label(line);
             }
         }
-        egui::CollapsingHeader::new("Prediction strengths & blind spots").show(ui, |ui| {
-            let mut messages: Vec<String> = page.diagnostics.iter().map(|(skill, delta, maps)| format!("{}: {:.1} accuracy points {} the saved pre-play predictions across {maps} charts.", skills::name(skill), delta.abs(), if *delta > 0. { "above" } else { "below" })).collect();
-            if messages.is_empty() {
-                messages.push("No repeatable large prediction bias supported by enough distinct tracked charts yet.".to_string());
-            }
-            messages.push("These are model diagnostics, not proof of a personal weakness. Mixed patterns, session form and older predictor versions may contribute.".to_string());
-            theme::dim(ui, messages.join("\n\n"));
-        });
+        egui::CollapsingHeader::new("Expected vs actual").show(ui, |ui| check_ui(ui, &page.check));
     }
 
     pub fn stats_ui(&mut self, ui: &mut Ui) {

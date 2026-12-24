@@ -196,6 +196,17 @@ impl Pick {
         self
     }
 
+    /// The charts whose picture is this pick's card image, in order: an Invert or keymode-convert pick shows its source map's
+    /// (user 2026-12-21: neither had one), then its own chart's.
+    pub fn image_shas(&self) -> Vec<String> {
+        [&self.invert_of, &self.convert_of, &self.sha].into_iter().flatten().fold(Vec::new(), |mut v, s| {
+            if !v.contains(s) {
+                v.push(s.clone());
+            }
+            v
+        })
+    }
+
     /// recommend.event_key
     pub fn identity(&self) -> Option<String> {
         ms_data::events::event_key(&serde_json::json!({"md5": self.md5, "sha": self.sha, "bid": self.bid}))
@@ -247,6 +258,16 @@ pub fn num(v: &Value, k: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{Inst, Pick};
+
+    #[test]
+    fn an_invert_or_convert_pick_takes_its_source_maps_picture_first() {
+        let s = |c: char| Some(c.to_string().repeat(64));
+        let invert = Pick { sha: s('a'), invert_of: s('a'), ..Pick::default() };
+        let convert = Pick { sha: s('b'), convert_of: s('c'), ..Pick::default() };
+        assert_eq!(invert.image_shas(), vec![s('a').unwrap()]);
+        assert_eq!(convert.image_shas(), vec![s('c').unwrap(), s('b').unwrap()]);
+        assert!(Pick::default().image_shas().is_empty());
+    }
 
     #[test]
     fn hitsound_diffs_are_named_so_and_hs_inside_a_longer_name_is_a_map() {

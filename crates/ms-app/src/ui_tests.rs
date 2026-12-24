@@ -522,7 +522,7 @@ fn clicking_the_open_tab_closes_its_settings_like_the_cog() {
     let mut h = harness(a);
     h.step();
     h.get_by_label("NPS").click();
-    h.run();
+    h.run_steps(4);
     assert!(!h.state().views["nps"].settings);
     assert!(h.query_by_label_contains("Mix in likely PP gains").is_none());
 }
@@ -603,7 +603,7 @@ fn a_late_result_for_another_chart_cannot_replace_the_settled_one() {
     a.obs = observed(&first, 1.);
     a.refresh();
     let done = |generation, path: &PathBuf| {
-        let result = viewer::analyse(path, 1., "", &standard_params()).map(Arc::new);
+        let result = viewer::analyse(path, 1., "", &shared_params()).map(Arc::new);
         viewer::Done { request: viewer::Request { generation, path: path.clone(), rate: 1., mods: String::new() }, result }
     };
     a.on_analysed(done(a.generation, &first));
@@ -639,7 +639,7 @@ fn clicking_the_title_copies_its_search_text_and_says_so() {
     let file = osu_file(&dir, "a.osu");
     a.obs = observed(&file, 1.);
     a.refresh();
-    let result = viewer::analyse(&file, 1., "", &standard_params()).map(Arc::new);
+    let result = viewer::analyse(&file, 1., "", &shared_params()).map(Arc::new);
     let generation = a.generation;
     a.on_analysed(viewer::Done { request: viewer::Request { generation, path: file, rate: 1., mods: String::new() }, result });
     let mut h = Harness::builder().with_size(egui::vec2(430., 300.)).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(|ui, a: &mut App| a.main_ui(ui), a);
@@ -708,7 +708,7 @@ fn stats_open_on_the_selected_maps_keymode_and_remember_the_last_one() {
     let file = osu_file(&dir, "a.osu");
     a.obs = observed(&file, 1.);
     a.refresh();
-    let result = viewer::analyse(&file, 1., "", &standard_params()).map(Arc::new);
+    let result = viewer::analyse(&file, 1., "", &shared_params()).map(Arc::new);
     let generation = a.generation;
     a.on_analysed(viewer::Done { request: viewer::Request { generation, path: file, rate: 1., mods: String::new() }, result });
     a.set_stats(true);
@@ -746,18 +746,18 @@ fn playlist_tabs_open_their_own_presets_and_the_wheel_only_scrolls_the_strip() {
     }
     a.set_skills(vec!["chordjack".into()]);
     let mut h = Harness::builder().with_size(egui::vec2(300., 400.)).allow_missing_glyphs().build_ui_state(|ui, a: &mut App| a.playlist_ui(ui), a);
-    h.run();
+    h.run_steps(4);
     h.get_by_label("Holds").click();
-    h.run();
+    h.run_steps(4);
     assert_eq!((h.state().s.playlist, h.state().s.practice.clone()), (0, vec!["ln".to_string()]));
     let before = h.get_by_label("PP").rect().left();
     h.get_by_label("NPS").hover();
-    h.run();
+    h.run_steps(4);
     for _ in 0..10 {
         h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0., -40.), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() });
         h.step();
     }
-    h.run();
+    h.run_steps(4);
     assert!(h.get_by_label("PP").rect().left() < before, "the strip scrolled sideways");
     assert_eq!((h.state().s.playlist, h.state().mode()), (0, "skills"), "the open tab stayed");
 }
@@ -769,7 +769,7 @@ fn tabs_drag_like_browser_tabs_and_pp_moves_too() {
     a.s.playlists[0].0 = "Holds".into();
     a.s.add_playlist("Jacks".into());
     let mut h = Harness::builder().with_size(egui::vec2(600., 400.)).allow_missing_glyphs().build_ui_state(|ui, a: &mut App| a.playlist_ui(ui), a);
-    h.run();
+    h.run_steps(4);
     let (pp, nps, jacks) = (h.get_by_label("PP").rect(), h.get_by_label("NPS").rect().left(), h.get_by_label("Jacks").rect().right());
     let pointer = |h: &mut Harness<'_, App>, pos: egui::Pos2, pressed: Option<bool>| {
         h.event(egui::Event::PointerMoved(pos));
@@ -786,7 +786,7 @@ fn tabs_drag_like_browser_tabs_and_pp_moves_too() {
     assert!(h.get_by_label("NPS").rect().left() < nps - 1., "the others slid aside while PP was held");
     let end = pp.center() + egui::vec2(jacks - pp.center().x, 0.);
     pointer(&mut h, end, Some(false));
-    h.run();
+    h.run_steps(4);
     assert_eq!(h.state().s.tabs().last(), Some(&crate::settings::Tab::Mode("pp")), "PP dropped at the end");
     assert!(h.get_by_label("PP").rect().left() > h.get_by_label("Jacks").rect().left());
 }
@@ -902,7 +902,7 @@ fn closing_details_returns_the_window_to_its_compact_size() {
     assert!(heights.iter().step_by(2).all(|&y| y > 240. && y == heights[0]), "open grows by the rows each time: {heights:?}");
 }
 
-/// MS_SHOT=dir (MS_SHOT_BG=an image): every window as it looks, for a human to judge. Asserts nothing about the look.
+/// MS_SHOT=dir (MS_SHOT_BG=an image, MS_SHOT_CARD=the rows' own, else the same): every window as it looks, for a human to judge. Asserts nothing about the look.
 #[test]
 fn the_windows_for_a_look() {
     let Ok(dir) = std::env::var("MS_SHOT") else { return };
@@ -926,19 +926,27 @@ fn the_windows_for_a_look() {
         a.s.details = details;
         a.views.get_mut("nps").unwrap().settings = settings;
         (a.open.menu, a.open.web) = (true, web);
-        let shown = "abcd".chars().map(|c| Pick { source_web: c == 'b', ..pick(c) }).collect();
+        let long = |c| Pick { song: Some("Hatsuki Yura - Yoiyami Hanabi feat. a long list of singers and a remix credit that runs on and on".into()), ..pick(c) };
+        let shown = "abcd".chars().map(|c| Pick { source_web: c == 'b', ..if c == 'c' { long(c) } else { pick(c) } }).collect();
         let list = pool(&a, "nps", 1, shown);
         a.on_rec(list);
         a
     };
     let image = std::env::var("MS_SHOT_BG").ok().and_then(|p| std::fs::read(p).ok());
+    let card = std::env::var("MS_SHOT_CARD").ok().and_then(|p| std::fs::read(p).ok()).or_else(|| image.clone());
     let shot = |name: &str, size: egui::Vec2, a: App, draw: fn(&mut egui::Ui, &mut App)| {
-        let image = image.clone();
+        let (image, card) = (image.clone(), card.clone());
         let mut h = Harness::builder().with_size(size).allow_missing_glyphs().with_context_setup(crate::theme::apply).build_ui_state(move |ui, a: &mut App| {
             if ui.ctx().cumulative_pass_nr() == 0 {
                 if let Some(i) = image.as_deref().and_then(crate::backdrop::decode) {
                     a.backdrop.want(std::path::Path::new("x.osu"));
                     a.backdrop.arrived(ui.ctx(), "x.osu".into(), Some(Box::new(i)));
+                }
+                // each row's own image: the same picture for every pick but the website one
+                for c in "acd".chars() {
+                    let sha = c.to_string().repeat(64);
+                    a.backdrop.card(vec![sha.clone()]);
+                    a.backdrop.card_arrived(ui.ctx(), sha, card.as_deref().and_then(crate::backdrop::decode_card));
                 }
             }
             draw(ui, a)
@@ -974,6 +982,9 @@ fn the_windows_for_a_look() {
     shot("main-black", egui::vec2(w, h), black(mods(lazer.clone())), main_window);
     shot("main-big", egui::vec2(w * 1.5, h * 1.5), mods(lazer), main_window);
     shot("playlist", egui::vec2(444., 484.), make(false, false, false), list);
+    let set = |mut a: App| { a.views.get_mut("nps").unwrap().target = Some(Pick { invert_of: Some("a".repeat(64)), ..pick('a') }); a };
+    shot("playlist-set", egui::vec2(444., 484.), set(make(false, false, false)), list);
+    shot("playlist-set-black", egui::vec2(444., 484.), black(set(make(false, false, false))), list);
     shot("playlist-black", egui::vec2(444., 484.), black(make(false, false, false)), list);
     shot("playlist-wide", egui::vec2(666., 600.), make(false, false, false), list);
     shot("playlist-settings", egui::vec2(520., 820.), make(false, true, false), list);
@@ -1140,4 +1151,56 @@ fn taking_off_a_trees_keymodes_drops_its_picks() {
     a.set_skills(vec!["4k:stream".into(), format!("wide:{}", ms_model::skills::INVERT_MOD)]);
     a.set_keys("skills", vec![4]);
     assert_eq!(a.s.practice, vec!["4k:stream".to_string()]);
+}
+
+/// Stats' Expected vs actual (plan 2026-12-19): one bar per band with plays, families as lines, an empty window says so.
+/// MS_SHOT=PATH saves the section.
+#[test]
+fn stats_check_shows_bands_and_families() {
+    let plays: Vec<(f64, f64, String, Vec<&'static str>)> = (0..80).map(|i| {
+        let expected = 0.93 + 0.0006 * i as f64;
+        let actual = expected + if expected >= 0.975 { 0.008 } else if expected < 0.94 { -0.012 } else { 0.001 * ((i % 5) as f64 - 2.) };
+        (expected, actual, format!("{:064}", i / 2), if i % 3 == 0 { vec!["chordjack"] } else { vec!["stream"] })
+    }).collect();
+    let check = ms_rec::stats::check(&plays);
+    assert_eq!(check.bands.iter().map(|b| b.n).sum::<usize>(), 80);
+    // MS_SHOT_DB=rec.db MS_SHOT_KEYS=4 MS_SHOT=out.png: the same view over a real history's last CHECK_DAYS (for a report shot).
+    if let (Ok(db), Ok(shot)) = (std::env::var("MS_SHOT_DB"), std::env::var("MS_SHOT")) {
+        let keys: i64 = std::env::var("MS_SHOT_KEYS").ok().and_then(|k| k.parse().ok()).unwrap_or(4);
+        let real = ms_rec::stats::checks(&ms_data::feats::reader(std::path::Path::new(&db)).unwrap()).unwrap().remove(&keys).unwrap_or_default();
+        let mut h = Harness::builder().with_size(egui::vec2(640., 420.)).allow_missing_glyphs().with_context_setup(crate::theme::apply)
+            .build_ui_state(|ui, c: &mut ms_rec::stats::Check| { egui::CentralPanel::default().show(ui, |ui| crate::statsview::check_ui(ui, c)); }, real);
+        h.step();
+        h.render().expect("render").save(shot).expect("save");
+        return;
+    }
+    let mut h = Harness::builder().with_size(egui::vec2(640., 260.)).allow_missing_glyphs().with_context_setup(crate::theme::apply)
+        .build_ui_state(|ui, c: &mut ms_rec::stats::Check| { egui::CentralPanel::default().show(ui, |ui| crate::statsview::check_ui(ui, c)); }, check);
+    h.step();
+    h.get_by_label_contains("Last 30 days, 80 plays");
+    h.get_by_label_contains("Stream:");
+    if let Ok(path) = std::env::var("MS_SHOT") {
+        h.render().expect("render").save(path).expect("save");
+    }
+    let mut empty = Harness::builder().with_size(egui::vec2(640., 120.)).allow_missing_glyphs().with_context_setup(crate::theme::apply)
+        .build_ui_state(|ui, c: &mut ms_rec::stats::Check| crate::statsview::check_ui(ui, c), ms_rec::stats::Check::default());
+    empty.step();
+    empty.get_by_label_contains("No plays with a saved Expected");
+}
+
+#[test]
+fn every_row_is_one_size_and_a_long_title_stops_at_two_rows() {
+    let ctx = egui::Context::default();
+    let mut a = app(prefs(), &ctx);
+    a.sync_rec();
+    let song = |c, s: &str| Pick { song: Some(s.into()), ..pick(c) };
+    let long = "Hatsuki Yura - Yoiyami Hanabi feat. a very long list of singers and a remix credit that runs on and on";
+    let list = pool(&a, "nps", a.revision, vec![song('a', "Short"), song('b', &long[..60]), song('c', long), Pick { description: long.repeat(2), ..song('d', "Short") }]);
+    a.on_rec(list);
+    let mut h = harness(a);
+    h.step();
+    let tops: Vec<f32> = h.query_all_by_label_contains("0.87×").map(|n| n.rect().top()).collect();
+    assert_eq!(tops.len(), 4);
+    let pitch: Vec<f32> = tops.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(pitch.iter().all(|p| (p - pitch[0]).abs() < 0.5), "one row height for a one-row, two-row and long title and a long skill line, each title at its row's top: {pitch:?}");
 }

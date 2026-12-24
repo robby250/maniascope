@@ -211,6 +211,15 @@ pub fn line(ui: &mut Ui, l: &Line, rows: usize) -> egui::Response {
     ui.add(egui::Label::new(job(l, rows, width)).wrap_mode(TextWrapMode::Wrap))
 }
 
+/// `line` in exactly `rows` rows' height: a shorter text keeps the space, a longer one ends in "…".
+pub fn line_rows(ui: &mut Ui, l: &Line, rows: usize) -> egui::Response {
+    let row = ui.ctx().fonts_mut(|f| l.iter().map(|s| f.row_height(&format(s, None).font_id)).fold(0., f32::max));
+    ui.vertical(|ui| {
+        ui.set_min_height(rows as f32 * row); // top-aligned: a horizontal parent would centre a short one
+        line(ui, l, rows)
+    }).inner
+}
+
 /// FixedBlock: stacked lines, each capped; the whole block as tooltip. The playlist's top is streamed and must never grow
 /// (user 2026-10-30); it may shrink, so no space is reserved.
 pub fn block(ui: &mut Ui, lines: &[(Line, usize)], tip: Option<&str>) {
@@ -256,15 +265,26 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
 /// A card in `frame`. Over a map's image it is tinted glass: the card's colour, nearly solid at its left where the
 /// text starts and half see-through at its right, where the image shows (user 2026-11-22), inside a light rim.
 pub fn card_in<R>(ui: &mut Ui, frame: egui::Frame, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    card_over(ui, frame, None, add)
+}
+
+/// `card_in` over its own map's image (a playlist row, user 2026-12-21) instead of its part of the window's: the image
+/// fills the card, the same glass over it.
+pub fn card_over<R>(ui: &mut Ui, frame: egui::Frame, image: Option<&egui::TextureHandle>, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let id = frost_id(ui.ctx()); // before the lock `data` takes
     let frost: Option<(egui::Rect, Vec<Layer>, bool)> = ui.data(|d| d.get_temp(id));
-    let Some((window, layers, black)) = frost.filter(|f| !f.1.is_empty()) else { return frame.show(ui, add) };
+    let frost = frost.filter(|f| !f.1.is_empty());
+    if frost.is_none() && image.is_none() {
+        return frame.show(ui, add);
+    }
     let glass = ui.painter().add(Shape::Noop); // under the content, drawn once the card's size is known
     let rim = Stroke::new(px(1.), alpha(hsl(0.5, 0.82), 0.3));
     let out = frame.fill(Color32::TRANSPARENT).stroke(if frame.stroke.color == card_frame(CARD).stroke.color { rim } else { frame.stroke }).show(ui, add);
     let rect = out.response.rect;
     let mut shapes: Vec<Shape> = Vec::new();
-    if black {
+    if let Some(t) = image {
+        shapes.push(egui::epaint::RectShape::filled(rect, frame.corner_radius, Color32::WHITE).with_texture(t.id(), cover(t.size_vec2(), rect)).into());
+    } else if let Some((window, layers, true)) = frost {
         // a black window shows no image: the card shows its own part of it
         shapes.extend(layers.iter().map(|l| {
             let all = cover(l.size, window);

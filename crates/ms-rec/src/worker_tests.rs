@@ -3,7 +3,7 @@ use super::*;
 use crate::testkit::*;
 use ms_data::store::log_event as log;
 use std::sync::mpsc::{channel, Receiver};
-use ms_model::choices::{Choice, ChoiceList};
+use ms_model::choices::{Choice, ChoiceList, Metadata};
 
 fn selected(sha: &str) -> Task {
     Task::FeatureReady { sha: sha.into(), features: None, refit: false }
@@ -70,6 +70,12 @@ fn live(tag: &str, plays: usize, check: Check) -> Live {
     w.mode = "nps".into();
     w.restore_local("nps").unwrap();
     Live { w, rx, world }
+}
+
+/// The player's comfort accuracy lies under the fixture's forecasts (90–96 %): a cold session offers PP maps above it only.
+fn comfortable(mut l: Live) -> Live {
+    l.w.rec.as_mut().unwrap().r.references.insert(7, crate::pp::Reference { comfort: 0.9, ..Default::default() });
+    l
 }
 
 fn pools(l: &Live) -> Vec<Vec<Pick>> {
@@ -146,6 +152,30 @@ fn a_row_that_moves_up_after_a_play_is_aimed_at_the_target() {
     assert_eq!((shown[0].sha.clone(), shown[0].rate), (b.sha, aimed.rate), "1.10.0: kept at 1.37 because it was first in the queue");
 }
 
+/// A Builder batch holds the database and then takes the store: `aim`, storing a new rate, must not hold the store while it
+/// waits for the database (G835LX 2026-12-22: both stood still until the 30 s busy timeout, the selected card behind them).
+#[test]
+fn aiming_beside_a_builder_batch_never_locks_both_out() {
+    let mut l = live("aimlock", 40, busy(false));
+    let mut pick = fresh_list(&mut l)[0].clone();
+    pick.rate = 1.07; // not analysed yet
+    let (store, path) = (l.w.store.clone(), l.w.db_path.clone());
+    let (began, held) = channel();
+    let batch = std::thread::spawn(move || {
+        let db = connect(&path).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        began.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(500)); // the aim reaches its own write meanwhile
+        drop(store.write().unwrap());
+        tx.commit().unwrap();
+    });
+    held.recv().unwrap();
+    let started = Instant::now();
+    l.w.aim(&mut pick, "nps").unwrap();
+    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    batch.join().unwrap();
+}
+
 #[test]
 fn a_local_queue_rechecks_readiness_after_a_prediction_refresh_and_pp_does_not() {
     let mut l = live("ready", 240, busy(false));
@@ -207,15 +237,16 @@ fn a_retained_pick_and_its_candidate_read_from_newer_features() {
     old.family = Some("old family".into());
     old.why = "1.0 raw NPS · Old · expect ~95.0%".into();
     l.w.playlists.insert("nps", vec![old.clone()]);
-    let stale = Choice { sha: sha, md5: old.md5.clone().unwrap(), keys: 7, rate, value: 0., installed: true, convert: false, source_web: false, playcount: -1., family: "old family".into(), group: "rice".into(),
-        nps: 1., length: 1., profile: Vec::new(), description: "Old".into(), matched: Vec::new(), practice: String::new(), acc_mid: 0.95, pred: old.pred, generated_at: 0., learning: false, target: 0.96 };
+    let stale = Choice { sha: sha, md5: old.md5.clone().unwrap(), keys: 7, rate, value: 0., installed: true, convert: false, source_web: false, playcount: -1.,
+        facts: Arc::new(Metadata { family: "old family".into(), group: "rice".into(), nps: 1., length: 1., description: "Old".into(), ..Metadata::default() }), acc_mid: 0.95, pred: old.pred, generated_at: 0., learning: false, target: 0.96 };
     l.w.mode = "skills".into(); // nothing publishes this list: the test reads what accept left
     l.w.states.get_mut("nps").unwrap().restored = false;
     let mut p = published(&l, "nps");
     p.candidates = Arc::new(ChoiceList { items: vec![Arc::new(stale)], forecast: Arc::default() });
     l.w.t_nps_update(Update::Ready(p)).unwrap();
     let c = &l.w.playlists["nps"][0];
-    assert_eq!((c.nps, c.length, &c.description), (nps, length, &description));
+    assert_eq!((c.nps, &c.description), (nps, &description));
+    assert!((c.length - length).abs() < 1e-9); // the first row's is scaled to its aimed rate
     assert_eq!(c.skill.as_ref(), Some(&description));
     assert_eq!(c.why, format!("{:.1} raw NPS · {description} · expect ~95.0%", nps.unwrap()));
     assert_ne!(c.family.as_deref(), Some("old family"));
@@ -306,7 +337,7 @@ fn rapid_filter_changes_skip_superseded_catalogue_searches() {
 
 #[test]
 fn pp_maps_mix_into_the_nps_list_only_when_on_and_stay_pp_rows() {
-    let mut l = live("mix", 240, busy(false));
+    let mut l = comfortable(live("mix", 240, busy(false)));
     let last = |l: &Live| pools(l).pop().unwrap();
     l.w.publish(None).unwrap();
     assert!(last(&l).iter().all(|c| c.purpose != "nps_mix"));
@@ -332,7 +363,7 @@ fn pp_maps_mix_into_the_nps_list_only_when_on_and_stay_pp_rows() {
 /// User 2026-12-12: Kairikou came at HT +5pp 74 % while NM gave +40pp 83 %; the mix should show the biggest gains past its bars.
 #[test]
 fn the_mix_takes_each_maps_biggest_gain_past_its_bars_biggest_first() {
-    let mut l = live("mixgain", 240, busy(false));
+    let mut l = comfortable(live("mixgain", 240, busy(false)));
     l.w.t_configure(Config { pp_mix: Some(PpMix { on: true, every: 2, min_gain: 0., chance: 0., ht_chance: 0. }), ..configure("nps", 1) }).unwrap();
     let n = l.w.session().unwrap();
     let keys = l.w.keys["nps"].clone();
@@ -349,7 +380,7 @@ fn the_mix_takes_each_maps_biggest_gain_past_its_bars_biggest_first() {
 
 #[test]
 fn a_pp_row_in_a_skills_list_carries_the_lists_skill_selection() {
-    let mut l = live("mixskills", 240, busy(false));
+    let mut l = comfortable(live("mixskills", 240, busy(false)));
     log(&l.world.db, "offer", Some("md5:x"), Some(now() - 900.), &json!({"mode": "pp"})).unwrap();
     l.w.session_cache = None;
     let mix = PpMix { on: true, every: 4, chance: 0., ..PpMix::default() };
@@ -361,7 +392,7 @@ fn a_pp_row_in_a_skills_list_carries_the_lists_skill_selection() {
 #[test]
 fn a_due_pp_row_reaches_the_top_when_no_map_was_offered_yet() {
     // Aegleseeker (2026-11-15): the queue's first row was kept in front of the PP row after every play, so Next never took it.
-    let mut l = live("due", 240, busy(false));
+    let mut l = comfortable(live("due", 240, busy(false)));
     log(&l.world.db, "offer", Some("md5:x"), Some(now() - 900.), &json!({"mode": "pp"})).unwrap();
     for i in 0..5 {
         log(&l.world.db, "offer", Some(&format!("sha:n{i}")), Some(now() - 800. + 100. * f64::from(i)), &json!({"mode": "nps"})).unwrap();
@@ -563,6 +594,67 @@ fn the_builder_works_only_for_the_active_list() {
     assert_eq!(last_ready(&nps).mode, "nps");
 }
 
+/// G835LX 2026-12-23: the list after a play read the store twice while the worker waited to write an aimed rate; both stopped for good.
+#[test]
+fn a_repeated_list_is_published_beside_a_waiting_writer() {
+    let mut l = live("writer", 240, busy(false));
+    let (mut b, _) = built(&mut l, "nps", |_| {});
+    let (r, store, path) = (l.w.request_of("nps").unwrap(), l.w.store.clone(), l.w.db_path.clone());
+    b.wanted = Arc::new(|| false);
+    b.build(&l.world.db, &r).unwrap(); // the whole request, so the next one is the same list again
+    let (over, done) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::channel());
+    let stop = over.clone();
+    std::thread::spawn(move || while !stop.load(Ordering::Relaxed) {
+        drop(store.write().unwrap());
+    });
+    std::thread::spawn(move || {
+        let db = ms_data::store::connect(&path).unwrap();
+        for _ in 0..200 {
+            let shown = Arc::new(AtomicBool::new(false));
+            let published = shown.clone();
+            b.emit = Arc::new(move |u: Update| if matches!(u, Update::Ready(_)) { published.store(true, Ordering::Relaxed) });
+            b.wanted = Arc::new(move || shown.load(Ordering::Relaxed));
+            b.build(&db, &r).unwrap();
+        }
+        done.0.send(()).unwrap();
+    });
+    let finished = done.1.recv_timeout(Duration::from_secs(120));
+    over.store(true, Ordering::Relaxed);
+    assert!(finished.is_ok(), "the builder and the writer wait for each other");
+}
+
+/// The list after a play stands on the scoring behind the one before it, but the played chart; the next one is one play further.
+#[test]
+fn a_list_after_a_play_starts_from_the_last_scoring() {
+    let mut l = live("scored", 240, busy(false));
+    let (mut b, _) = built(&mut l, "nps", |_| {});
+    b.wanted = Arc::new(|| false);
+    let first = l.w.request_of("nps").unwrap();
+    let played = l.w.states["nps"].catalog.values().next().unwrap().clone();
+    let (tables, key) = (first.tables_for.clone(), played.md5.clone().unwrap());
+    let after = crate::builder::Request { tables_for: Arc::new(move |k| {
+        let mut t = tables(k);
+        t.by_keys.values_mut().for_each(|s| s.session += 0.05);
+        t.charts.insert(key.clone(), Default::default());
+        t
+    }), ..first.clone() };
+    let mut list = |r: &crate::builder::Request| -> std::collections::HashMap<(String, u64), f64> {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        b.emit = Arc::new(move |u: Update| if let Update::Ready(p) = u { o.lock().unwrap().push(p) });
+        b.build(&l.world.db, r).unwrap();
+        let lists = std::mem::take(&mut *out.lock().unwrap());
+        assert_eq!(lists.len(), 1);
+        lists[0].candidates.items.iter().map(|c| ((c.sha.clone(), c.rate.to_bits()), c.acc_mid)).collect()
+    };
+    list(&first); // the whole library analysed
+    let (before, at_once, next) = (list(&first), list(&after), list(&after));
+    let same = |a: &std::collections::HashMap<(String, u64), f64>, b: &std::collections::HashMap<(String, u64), f64>, own: bool| a.iter().filter(|(k, _)| (k.0 == played.sha256) == own).all(|(k, v)| b.get(k) == Some(v));
+    assert!(before.len() > 10 && same(&at_once, &before, false), "the rest of the library waits for the scoring behind the list");
+    assert!(!same(&at_once, &before, true) || before.keys().all(|k| k.0 != played.sha256), "the played chart is scored under the session as it is");
+    assert!(!same(&next, &before, false), "the next list is one play further");
+}
+
 #[test]
 fn only_analysed_rates_are_offered_and_a_broken_chart_counts_as_done() {
     let mut l = live("rates", 240, busy(false));
@@ -659,7 +751,13 @@ fn the_next_pick_is_offered_at_its_target_rate() {
     assert_eq!(head.sha, l.w.playlists["nps"][0].sha);
     let (off, was) = ((head.pred.acc_mid - target).abs(), (before.acc_mid - target).abs());
     assert!(was > ms_model::predict::ACC_TOL, "the fixture's head was already on target: {was}");
-    assert!(off <= ms_model::predict::ACC_TOL, "head at {:.2}× predicts {:.4}, target {target:.4} (was {:.2}×)", head.rate, head.pred.acc_mid, before.rate);
+    // the chart's rating can step over the target between two rates: then neither neighbour is nearer
+    let nearest = || [head.rate - 0.01, head.rate + 0.01].map(|r| ms_calc::py::round_digits(r, 2)).into_iter().all(|r| {
+        let f = l.w.store.read().unwrap().feats(head.sha.as_ref().unwrap(), r).expect("aim analysed both neighbours");
+        let e = l.w.rec.as_ref().unwrap().expected(&l.w.db, &f, head.sha.as_ref().unwrap(), head.md5.as_ref().unwrap(), head.bid, r, &n, None).unwrap();
+        (e.shown.acc_mid - target).abs() >= off
+    });
+    assert!(off < was && (off <= ms_model::predict::ACC_TOL || nearest()), "head at {:.2}× predicts {:.4}, target {target:.4} (was {:.2}×)", head.rate, head.pred.acc_mid, before.rate);
     assert_eq!(head.var, crate::catalog::rate_label(head.rate));
 }
 
@@ -818,4 +916,17 @@ fn the_stats_pages_build_off_the_worker_and_reach_the_window_when_built() {
     l.w.run_task(Task::Stats(true)); // opening Stats reads the built pages, no second build
     assert!(l.rx.try_iter().any(|m| matches!(m, Out::Stats(_))));
     assert!(l.w.profile_building.is_none());
+}
+
+#[test]
+fn a_start_that_failed_after_an_update_leaves_the_last_fit_alone() {
+    let mut l = live("failed-start", 60, busy(false));
+    l.w.rec.as_mut().unwrap().r.calc = "previous".into();
+    l.w.starting = true;
+    l.w.t_started(Err("the population pack is not there".into())).unwrap();
+    l.w.t_refit(); // as after an import that found plays
+    assert!(!l.w.refit_running, "nothing of this calculator to fit");
+    l.w.rec.as_mut().unwrap().r.calc = CALC_ID.into();
+    l.w.t_refit();
+    assert!(l.w.refit_running);
 }

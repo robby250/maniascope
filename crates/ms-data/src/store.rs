@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS converts(source_sha TEXT, target INTEGER, converter T
   artist TEXT, title TEXT, version TEXT, creator TEXT, set_id INTEGER, bid INTEGER, od REAL, length REAL, playcount INTEGER,
   web INTEGER, PRIMARY KEY(source_sha, target, converter));
 CREATE INDEX IF NOT EXISTS converts_sha ON converts(sha);
-CREATE TABLE IF NOT EXISTS feats(key TEXT PRIMARY KEY, data TEXT);
 CREATE TABLE IF NOT EXISTS mod_charts(sha TEXT PRIMARY KEY, source TEXT, tag TEXT, md5 TEXT);
 CREATE INDEX IF NOT EXISTS mod_charts_source ON mod_charts(source, tag);
 CREATE TABLE IF NOT EXISTS installed(sha256 TEXT PRIMARY KEY, beatmap_id INTEGER, set_id INTEGER, md5 TEXT,
@@ -86,6 +85,9 @@ pub fn carry_threads() -> usize {
 /// `from`: the source calculators, the first that holds a row wins. One key scan serves them all (two per source and call
 /// were 168 before the first list, 3.8 s on the 12-02 bench copy, plan 2026-12-08 Stage 4).
 /// `only`: the `sha@rate` names to carry (a fit reads only the played ones: 6,363 of 164,773 rows, plan 2026-11-13b S3); None: all.
+/// Rows already under `to` are carried onto themselves: a dev tree keeps one id across knob, code and calibration changes, so
+/// such a row may be another analysis (2026-12-18: the fast loop wrote 722a rows into the families fit's db on 12-08, and every
+/// refit after read them instead of its own: own audit +.009 pp vs the shipped fit). Today's rules only recalibrate it.
 pub fn carry_feats(db: &Db, from: &[&str], to: &str, after: &ms_calc::params::Params, chart: &(dyn Fn(&str) -> Option<ms_calc::chart::Chart> + Sync), only: Option<&std::collections::HashSet<String>>) -> Result<usize> {
     let split = |k: &str| k.rsplit_once('|').map(|(n, c)| (n.to_string(), c.to_string()));
     let mut there: std::collections::HashSet<String> = Default::default();
@@ -93,11 +95,12 @@ pub fn carry_feats(db: &Db, from: &[&str], to: &str, after: &ms_calc::params::Pa
     for key in db.prepare("SELECT key FROM feats ORDER BY key")?.query_map([], |r| r.get::<_, String>(0))? {
         let key = key?;
         let Some((name, calc)) = split(&key) else { continue };
-        if calc == to {
-            there.insert(name);
-        } else if from.contains(&calc.as_str()) && only.is_none_or(|o| o.contains(&name)) {
+        if (calc == to || from.contains(&calc.as_str())) && only.is_none_or(|o| o.contains(&name)) {
             by_calc.entry(calc).or_default().push(key);
         }
+    }
+    for name in carry_keys(db, &by_calc.remove(to).unwrap_or_default(), to, after, chart)? {
+        there.insert(name);
     }
     let mut carried = 0;
     for source in from {
@@ -118,11 +121,12 @@ fn carry_keys(db: &Db, keys: &[String], to: &str, after: &ms_calc::params::Param
     let sha_of = |k: &str| k.rsplit_once('|').map_or(k, |n| n.0).rsplit_once('@').map_or("", |n| n.0).to_string();
     let charts: Vec<&[String]> = keys.chunk_by(|a, b| sha_of(a) == sha_of(b)).collect();
     CARRIED[1].fetch_add(charts.len(), std::sync::atomic::Ordering::Relaxed);
+    let cell = crate::feats::cells(db)?;
     for batch in charts.chunks(1000) { // a batch waits for its slowest chart with the other threads idle: 200 left 2.5 of 14 cores unused
         CARRIED[0].fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
-        let mut stored: Vec<Vec<(String, Sql)>> = Vec::with_capacity(batch.len());
+        let mut stored: Vec<Vec<(String, Vec<u8>)>> = Vec::with_capacity(batch.len());
         for group in batch {
-            stored.push(group.iter().map(|key| Ok((key.clone(), db.query_row("SELECT data FROM feats WHERE key=?", [key], |r| r.get(0))?))).collect::<Result<_>>()?);
+            stored.push(group.iter().map(|key| Ok((key.clone(), db.query_row("SELECT data FROM feats WHERE key=?", [key], |r| Ok(crate::feats::blob(r.get_ref(0)?)))?))).collect::<Result<_>>()?);
         }
         let moved = ms_calc::background::background_map(&stored, carry_threads(), |group| {
             let file = std::cell::OnceCell::new();
@@ -131,24 +135,19 @@ fn carry_keys(db: &Db, keys: &[String], to: &str, after: &ms_calc::params::Param
             if chart().is_none() {
                 return Ok(Vec::new()); // no file, no rating: the row is dropped; the played-chart fill analyses it again once the file is back (user 2026-12-02)
             }
-            Ok(group.iter().map(|(key, data)| {
-                let f = match data { // rows written before the binary form are JSON text
-                    Sql::Blob(b) => crate::codec::decode(b).ok(),
-                    Sql::Text(t) => serde_json::from_str(t).ok().map(|v| crate::codec::from_json(&v)),
-                    _ => None,
-                };
+            Ok(group.iter().filter_map(|(key, data)| {
+                // an unreadable row is left out and analysed again: copied, it would be the old calculator's under the new name
+                let Ok(f) = crate::codec::load(data) else { return None };
                 let name = key.rsplit_once('|').map_or("", |k| k.0);
                 let rate = name.rsplit_once('@').map_or(1., |(_, r)| r.parse().unwrap_or(1.));
-                let moved = match f {
-                    Some(ms_calc::val::Val::Dict(f)) => ms_calc::features::carried(&f, after, rate, &chart),
-                    _ => None,
-                };
-                (format!("{name}|{to}"), moved.map_or_else(|| data.clone(), |f| Sql::Blob(crate::codec::encode(&ms_calc::val::Val::Dict(f)))))
+                let ms_calc::val::Val::Dict(f) = f else { return None };
+                let moved = ms_calc::features::carried(&f, after, rate, &chart).unwrap_or(f);
+                Some((format!("{name}|{to}"), cell(&ms_calc::val::Val::Dict(moved))))
             }).collect::<Vec<_>>())
         });
         let tx = db.unchecked_transaction()?;
         for rows in moved.into_iter().flatten().flatten() {
-            tx.execute("INSERT OR IGNORE INTO feats VALUES (?,?)", params![rows.0, rows.1])?;
+            crate::feats::put_cell(&tx, &rows.0, &rows.1)?;
             written.push(rows.0.rsplit_once('|').map_or(String::new(), |n| n.0.to_string()));
         }
         tx.commit()?;
@@ -160,53 +159,57 @@ fn carry_keys(db: &Db, keys: &[String], to: &str, after: &ms_calc::params::Param
 /// to the analysis under one calculator would otherwise reach the library only at the next calculator change. Rows whose
 /// chart is gone stay as they are. Returns the rows changed.
 pub fn add_feature(db: &Db, calc: &str, key: &str, chart: &(dyn Fn(&str) -> Option<ms_calc::chart::Chart> + Sync), add: &(dyn Fn(&ms_calc::chart::Chart) -> ms_calc::val::Val + Sync)) -> Result<usize> {
-    let all: Vec<(String, Sql)> = db.prepare("SELECT key, data FROM feats WHERE key LIKE ? ORDER BY key")?.query_map([format!("%|{calc}")], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
-    let decode = |data: &Sql| match data {
-        Sql::Blob(b) => crate::codec::decode(b).ok(),
-        Sql::Text(t) => serde_json::from_str(t).ok().map(|v| crate::codec::from_json(&v)),
-        _ => None,
-    };
-    let lacking: Vec<(String, ms_calc::val::Dict)> = all.iter().filter_map(|(k, d)| match decode(d) {
-        Some(ms_calc::val::Val::Dict(f)) if f.get(key).is_none() => Some((k.clone(), f)),
-        _ => None,
-    }).collect();
+    use ms_calc::val::Val;
+    let keys: Vec<String> = db.prepare("SELECT key FROM feats WHERE key LIKE ? ORDER BY key")?.query_map([format!("%|{calc}")], |r| r.get(0))?.collect::<Result<_>>()?;
     let sha_of = |k: &str| k.rsplit_once('|').map_or(k, |n| n.0).rsplit_once('@').map_or("", |n| n.0).to_string();
-    let charts: Vec<&[(String, ms_calc::val::Dict)]> = lacking.chunk_by(|a, b| sha_of(&a.0) == sha_of(&b.0)).collect();
+    let charts: Vec<&[String]> = keys.chunk_by(|a, b| sha_of(a) == sha_of(b)).collect();
+    let cell = crate::feats::cells(db)?;
     let mut changed = 0;
-    for batch in charts.chunks(1000) {
-        let rows = ms_calc::background::background_map(batch, carry_threads(), |group| {
-            let Some(c) = chart(&sha_of(&group[0].0)) else { return Ok(Vec::new()) };
+    for batch in charts.chunks(1000) { // the rows of a batch in memory at a time, not the library's
+        let mut stored: Vec<Vec<(String, Vec<u8>)>> = Vec::with_capacity(batch.len());
+        for group in batch {
+            stored.push(group.iter().map(|k| Ok((k.clone(), db.query_row("SELECT data FROM feats WHERE key=?", [k], |r| Ok(crate::feats::blob(r.get_ref(0)?)))?))).collect::<Result<_>>()?);
+        }
+        let rows = ms_calc::background::background_map(&stored, carry_threads(), |group| {
+            let lacking: Vec<(&String, ms_calc::val::Dict)> = group.iter().filter_map(|(k, d)| match crate::codec::load(d) {
+                Ok(Val::Dict(f)) if f.get(key).is_none() => Some((k, f)),
+                _ => None,
+            }).collect();
+            let Some(c) = lacking.first().and_then(|(k, _)| chart(&sha_of(k))) else { return Ok(Vec::new()) };
             let v = add(&c);
-            Ok(group.iter().map(|(k, f)| {
-                let mut f = f.clone();
+            Ok(lacking.into_iter().map(|(k, mut f)| {
                 f.set(key, v.clone());
-                (k.clone(), crate::codec::encode(&ms_calc::val::Val::Dict(f)))
+                (k.clone(), cell(&Val::Dict(f)))
             }).collect::<Vec<_>>())
         });
         let tx = db.unchecked_transaction()?;
         for (k, data) in rows.into_iter().flatten().flatten() {
-            changed += tx.execute("UPDATE feats SET data=? WHERE key=?", params![data, k])?;
+            crate::feats::put_cell(&tx, &k, &data)?;
+            changed += 1;
         }
         tx.commit()?;
     }
     Ok(changed)
 }
 
-/// Rows of every other calculator go and the file shrinks: they are only ever read to carry them, and one calculator costs
-/// about 1 GB (G835LX held eight). Nothing without rows of `calc`, so a failed carry can't cost the analyses. A VACUUM that
-/// other connections block leaves the deleted rows' pages free and the next call finishes it.
+/// Rows of every other calculator go: they are only ever read to carry them, and one calculator costs
+/// about 1 GB (G835LX held eight). Nothing without rows of `calc`, so a failed carry can't cost the analyses. In small steps: other
+/// connections write between them; `feats::sweep` gives the space back.
 pub fn prune_feats(db: &Db, calc: &str) -> Result<Option<usize>> {
     let pattern = format!("%|{calc}");
     if db.query_row("SELECT 1 FROM feats WHERE key LIKE ? LIMIT 1", [&pattern], |_| Ok(())).optional()?.is_none() {
         return Ok(None);
     }
-    let gone = db.execute("DELETE FROM feats WHERE key NOT LIKE ?", [&pattern])?;
-    if gone == 0 {
-        return Ok(Some(0));
+    let old: Vec<String> = db.prepare("SELECT key FROM feats WHERE key NOT LIKE ?")?.query_map([&pattern], |r| r.get(0))?.collect::<Result<_>>()?;
+    for page in old.chunks(1000) {
+        let tx = db.unchecked_transaction()?;
+        for key in page {
+            tx.prepare_cached("DELETE FROM feats WHERE key=?")?.execute([key])?;
+        }
+        tx.commit()?;
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    db.execute_batch("VACUUM")?;
-    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?; // VACUUM writes the whole file through the WAL
-    Ok(Some(gone))
+    Ok(Some(old.len()))
 }
 
 pub type Result<T> = rusqlite::Result<T>;
@@ -224,6 +227,9 @@ pub fn connect(path: &Path) -> Result<Db> {
     db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     db.execute_batch(SCHEMA)?;
+    crate::feats::attach(&db)?;
+    // a log grown by a compaction or a long read stays that size on disk otherwise (G835LX: 1.67 GB beside a 1.76 GB database)
+    db.execute_batch("PRAGMA main.journal_size_limit=67108864; PRAGMA f.journal_size_limit=67108864;")?;
     // md5 joined mod_charts 2026-11-21: restore read and hashed all 52k Invert files on every launch (22 s on G835LX)
     if !db.prepare("PRAGMA table_info(mod_charts)")?.query_map([], |r| r.get::<_, String>(1))?.flatten().any(|n| n == "md5") {
         db.execute("ALTER TABLE mod_charts ADD COLUMN md5 TEXT", [])?;
@@ -364,6 +370,7 @@ pub fn tracking_allowed(db: &Db, end: Option<f64>, start: Option<f64>) -> Result
                     params![end, start.unwrap_or(end)], |_| Ok(())).optional()?.is_none())
 }
 
+#[derive(Clone)]
 pub struct Event {
     pub id: i64,
     pub t: f64,
@@ -375,6 +382,11 @@ pub struct Event {
 /// Events outside tracking pauses, oldest first, in one query rather than a pause lookup per event.
 /// fields: keep only these info keys (SQLite JSON), sparing the decode of large start payloads.
 pub fn tracked_events(db: &Db, since: f64, kinds: &[&str], until: Option<f64>, fields: Option<&[&str]>) -> Result<Vec<Event>> {
+    tracked_events_after(db, 0, since, kinds, until, fields)
+}
+
+/// `tracked_events` of the rows past id `after`.
+pub fn tracked_events_after(db: &Db, after: i64, since: f64, kinds: &[&str], until: Option<f64>, fields: Option<&[&str]>) -> Result<Vec<Event>> {
     let info = fields.map_or_else(|| "e.info".to_string(), |fields| {
         let parts: Vec<String> = fields.iter().map(|k| format!("'{k}',json_extract(e.info,'$.{k}')")).collect();
         format!("json_object({}) AS info", parts.join(","))
@@ -389,6 +401,10 @@ pub fn tracked_events(db: &Db, since: f64, kinds: &[&str], until: Option<f64>, f
     if let Some(u) = until {
         query += " AND e.t<?";
         args.push(Sql::Real(u));
+    }
+    if after > 0 {
+        query += " AND e.id>?";
+        args.push(Sql::Integer(after));
     }
     query += " ORDER BY e.t,e.id";
     let mut statement = db.prepare(&query)?;
@@ -593,7 +609,7 @@ pub fn played_keys(db: &Db, n: i64, share: f64) -> Result<Vec<i64>> {
     Ok(out)
 }
 
-/// Hand freed heap back to the OS: glibc keeps it after the fit and each build, as RSS nothing uses.
+/// Hand SQLite's freed heap back to the OS: glibc keeps it after the fit and each build (Rust's own is `ms_calc::give_memory_back`).
 pub fn release_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // Safety: no arguments beyond the padding, callable from any thread.
@@ -632,14 +648,14 @@ mod tests {
             d.set("keys", ms_calc::val::Val::Int(keys));
             d.set("overall", overall);
             d.set("sk", ms_calc::val::Val::List(vec![ms_calc::val::Val::F(0.5); 400])); // a real row is ~3 kB: its head is read alone
-            db.execute("INSERT INTO feats VALUES (?,?)", params![format!("{name}|old"), crate::codec::encode(&ms_calc::val::Val::Dict(d))]).unwrap();
+            db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params![format!("{name}|old"), crate::codec::encode(&ms_calc::val::Val::Dict(d))]).unwrap();
         };
         row("in@1.000", 7, 9.0);
         row("low@1.000", 7, 6.0);
         row("high@1.000", 7, 12.0);
         row("other@1.000", 4, 9.0); // a keymode without a window: not near
         row("unasked@1.000", 7, 9.0);
-        db.execute("INSERT INTO feats VALUES ('text@1.000|old', '{\"keys\": 7}')", []).unwrap(); // unreadable head: carried first, to be safe
+        db.execute("INSERT INTO feats(key,data) VALUES ('text@1.000|old', '{\"keys\": 7}')", []).unwrap(); // unreadable head: carried first, to be safe
         let names = ["in", "low", "high", "other", "text", "gone"].iter().map(|n| format!("{n}@1.000")).collect();
         let mut near: Vec<String> = near_names(&db, &names, &[(7, (7.5, 10.5))].into_iter().collect()).unwrap().into_iter().collect();
         near.sort();
@@ -654,10 +670,10 @@ mod tests {
         log_event(&db, "start", None, Some(1.), &json!({})).unwrap();
         kv_set(&db, "k", &json!(1)).unwrap();
         for key in ["a@1.000|old", "b@1.000|old"] {
-            db.execute("INSERT INTO feats VALUES (?,x'00')", [key]).unwrap();
+            db.execute("INSERT INTO feats(key,data) VALUES (?,x'00')", [key]).unwrap();
         }
         assert_eq!(prune_feats(&db, "new").unwrap(), None, "no rows of the current calculator: nothing goes");
-        db.execute("INSERT INTO feats VALUES ('a@1.000|new',x'00')", []).unwrap();
+        db.execute("INSERT INTO feats(key,data) VALUES ('a@1.000|new',x'00')", []).unwrap();
         assert_eq!(prune_feats(&db, "new").unwrap(), Some(2));
         assert_eq!(prune_feats(&db, "new").unwrap(), Some(0));
         let rows: i64 = db.query_row("SELECT COUNT(*) FROM feats", [], |r| r.get(0)).unwrap();
@@ -698,7 +714,7 @@ mod tests {
             crate::codec::encode(&Val::Dict(f))
         };
         for (key, data) in [("a@1.000|c", row(false)), ("a@1.500|c", row(false)), ("gone@1.000|c", row(false)), ("b@1.000|c", row(true)), ("a@1.000|old", row(false))] {
-            db.execute("INSERT INTO feats VALUES (?,?)", params![key, data]).unwrap();
+            db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params![key, data]).unwrap();
         }
         let chart = |sha: &str| (sha != "gone").then(ms_calc::chart::Chart::default);
         assert_eq!(add_feature(&db, "c", "x", &chart, &|_| Val::F(1.)).unwrap(), 2, "both rates of a; b had it, gone has no file");
@@ -725,7 +741,7 @@ mod tests {
         };
         let db = db();
         for (key, data) in [("a@1.000", chart(10, 0.95)), ("c@1.000", chart(7, 0.95)), ("gone@1.000", chart(7, 0.95))] {
-            db.execute("INSERT INTO feats VALUES (?,?)", params![format!("{key}|old"), data]).unwrap();
+            db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params![format!("{key}|old"), data]).unwrap();
         }
         let file = |sha: &str| (sha != "gone").then(ms_calc::chart::Chart::default);
         assert_eq!(carry_feats(&db, &["old"], "new", &after, &file, None).unwrap(), 3);
@@ -735,8 +751,6 @@ mod tests {
         let at = |key: &str| db.query_row("SELECT data FROM feats WHERE key=?", [key], |r| r.get::<_, Vec<u8>>(0)).unwrap();
         for (key, keys) in [("a@1.000", 10), ("c@1.000", 7)] {
             let Val::Dict(moved) = crate::codec::decode(&at(&format!("{key}|new"))).unwrap() else { panic!() };
-            let mut cf = [0.; 12];
-            (cf[1], cf[6]) = (0.95, 0.3);
             // Not the stored 5 times a ratio: what `after` rates these inputs, as a fresh analysis would (the ratio kept old
             // calibrations' shifts when "before" wasn't the old calibration, 2026-11-04).
             let want = ms_calc::model::final_rating(&after, keys, 8., moved.dict("execution"));
@@ -747,18 +761,26 @@ mod tests {
             col: (0..400).map(|i| (i * 3 % 7) as u8).collect(), ..Default::default() };
         let mut old = Dict::new();
         old.set("keys", 7i64); old.set("overall", 5.); old.set("stars", 4.2);
-        db.execute("INSERT INTO feats VALUES (?,?)", params!["b@1.000|old", crate::codec::encode(&Val::Dict(old))]).unwrap();
+        db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params!["b@1.000|old", crate::codec::encode(&Val::Dict(old))]).unwrap();
         carry_feats(&db, &["old"], "new", &after, &|_| Some(c.clone()), None).unwrap();
         let Val::Dict(moved) = crate::codec::decode(&at("b@1.000|new")).unwrap() else { panic!() };
         let fresh = ms_calc::features::features_of(&ms_calc::compute::compute(&c, 1., true, &after).unwrap(), &after);
         assert_eq!((moved.f("overall"), moved.f("stam"), moved.f("stars")), (fresh.f("overall"), fresh.f("stam"), 4.2));
+        let (fresh_overall, fresh_stam) = (fresh.f("overall"), fresh.f("stam"));
         // A row analysed under today's rules isn't analysed again: only its calibration moves.
         let mut current = fresh;
         current.set("overall", 5.); current.set("stam", 0.123);
-        db.execute("INSERT INTO feats VALUES (?,?)", params!["d@1.000|old", crate::codec::encode(&Val::Dict(current))]).unwrap();
+        db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params!["d@1.000|old", crate::codec::encode(&Val::Dict(current))]).unwrap();
         carry_feats(&db, &["old"], "new", &after, &|_| Some(c.clone()), None).unwrap();
         let Val::Dict(moved) = crate::codec::decode(&at("d@1.000|new")).unwrap() else { panic!() };
         assert_eq!(moved.f("stam"), 0.123, "same rules: the stored analysis stays");
+        // A row already under the new id but analysed under other rules (a dev tree's knob change) is analysed again too.
+        let mut other = Dict::new();
+        other.set("keys", 7i64); other.set("overall", 5.); other.set("stam", 0.5); other.set("rules", "other");
+        db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params!["e@1.000|new", crate::codec::encode(&Val::Dict(other))]).unwrap();
+        carry_feats(&db, &["old"], "new", &after, &|_| Some(c.clone()), None).unwrap();
+        let Val::Dict(moved) = crate::codec::decode(&at("e@1.000|new")).unwrap() else { panic!() };
+        assert_eq!((moved.f("overall"), moved.f("stam")), (fresh_overall, fresh_stam), "a stale row under the target id is the fresh analysis");
     }
 
     #[test]

@@ -22,7 +22,7 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -114,6 +114,7 @@ impl Task {
             Task::History(_) => "history",
             Task::Refit => "refit",
             Task::RefitDone(_) => "refit done",
+            Task::Started(_) => "started",
             Task::ReplayDone { .. } => "replay done",
             Task::CleanupScan => "cleanup scan",
             Task::Cleanup { .. } => "cleanup",
@@ -153,10 +154,20 @@ pub enum Task {
     History(bool),
     Refit,
     RefitDone(Option<Box<Refit>>),
+    Started(std::result::Result<Box<Started>, String>),
     ReplayDone { pending: bool, error: Option<String>, fresh: Vec<String> },
     CleanupScan,
     Cleanup { scan: Arc<crate::cleanup::Scan>, picked: Vec<usize>, keep_days: f64 },
     CleanupCopies { scan: Arc<crate::cleanup::Scan>, rules: crate::cleanup::Rules, keep_days: f64 },
+}
+
+/// What the start's own thread hands over (`Worker::start`): this version's population, rows and fit.
+pub struct Started {
+    public: Arc<Public>,
+    refit: Refit,
+    pernote: Option<Arc<crate::pernote::PerNote>>,
+    /// Stored ratings beyond the near ones are still the previous calculator's (`carry_rest`).
+    carrying: bool,
 }
 
 /// A navigation the UI already performed (the clicked moment's clipboard stays on its thread).
@@ -262,6 +273,36 @@ impl Queue {
         lanes.iter_mut().find_map(VecDeque::pop_front)
     }
 
+    /// The first urgent task, or the first other one `pick` takes, within `timeout`.
+    fn first_of(&self, timeout: Duration, pick: impl Fn(&Task) -> bool) -> Option<Task> {
+        let until = Instant::now() + timeout;
+        let mut lanes = self.lanes.lock().unwrap();
+        loop {
+            if let Some(t) = lanes[0].pop_front() {
+                return Some(t);
+            }
+            if let Some(i) = lanes[1].iter().position(&pick) {
+                return lanes[1].remove(i);
+            }
+            let left = until.checked_duration_since(Instant::now())?;
+            lanes = self.wake.wait_timeout(lanes, left).unwrap().0;
+        }
+    }
+
+    /// The Builder's list, unless a selection comes first or it takes longer than `timeout`.
+    fn list_within(&self, timeout: Duration) -> Option<Update> {
+        let until = Instant::now() + timeout;
+        let mut lanes = self.lanes.lock().unwrap();
+        loop {
+            if let Some(i) = lanes[1].iter().position(|t| matches!(t, Task::NpsUpdate(Update::Ready(_)))) {
+                let Some(Task::NpsUpdate(u)) = lanes[1].remove(i) else { unreachable!() };
+                return Some(u);
+            }
+            let left = until.checked_duration_since(Instant::now()).filter(|_| lanes[0].is_empty())?;
+            lanes = self.wake.wait_timeout(lanes, left).unwrap().0;
+        }
+    }
+
     fn urgent(&self) -> Option<Task> {
         self.lanes.lock().unwrap()[0].pop_front()
     }
@@ -325,6 +366,17 @@ struct BuildSlot {
     wake: Condvar,
 }
 
+/// What a set of PP rows was made of.
+#[derive(PartialEq)]
+struct PpOf { keys: Vec<i64>, generation: u64, event: Option<i64>, settings: PpSettings, total: u64 }
+
+/// PP rows on their way. Their place in the session is that of `at`: a minute later they are made again.
+struct Ahead { of: PpOf, at: Instant, job: std::thread::JoinHandle<(crate::engine::Scorer, Result<Vec<Pick>>)> }
+
+/// The per-note curves asked for behind the lists: (chart-rates, whether a list waits for them), the newest only.
+#[derive(Default)]
+struct Curving { running: bool, next: Option<(Vec<(String, f64)>, bool)> }
+
 pub struct Worker {
     q: Arc<Queue>,
     h: Hooks,
@@ -375,6 +427,7 @@ pub struct Worker {
     shown: Shown,
     session_cache: Option<((Option<i64>, i64), f64, Arc<Now>)>,
     events_cache: Option<(Option<i64>, f64, Vec<Arc<ms_data::store::Event>>)>,
+    events: ms_data::events::Recent,
     taste_cache: (Option<i64>, HashMap<(i64, String), f64>),
     nps_pool: HashMap<&'static str, BTreeMap<i64, Vec<f64>>>, // per tab: eligible maps' NPS per keymode, sorted (choices::nps_eligible)
     sel: (Option<PathBuf>, Option<f64>, Option<Vec<Value>>),
@@ -382,10 +435,16 @@ pub struct Worker {
     learning: Arc<Mutex<Option<String>>>,
     first_import: bool,
     refresh_queued: bool,
+    curving: Arc<Mutex<Curving>>,
+    rows_ahead: Option<Ahead>,
+    aimed: VecDeque<(String, Vec<f64>)>, // the last charts `aim` searched and the rates it will likely ask for next, newest first
+    aim_ahead: Option<(String, std::thread::JoinHandle<()>)>, // the next list's first chart, its passes being made (`t_score`)
+    unaimed: bool, // the list goes out before its first row's rate search
     rest_pending: bool, // `carry_rest` waits for the first list: built beside it, that list read whatever rows had landed
     refit_due: bool,
     refit_running: bool,
     refit_again: bool,
+    starting: bool, // `start`'s thread runs: its fit isn't in yet
     last_refit: f64,
     last_idle_check: Instant,
     nps_requested: Instant,
@@ -500,6 +559,7 @@ fn mean_card(mut plain: Card, cards: &[Card]) -> Card {
 pub fn spawn(public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String> + Send + 'static, q: Arc<Queue>, h: Hooks, halt: Arc<AtomicBool>, db_path: PathBuf) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new().name("recommend".into()).spawn(move || {
         ms_data::priority::background(); // the library-wide work below yields the CPU to osu!
+        ms_calc::give_memory_back();
         let db = match connect(&db_path) {
             Ok(db) => db,
             Err(e) => {
@@ -512,10 +572,64 @@ pub fn spawn(public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, Str
     }).expect("worker thread")
 }
 
+/// kv: the calculator in use before this one; its pack stays (`saved::drop_packs`).
+const BEFORE: &str = "calculator_before";
+
+/// A fit, kept for the next start (`saved`).
+fn fit_and_save(db: &Db, path: &Path, public: &Arc<Public>, c: &Arc<Consts>, client: &str) -> Result<Refit> {
+    let seen = crate::saved::newest(db)?;
+    let r = refit(db, public, c)?;
+    if let Err(e) = crate::saved::save(path, &r, public, client, seen) {
+        eprintln!("fit not saved: {e}");
+    }
+    Ok(r)
+}
+
+/// The stored rows a first list can offer: each tab's keymodes, within NEAR stars of the rating the player's level puts at
+/// the tab's accuracy target (the previous calculator's ratings choose them; a calibration change moves a rating by far
+/// less than the window).
+fn near_names(db: &Db, r: &Refit, tabs: &[(Vec<i64>, Targets)], c: &Consts) -> Result<HashSet<String>> {
+    const NEAR: f64 = 1.5;
+    let model = r.fitted.display.as_ref().map_or(&r.fitted.pp.model, |d| &d.model);
+    let mut near: std::collections::HashMap<i64, (f64, f64)> = Default::default();
+    for (keys, targets) in tabs {
+        for &k in keys.iter().filter(|k| model.level.contains_key(k)) {
+            let (lo, hi) = targets.span(k);
+            for target in [lo, hi] {
+                let at = builder::level_rating(model, k, target, c);
+                let w = near.entry(k).or_insert((at - NEAR, at + NEAR));
+                *w = (w.0.min(at - NEAR), w.1.max(at + NEAR));
+            }
+        }
+    }
+    ms_data::store::near_names(db, &crate::engine::app_names(db)?, &near)
+}
+
+/// A calculator change that only moved its calibration re-rates what is stored instead of analysing it again (user 2026-11-19:
+/// "the most important essentially (for speed gains)"), in parts: the played rows (the fit reads them), the charts near the
+/// player's level (`near_names`: the first list), then the rest (`Worker::carry_rest`). This: the rows `names`, counted in the status.
+fn carry_now(h: &Hooks, path: &Path, names: HashSet<String>) -> std::result::Result<(), String> {
+    let before = ms_data::store::CARRIED.each_ref().map(|a| a.load(Ordering::Relaxed));
+    std::thread::scope(|s| {
+        let carry = s.spawn(|| connect(path).map_err(|e| e.to_string()).and_then(|db| crate::engine::carry_rows(&db, Some(&names))));
+        while !carry.is_finished() {
+            ms_data::store::GAME_UP.store((h.game)(), Ordering::Relaxed);
+            let [d, t] = [0, 1].map(|i| ms_data::store::CARRIED[i].load(Ordering::Relaxed) - before[i]);
+            if t > 0 {
+                let text = format!("Updating stored ratings (once) · {} / {} charts", crate::engine::commas(d.min(t)), crate::engine::commas(t));
+                // counted, so both windows draw it as their progress bar (user 2026-11-13), gone with the next status
+                (h.emit)(Out::Status { text, progress: Some((d.min(t), t)), blocking: false, learning: None, job: Job::Start });
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        carry.join().map_err(|_| "stored ratings not updated: the update stopped".to_string())?
+    })
+}
+
 impl Worker {
     fn new(q: Arc<Queue>, h: Hooks, halt: Arc<AtomicBool>, db: Db, db_path: PathBuf) -> Worker {
         let c = Arc::new(Consts::standard());
-        let store = FeatStore::new(skills::feat_trees(), builder::profile(), c.clone(), STRUCTURE_VERSION).expect("skill trees");
+        let store = FeatStore::new(crate::rows::packer());
         let shown = Shown::of(&db).expect("stable loss");
         let first_import = kv_get(&db, "realm_import").is_none();
         let empty = || MODES.into_iter().map(|m| (m, Vec::new())).collect();
@@ -527,8 +641,8 @@ impl Worker {
             converts: [("nps", BTreeMap::new()), ("skills", BTreeMap::new())].into_iter().collect(), mix_logged: HashMap::default(), ahead: None, convert_turn: Arc::new(AtomicU64::new(0)),
             acc_targets: [("nps", (DEFAULT_TARGET, DEFAULT_TARGET)), ("skills", (DEFAULT_TARGET, DEFAULT_TARGET))].into_iter().collect(), rates: [("nps", builder::DEFAULT_RATES), ("skills", builder::DEFAULT_RATES)].into_iter().collect(), key_targets: Default::default(), skill_targets: Default::default(), pp_mix: PpMix::default(), settings: PpSettings::default(), practice_skills: Vec::new(),
             states: [("nps", ListState::default()), ("skills", ListState::default())].into_iter().collect(), restored: HashSet::new(),
-            shown, session_cache: None, events_cache: None, taste_cache: (None, HashMap::default()), nps_pool: HashMap::default(), sel: (None, None, None), loading: None, learning: Arc::default(), first_import, refresh_queued: false, rest_pending: false, running: None, last_yield: (Instant::now(), None), held: None,
-            refit_due: false, refit_running: false, refit_again: false, last_refit: now(), last_idle_check: Instant::now(), nps_requested: Instant::now(), clock_due: true, replay_due: Some(Instant::now() + Duration::from_secs(10)),
+            shown, session_cache: None, events_cache: None, events: Default::default(), taste_cache: (None, HashMap::default()), nps_pool: HashMap::default(), sel: (None, None, None), loading: None, learning: Arc::default(), first_import, refresh_queued: false, curving: Arc::default(), rows_ahead: None, aimed: VecDeque::new(), aim_ahead: None, unaimed: false, rest_pending: false, running: None, last_yield: (Instant::now(), None), held: None,
+            refit_due: false, refit_running: false, refit_again: false, starting: false, last_refit: now(), last_idle_check: Instant::now(), nps_requested: Instant::now(), clock_due: true, replay_due: Some(Instant::now() + Duration::from_secs(10)),
             replay_retries: 0, jobs: Arc::default(), feature_errors: Arc::default(), feature_pending: Arc::default(), stats_visible: false, stats_cache: None, profile_building: None, current: None, yielding: false,
         }
     }
@@ -551,30 +665,31 @@ impl Worker {
         }
     }
 
-    fn run(&mut self, public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String>) {
+    fn run(&mut self, public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String> + Send + 'static) {
         self.stage(Some("Opening your saved plays and recommendations…".into()), false);
         // The UI queues its real tab and filters before start: honoured before any invisible local-playlist work.
         for task in self.q.take(|t| matches!(t, Task::Configure(_))) {
             self.run_task(task);
         }
-        let (started, startup) = (Instant::now(), self.startup(public));
-        if self.q.selected_at.lock().unwrap().is_some() {
-            self.held = Some(format!(" behind startup ({:.1} s) from {} to its end", started.elapsed().as_secs_f64(), at(self.last_yield.1)));
+        if let Err(e) = self.startup(public) {
+            self.failed(&e);
         }
-        match startup {
-            Ok(()) => self.stage(None, false),
-            Err(e) => {
-                eprintln!("startup failed: {e}");
-                self.stage(Some(format!("Recommendations unavailable: {}", e.chars().take(240).collect::<String>())), true);
-                // the playlist window shows why; the main window drops the prediction line and keeps the map's own ratings
-                self.loading = None;
-                self.card();
-            }
-        }
-        self.begin_import();
         while !self.halt.load(Ordering::Relaxed) {
             if self.refit_due && !(self.h.busy)() {
                 self.t_refit();
+            }
+            if self.rest_pending && !((self.h.list_open)() && !self.stats_visible && self.mode != "pp") {
+                self.rest_pending = false; // no list is being built that it would disturb, or that would end the wait
+                self.carry_rest();
+            }
+            if self.starting && self.rec.is_none() {
+                // nothing to answer from yet: only the start's own message, a selection's "loading" and the map menu's converts
+                // (they need no model); the rest keeps its place
+                match self.q.first_of(Duration::from_secs(5), |t| matches!(t, Task::Started(_) | Task::ConvertSelected { .. })) {
+                    Some(task) => self.run_task(task),
+                    None => continue,
+                }
+                continue;
             }
             self.catch_up_replays();
             let Some(task) = self.q.get(Duration::from_secs(5)) else {
@@ -616,6 +731,7 @@ impl Worker {
             self.last_yield = (started, None);
         }
         if let Err(e) = self.dispatch(task) {
+            ms_data::feats::damaged(&self.db, &e);
             eprintln!("recommendation task failed: {e}");
             self.status("recommendation task failed (see maniascope.log)");
         }
@@ -630,65 +746,185 @@ impl Worker {
         }
     }
 
-    fn startup(&mut self, public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String>) -> std::result::Result<(), String> {
-        let start = Instant::now();
-        self.last_yield = (start, None);
-        let mut laps: Vec<(&str, f64)> = Vec::new();
-        let lap = |name, laps: &mut Vec<(&str, f64)>| laps.push((name, start.elapsed().as_secs_f64()));
-        std::thread::spawn(crate::modcharts::remove_old_files);
-        crate::cleanup::expire(&self.db, now());
-        let public = public(&self.h)?;
-        lap("public", &mut laps);
-        // the per-note abilities need only the plays and the net: solved beside the carry and the fit, done before any list
-        let pernote = crate::pernote::PerNote::load().map(Arc::new);
-        let solving: Arc<[AtomicUsize; 2]> = Arc::default();
-        let filling = pernote.clone().map(|p| {
-            let (path, solving) = (self.db_path.clone(), solving.clone());
-            std::thread::spawn(move || connect(&path).and_then(|db| p.fill(&db, true, Some(&solving))))
-        });
-        let carrying = self.carry_played()?;
-        crate::modcharts::restore_invert_flags(&self.db).map_err(|e| e.to_string())?;
-        crate::modcharts::drop_convert_invert_ratings(&self.db).map_err(|e| e.to_string())?;
-        converts::drop_colon_cut(&self.db, &crate::catalog::local_origin(&self.shown.client).1).map_err(|e| e.to_string())?;
-        lap("carry", &mut laps);
-        self.prune_calculators();
-        const STEPS: usize = 4;
-        self.stage_at(Some("Fitting your prediction model to your scores…".into()), false, Some((0, STEPS)));
-        ms_data::imports::import_public_user(&self.db, &public).map_err(|e| e.to_string())?;
-        let r = refit(&self.db, &public, &self.c).map_err(|e| e.to_string())?;
-        lap("fit", &mut laps);
-        self.public = Some(public.clone());
-        self.rec = Some(Engine::new(public, self.c.clone(), r, self.settings.clone()));
-        self.rec.as_mut().unwrap().pernote = pernote;
-        if carrying {
-            self.stage_at(Some("Rating the charts near your level…".into()), false, Some((1, STEPS)));
-            self.carry_near()?;
+    /// Cards and the last list come from the last fit (`saved`) at once; the new one is made on a thread of its own (`start`)
+    /// and replaces it (`t_started`). After a calculator update that fit, its rows and its population are the previous
+    /// calculator's, together: the two are never mixed in one prediction.
+    fn startup(&mut self, public: impl FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String> + Send + 'static) -> std::result::Result<(), String> {
+        let mut laps = ms_data::laps::Laps::default();
+        self.last_yield = (Instant::now(), None);
+        let (path, client) = (self.db_path.clone(), self.shown.client.clone());
+        let saved = std::thread::spawn({ let (path, client) = (path.clone(), client.clone()); move || crate::saved::load(&path, &client) });
+        let library = std::thread::spawn({ let path = path.clone(); move || connect(&path).and_then(|db| crate::engine::library(&db)) });
+        let pernote = std::thread::spawn(|| crate::pernote::PerNote::load().map(Arc::new));
+        let saved = saved.join().ok().flatten();
+        let last = kv_get(&self.db, "calculator").and_then(|v| v.as_str().map(String::from));
+        if last.as_deref() != Some(CALC_ID) {
+            if let Some(last) = last {
+                kv_set(&self.db, BEFORE, &json!(last)).map_err(|e| e.to_string())?;
+            }
+            kv_set(&self.db, "calculator", &json!(CALC_ID)).map_err(|e| e.to_string())?;
         }
-        lap("near", &mut laps);
-        self.stage_at(Some("Loading the per-note model…".into()), false, Some((2, STEPS)));
-        if let Some(filling) = filling {
-            // new weights: this window's plays solved, counted
-            while !filling.is_finished() {
-                let [d, t] = [0, 1].map(|i| solving[i].load(Ordering::Relaxed));
-                if t > 0 {
-                    self.stage_at(Some(format!("Loading the per-note model · {} / {} recent plays", crate::engine::commas(d), crate::engine::commas(t))), false, Some((d, t)));
+        laps.lap("last fit");
+        // the last fit's population: this version's own pack, or the previous calculator's
+        let (public, theirs): (Box<dyn FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String> + Send>, Option<Arc<Public>>) = match &saved {
+            Some(s) if s.calc() == CALC_ID => {
+                let p = public(&self.h)?;
+                (Box::new({ let p = p.clone(); move |_| Ok(p) }), Some(p))
+            }
+            Some(s) => (Box::new(public), crate::saved::pack(s.calc()).and_then(|p| ms_model::public::open(&p).ok()).map(Arc::new)),
+            None => (Box::new(public), None),
+        };
+        laps.lap("population");
+        if let Some((s, theirs)) = saved.zip(theirs).filter(|(s, p)| s.of(p)) {
+            let (seen, pool) = (s.seen, crate::ranked::Pool::of(&self.keys[key_mode(&self.mode)]));
+            std::thread::spawn({ let (pool, public, path) = (pool.clone(), theirs.clone(), path.clone()); move || pool.read(&public, &path) });
+            let r = s.refit(|| library.join().map_err(|_| "library not read".to_string())?.map_err(|e| e.to_string()), &theirs, &self.c)?;
+            laps.lap("models");
+            let mut rec = Engine::new(theirs.clone(), self.c.clone(), r, self.settings.clone());
+            rec.put_pool(pool);
+            let pernote = pernote.join().ok().flatten();
+            // new weights have solved none of the plays yet: the model alone until `start` is through
+            rec.pernote = pernote.clone().filter(|p| p.ready(&self.db));
+            let later: Vec<String> = self.db.prepare("SELECT key FROM scores WHERE rowid>?").and_then(|mut q| q.query_map([seen], |r| r.get(0))?.collect()).map_err(|e| e.to_string())?;
+            for key in &later {
+                rec.observe(&self.db, key).map_err(|e| e.to_string())?;
+            }
+            (self.public, self.rec) = (Some(theirs), Some(rec));
+            laps.lap("engine");
+            self.stage(Some("Updating your prediction model in the background…".into()), false);
+            self.generation += 1;
+            self.pp_ahead(None);
+            self.yield_urgent();
+            laps.lap("card");
+            self.restore_local(&self.mode.clone()).map_err(|e| e.to_string())?;
+            laps.lap("last list's charts");
+            // the first row's rate search follows: the row comes with the last list's rate for it
+            self.unaimed = true;
+            let shown = self.publish(None).map_err(|e| e.to_string());
+            self.unaimed = false;
+            shown?;
+            laps.lap("list");
+            self.spawn_builder();
+            self.q.put(Task::Publish);
+            self.start(public, pernote);
+        } else {
+            self.stage(Some("Fitting your prediction model to your scores…".into()), false);
+            self.start(public, pernote.join().ok().flatten());
+        }
+        laps.log("startup", 0.);
+        Ok(())
+    }
+
+    /// The start's work, on a thread of its own: the population, after a calculator update the stored ratings of the played and
+    /// the near charts, the one-time repairs, the plays' abilities, the fit → `Task::Started`.
+    fn start(&mut self, public: Box<dyn FnOnce(&Hooks) -> std::result::Result<Arc<Public>, String> + Send>, pernote: Option<Arc<crate::pernote::PerNote>>) {
+        (self.starting, self.refit_running) = (true, true);
+        self.last_refit = now();
+        if let Some(rec) = self.rec.as_ref() {
+            *rec.observing.lock().unwrap() = Some(Vec::new());
+        }
+        let near: Vec<(Vec<i64>, Targets)> = ["nps", "skills"].map(|m| (self.keys[m].clone(), self.targets(m))).into();
+        let (q, h, path, c, client) = (self.q.clone(), self.h.clone(), self.db_path.clone(), self.c.clone(), self.shown.client.clone());
+        std::thread::Builder::new().name("start".into()).spawn(move || {
+            ms_data::priority::background();
+            let work = || -> std::result::Result<Box<Started>, String> {
+                let text = |e: rusqlite::Error| e.to_string();
+                let mut laps = ms_data::laps::Laps::default();
+                std::thread::spawn(crate::modcharts::remove_old_files);
+                let db = connect(&path).map_err(text)?;
+                crate::cleanup::expire(&db, now());
+                let public = public(&h)?;
+                laps.lap("population");
+                let filling = pernote.clone().map(|p| { let path = path.clone(); std::thread::spawn(move || connect(&path).and_then(|db| p.fill(&db, true, None))) });
+                let carrying = kv_get(&db, &format!("carried_{CALC_ID}")).is_none();
+                if carrying {
+                    carry_now(&h, &path, crate::engine::played_names(&db).map_err(text)?)?;
+                } else if ms_data::webmaps::published_calc().is_some_and(|c| c != CALC_ID) && !ms_data::webmaps::running() {
+                    // another version ran in between and published the website list for its calculator: publish ours again
+                    if let Err(e) = crate::engine::carry_web(&db) {
+                        eprintln!("website list not republished: {e}");
+                    }
                 }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            if let Ok(Err(e)) = filling.join() {
-                eprintln!("per-note abilities: {e}");
-            }
+                crate::modcharts::restore_invert_flags(&db).map_err(text)?;
+                crate::modcharts::drop_convert_invert_ratings(&db).map_err(text)?;
+                converts::drop_colon_cut(&db, &crate::catalog::local_origin(&client).1).map_err(text)?;
+                laps.lap("carry");
+                ms_data::imports::import_public_user(&db, &public).map_err(text)?;
+                let refit = fit_and_save(&db, &path, &public, &c, &client).inspect_err(|e| ms_data::feats::damaged(&db, e)).map_err(text)?;
+                public.release();
+                laps.lap("fit");
+                if carrying {
+                    carry_now(&h, &path, near_names(&db, &refit, &near, &c).map_err(text)?)?;
+                    laps.lap("near");
+                }
+                if let Some(Ok(Err(e))) = filling.map(std::thread::JoinHandle::join) {
+                    eprintln!("per-note abilities: {e}");
+                }
+                laps.lap("per-note");
+                laps.log("start's fit", 0.);
+                Ok(Box::new(Started { public, refit, pernote, carrying }))
+            };
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the start stopped".into()));
+            q.put(Task::Started(done));
+        }).expect("start thread");
+    }
+
+    fn failed(&mut self, e: &str) {
+        eprintln!("startup failed: {e}");
+        if self.rec.as_ref().is_some_and(Engine::current) {
+            self.stage(None, false); // the last fit stays in use
+            return;
         }
-        lap("per-note", &mut laps);
+        self.stage(Some(format!("Recommendations unavailable: {}", e.chars().take(240).collect::<String>())), true);
+        // the playlist window shows why; the main window drops the prediction line and keeps the map's own ratings
+        self.loading = None;
+        self.card();
+    }
+
+    /// The new fit replaces the last one: engine, rows and population in one step.
+    fn t_started(&mut self, r: std::result::Result<Box<Started>, String>) -> Result<()> {
+        (self.starting, self.refit_running) = (false, false);
+        let observed = self.rec.as_ref().and_then(|rec| rec.observing.lock().unwrap().take()).unwrap_or_default();
+        let s = match r {
+            Ok(s) => *s,
+            Err(e) => {
+                self.failed(&e);
+                self.begin_import();
+                return Ok(());
+            }
+        };
+        let (first, moved) = (self.rec.is_none(), self.rec.as_ref().is_some_and(|r| !r.current()));
+        let mut rec = Engine::new(s.public.clone(), self.c.clone(), s.refit, self.settings.clone());
+        if let Some(old) = &self.rec {
+            rec.take_pool(old);
+        }
+        rec.pernote = s.pernote;
+        for key in observed {
+            rec.observe(&self.db, &key)?;
+        }
+        (self.public, self.rec) = (Some(s.public), Some(rec));
+        self.session_cache = None;
         self.solve_older();
         self.save_pp_floor();
         self.generation += 1;
-        self.spawn_builder();
-        self.stage_at(Some("Loading your saved playlist…".into()), false, Some((3, STEPS)));
-        self.restore_local(&self.mode.clone()).map_err(|e| e.to_string())?;
-        lap("restore", &mut laps);
+        if first {
+            self.spawn_builder();
+        }
+        if first || moved {
+            self.request_selected()?; // a map selected meanwhile found nothing to rate it with
+            // the previous calculator's rows: an entry doesn't say whose it is, and the Builder has built nothing yet
+            *self.store.write().unwrap() = FeatStore::new(crate::rows::packer());
+            self.restored.clear();
+            self.restore_local(&self.mode.clone())?;
+        }
+        self.card();
         self.request_nps();
-        self.publish(None).map_err(|e| e.to_string())?;
+        if first || self.mode == "pp" {
+            self.publish(None)?;
+        }
+        if self.stats_visible {
+            self.t_stats(true)?;
+        }
         self.start_fill();
         // after the first list, not before the fit: on G835LX it held the card's forecast and the list 40 s (user 2026-11-25)
         let (path, q) = (self.db_path.clone(), self.q.clone());
@@ -697,84 +933,21 @@ impl Worker {
             Ok(false) => {}
             Err(e) => eprintln!("chord shapes not added: {e}"),
         }).expect("shapes thread");
-        lap("list", &mut laps);
-        // where a slow start goes (user 2026-11-21: "Fitting your prediction model" long on every launch)
-        eprintln!("startup {}", laps.iter().map(|(n, t)| format!("{n} {t:.1} s")).collect::<Vec<_>>().join(" · "));
         // the first list is made from the near rows alone, so two starts of the same data give the same list (audit 2026-11-20:
         // carried beside the build, the list's order changed run to run); a closed window builds nothing, so nothing waits
-        if carrying && (self.h.list_open)() {
+        if s.carrying && (self.h.list_open)() {
             self.rest_pending = true;
-        } else if carrying {
+        } else if s.carrying {
             self.carry_rest();
+        } else {
+            self.tidy();
+        }
+        self.stage(None, false);
+        self.begin_import();
+        if std::mem::take(&mut self.refit_again) {
+            self.t_refit();
         }
         Ok(())
-    }
-
-    /// A calculator change that only moved its calibration re-rates what is stored instead of analysing it again; the wait
-    /// before the first list after an update is this (user 2026-11-19: "the most important essentially (for speed gains)").
-    /// In two phases: before the first list the played rows (the fit reads them; here) and the charts near the player's
-    /// level (`carry_near`); the rest of the library and the website store in the background (`carry_rest`).
-    /// true: this launch still has that to do.
-    fn carry_played(&mut self) -> std::result::Result<bool, String> {
-        if kv_get(&self.db, &format!("carried_{CALC_ID}")).is_some() {
-            // another version ran in between and published the website list for its calculator: publish ours again
-            if ms_data::webmaps::published_calc().is_some_and(|c| c != CALC_ID) && !ms_data::webmaps::running() {
-                if let Err(e) = crate::engine::carry_web(&self.db) {
-                    eprintln!("website list not republished: {e}");
-                }
-            }
-            return Ok(false);
-        }
-        self.carry_now(crate::engine::played_names(&self.db).map_err(|e| e.to_string())?)?;
-        Ok(true)
-    }
-
-    /// The stored rows a first list can offer: each tab's keymodes, within NEAR stars of the rating the player's level puts at
-    /// the tab's accuracy target (the previous calculator's ratings choose them; a calibration change moves a rating by far
-    /// less than the window).
-    fn carry_near(&mut self) -> std::result::Result<(), String> {
-        const NEAR: f64 = 1.5;
-        let model = self.rec.as_ref().unwrap().model();
-        let mut near: std::collections::HashMap<i64, (f64, f64)> = Default::default();
-        for mode in ["nps", "skills"] {
-            let targets = self.targets(mode);
-            for &k in self.keys[mode].iter().filter(|k| model.level.contains_key(k)) {
-                let (lo, hi) = targets.span(k);
-                for target in [lo, hi] {
-                    let at = builder::level_rating(model, k, target, &self.c);
-                    let w = near.entry(k).or_insert((at - NEAR, at + NEAR));
-                    *w = (w.0.min(at - NEAR), w.1.max(at + NEAR));
-                }
-            }
-        }
-        let names = crate::engine::app_names(&self.db).and_then(|all| ms_data::store::near_names(&self.db, &all, &near)).map_err(|e| e.to_string())?;
-        self.carry_now(names)
-    }
-
-    /// The rows `names` re-rated now, before anything else: on its own connection while this thread counts them (so it
-    /// doesn't look stuck) and serves the map menu's converts, which need no fitted model (user 2026-11-15: a convert waited
-    /// behind 102,840 charts).
-    fn carry_now(&mut self, names: HashSet<String>) -> std::result::Result<(), String> {
-        self.stage(Some("Updating stored ratings (once)…".into()), false);
-        let path = self.db_path.clone();
-        let before = ms_data::store::CARRIED.each_ref().map(|a| a.load(Ordering::Relaxed));
-        std::thread::scope(|s| {
-            let carry = s.spawn(|| connect(&path).map_err(|e| e.to_string()).and_then(|db| crate::engine::carry_rows(&db, Some(&names))));
-            while !carry.is_finished() {
-                ms_data::store::GAME_UP.store((self.h.game)(), Ordering::Relaxed);
-                for task in self.q.take(|t| matches!(t, Task::ConvertSelected { .. })) {
-                    self.run_task(task);
-                }
-                let [d, t] = [0, 1].map(|i| ms_data::store::CARRIED[i].load(Ordering::Relaxed) - before[i]);
-                if t > 0 {
-                    let text = format!("Updating stored ratings (once) · {} / {} charts", crate::engine::commas(d.min(t)), crate::engine::commas(t));
-                    // counted, so both windows draw it as their progress bar (user 2026-11-13), gone with the next status
-                    (self.h.emit)(Out::Status { text, progress: Some((d.min(t), t)), blocking: false, learning: None, job: Job::Start });
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            carry.join().map_err(|_| "stored ratings not updated: the update stopped".to_string())?
-        })
     }
 
     /// The rest of the library and the website store, re-rated in the background at low priority (the carry's threads are):
@@ -826,23 +999,43 @@ impl Worker {
         Ok(true)
     }
 
-    /// Once, after the carry: a player never needs the older calculators' rows again (user 2026-11-01).
-    fn prune_calculators(&mut self) {
-        let (carried, done) = (format!("carried_{CALC_ID}"), format!("pruned_{CALC_ID}"));
-        if kv_get(&self.db, &carried).is_none() || kv_get(&self.db, &done).is_some() {
-            return;
-        }
-        self.stage(Some("Compacting stored ratings (once)…".into()), false);
-        match ms_data::store::prune_feats(&self.db, CALC_ID) {
-            Ok(None) => {} // an older database re-analyses instead of carrying: its old rows go next launch
-            Ok(Some(_)) => {
-                let _ = kv_set(&self.db, &done, &json!(true));
-                if let Err(e) = crate::converts::prune_kept(&self.db) {
-                    eprintln!("kept converts not pruned: {e}");
+    /// What the start leaves behind, on a thread of its own once nothing carries: the older calculators' rows (user 2026-11-01), the
+    /// analyses' move to their own file (`feats::move_feats`, once), the files' empty space, the older calculators' packs.
+    fn tidy(&self) {
+        let (path, h, halt) = (self.db_path.clone(), self.h.clone(), self.halt.clone());
+        let net = self.rec.as_ref().and_then(|r| r.pernote.as_ref()).map(|p| p.id().to_string());
+        let run = move || -> Result<()> {
+            let db = connect(&path)?;
+            let pause = || while (h.game)() && !halt.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(5));
+            };
+            let say = |text: String, progress| (h.emit)(Out::Status { text, progress, blocking: false, learning: None, job: Job::CarryRest });
+            let (carried, done) = (format!("carried_{CALC_ID}"), format!("pruned_{CALC_ID}"));
+            if kv_get(&db, &carried).is_some() && kv_get(&db, &done).is_none() {
+                pause();
+                // None: an older database re-analyses instead of carrying: its old rows go next launch
+                if ms_data::store::prune_feats(&db, CALC_ID)?.is_some() {
+                    kv_set(&db, &done, &json!(true))?;
+                    converts::prune_kept(&db)?;
                 }
             }
-            Err(e) => eprintln!("old ratings kept for now: {e}"),
-        }
+            let commas = crate::engine::commas;
+            let moved = ms_data::feats::move_feats(&db, &crate::rows::packed, &pause, &|d, t| say(format!("Moving stored ratings to their own file (once) · {} / {}", commas(d), commas(t)), Some((d, t))));
+            say(String::new(), None);
+            moved?;
+            ms_data::feats::sweep(&db, &|| (h.game)() && !halt.load(Ordering::Relaxed))?;
+            if let Some(net) = &net {
+                ms_data::feats::keep_curves(&db, net)?;
+            }
+            crate::saved::drop_packs(&kv_get(&db, BEFORE).and_then(|v| v.as_str().map(String::from)));
+            Ok(())
+        };
+        std::thread::Builder::new().name("tidy".into()).spawn(move || {
+            ms_data::priority::background();
+            if let Err(e) = run() {
+                eprintln!("old ratings kept for now: {e}");
+            }
+        }).expect("tidy thread");
     }
 
     fn spawn_builder(&self) {
@@ -867,6 +1060,7 @@ impl Worker {
                 };
                 let Some(r) = request else { continue };
                 if let Err(e) = builder.build(&db, &r) {
+                    ms_data::feats::damaged(&db, &e);
                     builder.reset();
                     (builder.emit)(Update::Failed { error: e.to_string(), mode: r.mode.clone(), revision: r.revision, generation: r.generation });
                 }
@@ -904,12 +1098,13 @@ impl Worker {
             Task::Carried(all) => {
                 if all {
                     kv_set(&self.db, &format!("carried_{CALC_ID}"), &json!(true))?;
-                    self.prune_calculators();
+                    self.tidy();
                     self.start_fill(); // what it left to the carry and still lacks a row
                 }
                 if let Some(rec) = self.rec.as_mut() {
                     rec.forget_variants();
                 }
+                self.rows_ahead = None; // of the pool just forgotten
                 self.request_nps(); // the builder reads the rows that landed since its last request
             }
             Task::Refresh => {
@@ -955,6 +1150,7 @@ impl Worker {
             Task::Tracking | Task::Refit => self.t_refit(),
             Task::History(outliers) => (self.h.emit)(Out::History(history_text(&play_history(&self.db, 100, outliers, None)?, &self.shown))),
             Task::RefitDone(r) => self.t_refit_done(r)?,
+            Task::Started(r) => self.t_started(r)?,
             Task::ReplayDone { pending, error, fresh } => self.t_replay_done(pending, error, fresh)?,
             Task::CleanupScan => self.t_cleanup_scan()?,
             Task::Cleanup { scan, picked, keep_days } => self.t_cleanup(scan, picked, keep_days),
@@ -1043,7 +1239,7 @@ impl Worker {
         let current = now();
         let since = crate::engine::Engine::events_since(current);
         if self.events_cache.as_ref().is_none_or(|c| c.0 != id || c.1 != since) {
-            self.events_cache = Some((id, since, ms_data::events::load_events(&self.db, since)?));
+            self.events_cache = Some((id, since, self.events.load(&self.db, since)?));
         }
         let events = self.events_cache.as_ref().unwrap().2.clone();
         let n = Arc::new(self.rec.as_ref().expect("a fitted model").state_with(events, target, current)?);
@@ -1155,10 +1351,9 @@ impl Worker {
         self.rates.get(key_mode(mode)).copied().unwrap_or(builder::DEFAULT_RATES)
     }
 
-    fn prepared(&self, mode: &'static str) -> (ListState, Prepared) {
-        let st = self.states[mode].clone();
-        let shas = self.local_shas();
-        let p = st.candidates.prepare(&self.keys[mode], self.rate_range(mode), &|s| shas.contains(s));
+    fn prepared(&mut self, mode: &'static str) -> (ListState, Prepared) {
+        let (st, shas, keys, rates) = (self.states[mode].clone(), self.local_shas(), self.keys[mode].clone(), self.rate_range(mode));
+        let p = self.while_urgent(|| st.candidates.prepare(&keys, rates, &|s| shas.contains(s)));
         (st, p)
     }
 
@@ -1171,29 +1366,29 @@ impl Worker {
             Ranked((usize, f64, f64, f64)), // an entry of the tab's prepared pool
             Made(Pick),                     // a PP map
         }
+        let mut laps = ms_data::laps::Laps::default();
         let n = self.session()?;
+        laps.lap("session");
         if self.keys[mode].is_empty() {
             self.playlists.insert(mode, Vec::new());
             return Ok((n.session.phase().to_string(), Vec::new(), "Select at least one keymode".to_string()));
         }
         let offered = Self::offered(&n);
         let local = (mode != "pp").then(|| self.prepared(mode));
+        laps.lap("prepare");
         let selected = self.practice_skills.clone();
         let units = self.shown.clone();
         let (mut phase, mut note) = (n.session.phase().to_string(), String::new());
         let (mut pool, mut tags): (Vec<Row>, Vec<Tags>) = Default::default();
         let (mut shares, mut ledger, mut relax, mut floor) = (Shares::default(), Vec::new(), false, BTreeMap::new());
-        let mut pp_rows: Vec<Pick> = Vec::new();
+        let (mut pp_rows, mut best): (Vec<Pick>, Vec<usize>) = Default::default();
         if let Some((st, prepared)) = &local {
-            // Explicit skill preferences must not be erased by unrelated NPS taste.
-            let none = HashMap::default();
             if mode == "nps" {
                 let id: Option<i64> = self.db.query_row("SELECT MAX(id) FROM events", [], |r| r.get(0))?;
                 if id != self.taste_cache.0 {
                     self.taste_cache = (id, taste(&self.db, now())?);
                 }
             }
-            self.yield_urgent(); // a selected map's card goes before the library-wide weighting
             let focus = if mode == "nps" { self.nps_focus } else { self.skills_focus };
             // a custom playlist's slider at off has no shuffle and no skill turns: the best skill match first
             let skill_shares = (mode == "skills" && focus >= 0.).then(|| skills::sliders(&self.practice_skills, &self.skill_weights, self.skill_tuning.other)).flatten().map(|sl| {
@@ -1204,27 +1399,37 @@ impl Worker {
             let by_skill = skill_shares.is_some();
             let active: Vec<&Setting> = self.keys[mode].iter().filter_map(|k| self.converts[mode].get(k)).filter(|s| s.on && !s.sources.is_empty()).collect();
             let convert = if active.is_empty() { 0. } else { web_factor(active.iter().map(|s| s.often).sum::<f64>() / active.len() as f64) }; // several keymodes share one list
+            let active_weighted = active.iter().any(|s| s.weighted);
             let (recent_sets, recent_convert_sets) = if active.is_empty() { Default::default() } else { self.recent_sets(&n)? };
             let web = web_factor(self.web_bias[mode]);
-            // the slider counts the maps its floor keeps from this, while dragging, without asking the worker
-            let best = prepared.family_best(&self.keys[mode], web, convert);
-            floor = prepared.nps_slots(&best).iter().map(|(k, ns)| (*k, ms_model::choices::nps_floor(ns, if focus >= 0. { focus } else { 0.5 }))).collect();
-            self.nps_pool.insert(mode, prepared.nps_pool(&best));
-            shares = Shares { keys: self.key_shares(mode), skills: skill_shares, sliders: [web, convert], weighted: [self.web_weighted[mode], active.iter().any(|s| s.weighted)], pp_every: 0, on_top: self.skill_tuning.on_top };
             ledger = Self::ledger(&n, mode, by_skill);
             let seed = Some(n.session.shuffle_seed().to_string()); // one shuffle per run of offers: a quit (user 2026-11-15) or a pick must not re-draw it
-            let (rows, relaxed) = rank(prepared, &st.catalog, &n.session, RankInputs {
-                keys: self.keys[mode].clone(), mode, web, convert, recent_sets: &recent_sets, recent_convert_sets: &recent_convert_sets, taste: if mode == "nps" { &self.taste_cache.1 } else { &none },
-                offered: &offered.iter().cloned().collect(), seed, focus, skills: by_skill,
+            let (keys, offered) = (self.keys[mode].clone(), offered.iter().cloned().collect());
+            let taste = if mode == "nps" { self.taste_cache.1.clone() } else { HashMap::default() }; // explicit skill preferences must not be erased by unrelated NPS taste
+            // the library-wide weighting on a thread of its own: a selected map's card doesn't wait for it
+            let (slots, ranked, rank_tags, relaxed, eligible) = self.while_urgent(|| {
+                let best = prepared.family_best(&keys, web, convert);
+                let slots = prepared.nps_slots(&best);
+                let (rows, relaxed) = rank(prepared, &best, &slots, &st.catalog, &n.session, RankInputs {
+                    keys, mode, recent_sets: &recent_sets, recent_convert_sets: &recent_convert_sets, taste: &taste, offered: &offered, seed, focus, skills: by_skill,
+                });
+                let rows: Vec<_> = rows.into_iter().filter(|r| st.catalog.contains_key(&prepared.list.items[r.0].sha)).collect();
+                let tags: Vec<Tags> = rows.iter().map(|r| prepared.tags(r.0, by_skill)).collect();
+                (slots, rows, tags, relaxed, best)
             });
+            best = eligible;
+            laps.lap("rank");
+            // the slider counts the maps its floor keeps from this, while dragging, without asking the worker
+            floor = slots.iter().map(|(k, ns)| (*k, ms_model::choices::nps_floor(ns, if focus >= 0. { focus } else { 0.5 }))).collect();
+            self.nps_pool.insert(mode, slots.into_iter().filter(|(k, _)| !k.1).map(|(k, ns)| (k.0, ns)).collect());
+            shares = Shares { keys: self.key_shares(mode), skills: skill_shares, sliders: [web, convert], weighted: [self.web_weighted[mode], active_weighted], pp_every: 0, on_top: self.skill_tuning.on_top };
             relax = relaxed;
-            for row in rows.into_iter().filter(|r| st.catalog.contains_key(&prepared.list.items[r.0].sha)) {
-                tags.push(prepared.tags(row.0, by_skill));
-                pool.push(Row::Ranked(row));
-            }
+            pool.extend(ranked.into_iter().map(Row::Ranked));
+            tags = rank_tags;
             if self.mix_of(mode).on {
                 shares.pp_every = self.mix_of(mode).every;
                 pp_rows = self.pp_rows(mode, &n)?;
+                laps.lap("PP rows");
             }
         } else {
             let keys = self.keys["pp"].clone();
@@ -1347,23 +1552,31 @@ impl Worker {
             let row = match place {
                 Some((c, _)) => Some(c),
                 None => dealt.next().and_then(|i| match (pool[i].take()?, &local) {
-                    (Row::Ranked(r), Some((st, prepared))) => ranked_pick(prepared, r, relax, &st.catalog, mode, &selected, &self.store.read().unwrap(), &units),
+                    (Row::Ranked(r), Some((st, prepared))) => ranked_pick(prepared, r, relax, &st.catalog, mode, &selected, &self.store.read().unwrap(), &units, &|c| {
+                        // the pool can be one play old (`Builder::build`): the row shows the newest forecast
+                        let chart = c.md5.clone().or_else(|| c.sha.clone()).unwrap_or_default();
+                        self.rec.as_ref().unwrap().predict(c.f.as_ref()?, &chart, c.bid, c.rate, &n).map(|e| e.shown)
+                    }),
                     (Row::Made(p), _) => Some(p),
                     _ => None,
                 }),
             };
             shown.extend(row);
         }
+        laps.lap("deal");
         // Next plays the first row from this snapshot without asking the worker: it gets its target rate here, with the newest results.
-        if let Some(head) = shown.first_mut() {
+        if let Some(head) = shown.first_mut().filter(|_| !self.unaimed) {
             self.aim(head, mode)?;
         }
+        laps.lap("aim");
         self.playlists.insert(mode, shown.clone());
         if mode == self.mode {
             self.fetch_ahead(shown.first());
         }
         let Some((st, prepared)) = local else { return Ok((phase, shown, note)) };
-        self.log_mix(mode, &prepared, &shown, &shares, &tags);
+        self.log_mix(mode, &prepared, &best, &shown, &shares, &tags);
+        laps.lap("mix log");
+        laps.log("list", 1.);
         let (lo, hi) = self.acc_targets.get(mode).copied().unwrap_or((DEFAULT_TARGET, DEFAULT_TARGET));
         note = if lo < hi { format!("target {:.1}–{:.1}%", 100. * lo, 100. * hi) } else { format!("target ~{:.1}%", 100. * lo) };
         let targets = self.targets(mode);
@@ -1403,10 +1616,10 @@ impl Worker {
 
     /// One log line per changed list (user 2026-11-13: lists stuck on one skill, "add debugging"): each pattern group's
     /// eligible maps, its picks among the 20 shown with their mean value and weight, and its NPS taste factor.
-    fn log_mix(&mut self, mode: &'static str, prepared: &ms_model::choices::Prepared, shown: &[Pick], shares: &Shares, pool: &[Tags]) {
+    fn log_mix(&mut self, mode: &'static str, prepared: &ms_model::choices::Prepared, best: &[usize], shown: &[Pick], shares: &Shares, pool: &[Tags]) {
         let sliders = shares.sliders;
         let mut eligible: BTreeMap<(i64, String), (usize, usize)> = BTreeMap::new(); // maps, of them converts
-        for i in prepared.family_best(&self.keys[mode], sliders[0], sliders[1]) {
+        for &i in best {
             let c = &prepared.list.items[i];
             let e = eligible.entry((c.keys, c.group.clone())).or_default();
             (e.0, e.1) = (e.0 + 1, e.1 + usize::from(c.convert));
@@ -1446,26 +1659,92 @@ impl Worker {
         if mode == "nps" { &self.pp_mix } else { &self.skills_mix }
     }
 
-    /// The PP pool (`Engine::scored`) with the per-note forecast on its leading difficulties, whose net passes run off the worker
-    /// while it serves selections (G835LX 2026-12-15: 13 s on the worker at each minute's first list, the card behind them).
-    fn pp_scored(&mut self, keys: &[i64], n: &Now) -> Result<Vec<Pick>> {
-        let mut missing = Vec::new();
-        let mut picks = self.rec.as_mut().unwrap().scored(&self.db, keys, n, &mut missing)?;
-        for _ in 0..2 {
-            // twice: the minute can turn between the answers and the second scoring; rows still unanswered go without
-            let Some(pn) = self.rec.as_ref().unwrap().pernote.clone().filter(|_| !missing.is_empty()) else { break };
-            let (path, stable, today) = (self.db_path.clone(), kv_get(&self.db, "client").is_some_and(|c| c == "stable"), crate::pernote::today());
-            let wanted = std::mem::take(&mut missing);
-            self.while_urgent(|| pn.answer_all(&path, &wanted, stable, today));
-            picks = self.rec.as_mut().unwrap().scored(&self.db, keys, n, &mut missing)?;
-        }
+    /// The PP pool (`Scorer::run`), scored on a thread of its own while this one serves selections.
+    fn pp_scored(&mut self, keys: &[i64], n: &Arc<Now>) -> Result<Vec<Pick>> {
+        let of = self.pp_of(keys)?;
+        let (mut scorer, picks) = match self.rows_ahead.take().filter(|a| a.of == of && a.at.elapsed().as_secs() < 60) {
+            Some(a) => self.while_urgent(|| a.job.join().unwrap_or_else(|e| std::panic::resume_unwind(e))),
+            None => {
+                let (mut scorer, path) = (self.rec.as_ref().unwrap().scorer(&self.db, keys, n), self.db_path.clone());
+                self.while_urgent(|| { let picks = scorer.run(&path); (scorer, picks) })
+            }
+        };
+        let picks = picks?;
+        let (lacking, first) = std::mem::take(&mut scorer.lacking);
+        self.rec.as_mut().unwrap().keep_variants(scorer);
+        self.make_curves(lacking, first);
         Ok(picks)
+    }
+
+    fn pp_of(&self, keys: &[i64]) -> Result<PpOf> {
+        let event = self.db.query_row("SELECT MAX(id) FROM events", [], |r| r.get(0))?;
+        Ok(PpOf { keys: keys.to_vec(), generation: self.generation, event, settings: self.settings.clone(), total: self.rec.as_ref().map_or(0., |r| r.r.ledger.total()).to_bits() })
+    }
+
+    /// The next list's PP rows on a thread of their own, beside the card and the Builder's scoring: `pp_scored` takes them when
+    /// nothing they were made of has changed.
+    fn pp_ahead(&mut self, abilities: Option<std::sync::mpsc::Receiver<()>>) {
+        let mode = key_mode(&self.mode);
+        if self.rec.is_none() || self.stats_visible || !(self.h.list_open)() || !(mode == "pp" || self.mix_of(mode).on) || self.keys[mode].is_empty() {
+            return;
+        }
+        let keys = self.keys[mode].clone();
+        let (Ok(n), Ok(of)) = (self.session(), self.pp_of(&keys)) else { return };
+        let (mut scorer, path) = (self.rec.as_ref().unwrap().scorer(&self.db, &keys, &n), self.db_path.clone());
+        scorer.abilities = abilities;
+        let job = std::thread::Builder::new().name("pp rows".into()).spawn(move || { let picks = scorer.run(&path); (scorer, picks) }).expect("pp rows thread");
+        self.rows_ahead = Some(Ahead { of, at: Instant::now(), job });
+    }
+
+    /// The leading PP maps' per-note curves (`PerNote::make_curves`) behind the list; `first`: it has rows without theirs, so it is
+    /// made again with them. A newer list's take over from an older one's still being made.
+    fn make_curves(&self, wanted: Vec<(String, f64)>, first: bool) {
+        let Some(p) = self.rec.as_ref().and_then(|r| r.pernote.clone()).filter(|_| !wanted.is_empty()) else { return };
+        {
+            let mut c = self.curving.lock().unwrap();
+            c.next = Some((wanted, first || c.next.as_ref().is_some_and(|n| n.1)));
+            if std::mem::replace(&mut c.running, true) {
+                return;
+            }
+        }
+        let (path, q, h, halt, curving, stable) = (self.db_path.clone(), self.q.clone(), self.h.clone(), self.halt.clone(), self.curving.clone(), self.shown.client == "stable");
+        std::thread::Builder::new().name("curves".into()).spawn(move || {
+            ms_data::priority::background();
+            let db = connect(&path).map_err(|e| eprintln!("per-note curves not made: {e}")).ok();
+            loop {
+                let (wanted, first) = {
+                    let mut c = curving.lock().unwrap();
+                    match c.next.take().filter(|_| !halt.load(Ordering::Relaxed)) {
+                        Some(next) => next,
+                        None => return c.running = false,
+                    }
+                };
+                for part in wanted.chunks(8) {
+                    while (h.busy)() && !halt.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    if halt.load(Ordering::Relaxed) || curving.lock().unwrap().next.is_some() {
+                        break;
+                    }
+                    if let Some(db) = &db {
+                        p.make_curves(db, part, stable, crate::engine::CURVE_THREADS);
+                    }
+                }
+                if first {
+                    match &mut curving.lock().unwrap().next {
+                        Some(next) => next.1 = true,
+                        None if db.is_some() => q.put(Task::Publish),
+                        None => {}
+                    }
+                }
+            }
+        }).expect("curves thread");
     }
 
     /// The PP maps past the mix bars that the NPS list or a custom playlist may take (user 2026-10-30, 2026-11-06): the biggest
     /// expected gains first, each map at its rate with the biggest gain past the bars (user 2026-12-12: Kairikou came at HT
     /// +5pp 74 % where NM gave +40pp 83 %). `choices::deal` gives them one place in `every`.
-    fn pp_rows(&mut self, mode: &'static str, n: &Now) -> Result<Vec<Pick>> {
+    fn pp_rows(&mut self, mode: &'static str, n: &Arc<Now>) -> Result<Vec<Pick>> {
         let keys = self.keys[mode].clone();
         let cands = self.pp_scored(&keys, n)?;
         let m = self.mix_of(mode).clone();
@@ -1544,7 +1823,7 @@ impl Worker {
         let rec = self.rec.as_ref().unwrap();
         let view = n.view.clone();
         Ok(Request { model: rec.r.fitted.display.as_ref().map_or_else(|| rec.r.fitted.pp.model.clone(), |d| d.model.clone()), tables_for: Arc::new(move |k| view.tables(k)), session: n.session.clone(),
-                     public: rec.public.clone(), calc: CALC_ID.to_string(), predictor: PREDICTOR_ID.to_string(), client: self.shown.client.clone(), targets: self.targets(mode), rates: self.rate_range(mode), keys: self.keys["nps"].clone(),
+                     public: rec.public.clone(), calc: rec.r.calc.clone(), predictor: PREDICTOR_ID.to_string(), client: self.shown.client.clone(), targets: self.targets(mode), rates: self.rate_range(mode), keys: self.keys["nps"].clone(),
                      skills_keys: self.keys["skills"].clone(), selected_skills: self.practice_skills.clone(), tuning: self.skill_tuning.clone(), converts: self.converts.get(key_mode(mode)).map_or_else(Vec::new, |s| converts::pairs(s, &self.keys[key_mode(mode)])), mode: mode.to_string(),
                      nps_weight: if key_mode(mode) == "skills" { self.skills_focus.max(0.) } else { 0. }, revision: self.local_request, generation: self.generation })
     }
@@ -1557,17 +1836,20 @@ impl Worker {
         let Some(saved) = kv_get(&self.db, &format!("playlist_cache:{mode}")).filter(|s| s["version"] == 1)
             .filter(|s| mode != "skills" || s["skills"] == json!(self.practice_skills)) else { return Ok(()) }; // another playlist's cache
         let refs: Vec<(String, f64)> = saved["choices"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(|x| Some((x[0].as_str()?.to_string(), x[1].as_f64()?))).collect());
-        let installed: Vec<Arc<Inst>> = self.rec.as_ref().unwrap().r.installed.values().filter(|i| self.keys[m].contains(&i.keys)).cloned().collect();
+        let installed = self.rec.as_ref().unwrap().r.installed.clone();
+        let keys = self.keys[m].clone();
+        let mut mine = installed.values().filter(|i| keys.contains(&i.keys));
         let request = self.request_of(mode)?;
         let mut builder = Builder::new(self.store.clone(), self.rec.as_ref().unwrap().prm.clone());
-        let (candidates, catalog) = builder.restore(&self.db, &request, &refs, &installed)?;
-        let total = installed.len();
+        let (candidates, catalog) = builder.restore(&self.db, &request, &refs, &mut mine)?;
+        let total = installed.values().filter(|i| keys.contains(&i.keys)).count();
         self.states.insert(m, ListState { candidates, catalog, total, analyzed: total.min(saved["analyzed"].as_u64().unwrap_or(0) as usize), restored: true, built: true, ..ListState::default() });
         Ok(())
     }
 
     fn request_nps(&mut self) {
-        if self.rec.is_none() || !(self.h.list_open)() {
+        // after a calculator update the last list stands until this version's fit is in (`t_started`)
+        if !self.rec.as_ref().is_some_and(Engine::current) || !(self.h.list_open)() {
             return;
         }
         self.local_request += 1;
@@ -1678,6 +1960,7 @@ impl Worker {
 
     fn accept(&mut self, p: Published) -> Result<()> {
         let mode = key_mode(&p.mode);
+        let mut laps = ms_data::laps::Laps::default();
         // The restart cache holds no website charts; the first real build replaces that placeholder list instead
         // of keeping it, or website charts never show up.
         if self.states.get(mode).is_some_and(|s| s.restored) {
@@ -1699,7 +1982,7 @@ impl Worker {
                 m.nps = Some(m.nps).filter(|n| *n != 0.).or(c.nps).unwrap_or(0.);
                 if c.refresh(&m, practice) {
                     if let Some(key) = c.identity() {
-                        refreshed.insert((key, c.rate.to_bits()), m);
+                        refreshed.insert((key, c.rate.to_bits()), Arc::new(m));
                     }
                 }
             }
@@ -1709,12 +1992,16 @@ impl Worker {
         if !refreshed.is_empty() {
             p.candidates = Arc::new(p.candidates.patched(&refreshed));
         }
-        let refs: Vec<Value> = p.candidates.restart_refs().into_iter().map(|(s, r)| json!([s, r])).collect();
-        kv_set(&self.db, &format!("playlist_cache:{mode}"), &json!({"version": 1, "calc": CALC_ID, "choices": refs, "analyzed": p.analyzed, "skills": p.selected_skills}))?;
+        laps.lap("rows' features");
+        laps.log("publication taken", 0.3);
+        let (kept, analyzed, skills) = (p.candidates.clone(), p.analyzed, p.selected_skills.clone());
         self.states.insert(mode, ListState { candidates: p.candidates, catalog: p.catalog, total: p.total, analyzed: p.analyzed, failed: p.failed, error: p.error, restored: false, build_failed: false, built: true });
         if mode == self.mode {
             self.publish(Some(mode.to_string()))?;
         }
+        // for the next start, behind the list
+        let refs: Vec<Value> = kept.restart_refs().into_iter().map(|(s, r)| json!([s, r])).collect();
+        kv_set(&self.db, &format!("playlist_cache:{mode}"), &json!({"version": 1, "calc": CALC_ID, "choices": refs, "analyzed": analyzed, "skills": skills}))?;
         Ok(())
     }
 
@@ -1922,13 +2209,13 @@ impl Worker {
         let (mut pattern, mut family) = (None, None);
         if let Some(f) = exp.as_ref().map(|e| &e.1) {
             if f.dict("nps").is_some_and(|n| n.get("version").is_some_and(|v| v.truthy())) {
-                pattern = Some(ms_model::predict::profile_of(f, &builder::profile()));
+                pattern = Some(ms_model::predict::profile_of(f, &ms_model::predict::profile_names()));
                 family = f.dict("nps").and_then(|n| n.get("family")).map(ms_data::codec::to_json);
             }
         }
         let rec = self.rec.as_ref();
         let chart = identity_md5.clone().unwrap_or_else(|| sha.clone());
-        let forecast = exp.as_ref().and_then(|e| forecast_chart(e.0.forecast(&chart, rate.unwrap_or(1.)), Some(&sha), identity_md5.as_deref()));
+        let forecast = exp.as_ref().and_then(|e| forecast_chart(e.0.forecast(&rec.unwrap().r.calc, &chart, rate.unwrap_or(1.)), Some(&sha), identity_md5.as_deref()));
         let mut info = json!({
             "sha": sha, "rate": rate, "purpose": c.as_ref().map_or("manual", |c| c.purpose.as_str()), "mode": c.as_ref().map_or("manual", |c| c.mode.as_str()), "offer_id": c.as_ref().and_then(|c| c.offer_id),
             "offered_rate": c.as_ref().map(|c| c.rate), "offered_accuracy": c.as_ref().map(|c| c.pred.acc_mid).filter(|a| !a.is_nan()), "offered_opening_accuracy": c.as_ref().map(|c| c.pred.opening_acc).filter(|a| !a.is_nan()),
@@ -1969,6 +2256,7 @@ impl Worker {
     }
 
     fn t_score(&mut self, score: &Value, path: &Path, fresh: bool, play: Option<&Value>) -> Result<()> {
+        let mut laps = ms_data::laps::Laps::default();
         let md5 = std::fs::read(path).ok().map(|d| hashes(&d).1); // None: still stored; the next import fills the ids
         let inst = match &md5 {
             Some(m) => one_by_md5(&self.db, m)?,
@@ -2027,6 +2315,10 @@ impl Worker {
             v.targets = self.targets.iter().filter(|(_, c)| same_map(c, Some(&sha), md5.as_deref(), bid)).map(|x| x.0.clone()).collect();
             (self.h.emit)(Out::Result(Box::new(v)));
         }
+        if fresh {
+            self.aim_next(&sha);
+        }
+        laps.lap("saved");
         if self.rec.is_some() && (new || fresh) {
             let mods = parse_mods(score.get("mods_list"));
             // A play asks for one new list: after its chart's features when they are still being computed.
@@ -2042,12 +2334,30 @@ impl Worker {
             if !fresh && new {
                 self.t_refit(); // a newly viewed old score is historical evidence, unlike a live result handled by form
             }
+            let asked = !waiting && self.mode != "pp";
+            if asked {
+                self.request_nps(); // the Builder scores beside the card
+            }
+            laps.lap("observed");
+            let (solving, solved) = std::sync::mpsc::channel();
+            if fresh {
+                self.pp_ahead(Some(solved));
+            }
             self.solve_abilities();
+            drop(solving);
+            laps.lap("ability");
+            // the next map before the played one's card, once its list is there (`Builder::build` publishes at once after a play)
+            if let Some(u) = asked.then(|| self.q.list_within(Duration::from_millis(300))).flatten() {
+                self.t_nps_update(u)?;
+            }
+            laps.lap("list");
             self.card();
+            laps.lap("card");
             if fresh {
                 self.retarget(Some((&sha, md5.as_deref(), bid)))?;
             }
-            if !waiting {
+            laps.lap("retarget");
+            if !waiting && self.mode == "pp" {
                 self.refresh_later();
             }
             self.clock_due = true;
@@ -2058,7 +2368,9 @@ impl Worker {
                 let v = self.verdict(&key, bid, before, &info, &title)?;
                 (self.h.emit)(Out::Result(Box::new(v)));
             }
+            laps.lap("result");
         }
+        laps.log("score", 0.5);
         Ok(())
     }
 
@@ -2242,6 +2554,21 @@ impl Worker {
         self.publish(None)
     }
 
+    /// After a play of `played`: the per-note passes the next list's first row will ask for, beside the scoring (`aim` waited ~1 s for
+    /// them, one rate after another). The list keeps its rows over a play, so that row is known, and so are its rates.
+    fn aim_next(&mut self, played: &str) {
+        let Some(pn) = self.rec.as_ref().and_then(|r| r.pernote.clone()) else { return };
+        let Some(next) = self.playlists.get(key_mode(&self.mode)).into_iter().flatten().filter_map(|c| c.sha.as_ref()).find(|s| *s != played) else { return };
+        let Some((sha, rates)) = self.aimed.iter().find(|a| a.0 == *next).cloned() else { return };
+        let (path, stable, chart) = (self.db_path.clone(), self.shown.client == "stable", sha.clone());
+        let job = std::thread::Builder::new().name("aim".into()).spawn(move || {
+            if let Ok(db) = connect(&path) {
+                pn.ahead(&db, &chart, None, &rates, stable, crate::pernote::today());
+            }
+        });
+        self.aim_ahead = job.ok().map(|j| (sha, j));
+    }
+
     /// The picked chart moved to the rate whose prediction is its accuracy target (user 2026-11-06: "at least make it so
     /// that the selected map in the playlist gets the correct rate"; the list itself keeps its analysed rates). Each rate is
     /// predicted now, with the newest results, as the card does (user 2026-11-08: "SET 1.00× ~96.0 %" while the card showed
@@ -2274,17 +2601,24 @@ impl Worker {
             // stays here and is the card's answer too when it shows this chart at this rate (`PerNote::accuracy` keeps it).
             w.yield_urgent();
             if !w.store.read().unwrap().has_rate(&sha, rate) {
+                if !w.rec.as_ref().unwrap().current() {
+                    return Ok(None);
+                }
                 let bytes = data.get_or_insert_with(|| local.clone().or_else(|| inst.path.clone().or_else(|| ms_data::paths::local_file(&sha, &root)).and_then(|p| std::fs::read(p).ok())));
                 let Some(bytes) = bytes.as_ref() else { return Ok(None) };
                 let prm = w.rec.as_ref().unwrap().prm.clone();
                 let Ok(fs) = w.while_urgent(|| ms_calc::features::chart_features(bytes, &[rate], &prm)) else { return Ok(None) };
+                // the database before the store, as the Builder's batches lock them: the other order stopped both until the 30 s
+                // busy timeout, the selected card behind them (G835LX 2026-12-22, after a pack import)
+                for (r, f) in &fs {
+                    ms_data::feats::put(&w.db, &format!("{sha}@{r:.3}|{CALC_ID}"), &ms_calc::val::Val::Dict(f.clone()))?;
+                }
                 let mut store = w.store.write().unwrap();
                 for (r, f) in &fs {
-                    w.db.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@{r:.3}|{CALC_ID}"), ms_data::codec::encode(&ms_calc::val::Val::Dict(f.clone()))])?;
                     store.put(&sha, *r, f);
                 }
             }
-            let Some(f) = w.store.read().unwrap().feats(&sha, rate).cloned() else { return Ok(None) };
+            let Some(f) = w.store.read().unwrap().feats(&sha, rate) else { return Ok(None) };
             // the per-note pass (a calculator pass and the net: seconds on a long chart while osu! runs) on a thread of its own with
             // its own connection, the selection served meanwhile; `expected` then reads its answer (`PerNote::accuracy` keeps it)
             if let Some(pn) = w.rec.as_ref().unwrap().pernote.clone() {
@@ -2295,11 +2629,31 @@ impl Worker {
             Ok(w.rec.as_ref().unwrap().expected(&w.db, &f, &sha, &chart, c.bid, rate, &n, local.as_deref()).map(|e| (Arc::new(f), e)))
         };
         let mut tried: Vec<(f64, Arc<ms_model::predict::Feats>, crate::engine::Expected)> = Vec::new();
-        let Some((f, e)) = at(self, c.rate)? else { return Ok(()) };
         let target = {
             let model = self.rec.as_ref().unwrap().model();
             model.central_target(c.target.unwrap_or(n.target), n.view.warm_flag)
         };
+        // the per-note passes of the rates this will likely ask for, side by side: those of its last search, else around the row's own guess
+        let step = |r: f64| ms_calc::py::round_digits(r.clamp(lo, hi), 2);
+        let around = |r: f64| [r, r + 0.01, r - 0.01, r + 0.02, r - 0.02].map(step);
+        let likely: Vec<f64> = match self.aimed.iter().find(|a| a.0 == sha) {
+            Some((_, rates)) => rates.clone(),
+            None => around(c.rate * (((1. - target).ln() - (1. - c.pred.acc_mid).max(1e-6).ln()) / c.pred.slope.clamp(0.5, 8.)).exp())[..3].to_vec(),
+        };
+        let making = self.aim_ahead.take();
+        if let Some(pn) = self.rec.as_ref().unwrap().pernote.clone() {
+            let (path, stable, bytes, sha) = (self.db_path.clone(), kv_get(&self.db, "client").is_some_and(|c| c == "stable"), local.clone(), sha.clone());
+            let rates: Vec<f64> = std::iter::once(c.rate).chain(likely).map(|r| ms_calc::py::round_digits(r, 3)).collect();
+            self.while_urgent(move || {
+                if let Some((_, job)) = making.filter(|m| m.0 == sha) {
+                    let _ = job.join();
+                }
+                if let Ok(db) = connect(&path) {
+                    pn.ahead(&db, &sha, bytes.as_deref(), &rates, stable, crate::pernote::today());
+                }
+            });
+        }
+        let Some((f, e)) = at(self, c.rate)? else { return Ok(()) };
         tried.push((c.rate, f, e));
         let gap = |acc: f64| (1. - acc).max(1e-6).ln() - (1. - target).ln();
         let off = |e: &crate::engine::Expected| (e.shown.acc_mid - target).abs();
@@ -2341,6 +2695,9 @@ impl Worker {
         eprintln!("aim {} for {target:.4}: {}", c.title, tried.iter().map(|t| format!("{:.2}× {:.4}", t.0, t.2.shown.acc_mid)).collect::<Vec<_>>().join(", "));
         if let Some((rate, f, e)) = tried.into_iter().min_by(|a, b| off(&a.2).total_cmp(&off(&b.2))) {
             let old = c.rate;
+            self.aimed.retain(|a| a.0 != sha);
+            self.aimed.push_front((sha, std::iter::once(old).chain(around(rate)).collect()));
+            self.aimed.truncate(32);
             (c.rate, c.var, c.f, c.pred, c.pp_pred) = (rate, crate::catalog::rate_label(rate), Some(f), e.shown, Some(e.pp));
             c.nps = c.nps.map(|v| v * rate / old);
             c.length *= old / rate;
@@ -2375,9 +2732,9 @@ impl Worker {
             return Ok(());
         }
         let shown = (mode == "skills").then(|| (c.practice_skills.clone(), c.matched_skills.clone()));
-        let forecast = self.rec.as_ref().filter(|r| r.r.fitted.display.is_some()).and_then(|_| {
-            let e = crate::engine::Expected { pp: c.pred.clone(), shown: c.pred.clone(), direct: true };
-            forecast_chart(e.forecast(c.chart(), c.rate), c.sha.as_deref(), c.md5.as_deref())
+        let forecast = self.rec.as_ref().filter(|r| r.r.fitted.display.is_some()).and_then(|r| {
+            let e = crate::engine::Expected { pp: c.pred.clone(), shown: c.pred.clone(), direct: true, blend: None };
+            forecast_chart(e.forecast(&r.r.calc, c.chart(), c.rate), c.sha.as_deref(), c.md5.as_deref())
         });
         let info = json!({
             "mode": logged, "keys": c.keys, "group": c.group, "bid": c.bid, "rate": c.rate, "selection": selection, "length": c.length, "accuracy": c.pred.acc_mid, "title": c.title,
@@ -2516,18 +2873,11 @@ impl Worker {
 
     fn t_selected(&mut self, path: Option<PathBuf>, rate: Option<f64>, mods: Option<Vec<Value>>) -> Result<()> {
         let previous = self.sel.0.clone();
-        self.sel = (path.clone(), rate, mods.clone());
+        self.sel = (path.clone(), rate, mods);
         let mut hashed = None;
         if let Some(p) = &path {
-            if let Ok(data) = std::fs::read(p) {
+            if let Some(data) = self.request_selected()? {
                 let (sha, md5) = hashes(&data);
-                if let Some(m) = &mods {
-                    let played = as_played(&self.db, &data, rate, m); // any mods: the forecast is of what the calculator can build
-                    self.request_feature(&played.sha, &played.data, Some(played.rate), false, false)?;
-                    for s in shuffles(&self.db, &data, &played) {
-                        self.request_feature(&s.sha, &s.data, Some(s.rate), false, true)?;
-                    }
-                }
                 if self.rec.is_some() && previous.as_ref() != Some(p) && !self.local_shas().contains(&sha) {
                     self.begin_import();
                 }
@@ -2546,9 +2896,24 @@ impl Worker {
         Ok(())
     }
 
+    /// Has the selected map rated where no stored row does it; → its file.
+    fn request_selected(&mut self) -> Result<Option<Vec<u8>>> {
+        let (Some(path), rate, mods) = self.sel.clone() else { return Ok(None) };
+        let Ok(data) = std::fs::read(path) else { return Ok(None) };
+        if let Some(m) = &mods {
+            let played = as_played(&self.db, &data, rate, m); // any mods: the forecast is of what the calculator can build
+            self.request_feature(&played.sha, &played.data, Some(played.rate), false, false)?;
+            for s in shuffles(&self.db, &data, &played) {
+                self.request_feature(&s.sha, &s.data, Some(s.rate), false, true)?;
+            }
+        }
+        Ok(Some(data))
+    }
+
     /// True: a FeatureReady follows. `keep`: beside the pending requests (a selection's Random shuffles), else in their place.
     fn request_feature(&mut self, sha: &str, data: &[u8], rate: Option<f64>, refit: bool, keep: bool) -> Result<bool> {
-        let (Some(rate), Some(rec)) = (rate, self.rec.as_mut()) else { return Ok(false) };
+        // (a start still on the previous calculator's fit rates nothing new: its rows and this version's don't mix)
+        let (Some(rate), Some(rec)) = (rate, self.rec.as_mut().filter(|r| r.current())) else { return Ok(false) };
         if sha.is_empty() || rec.features(&self.db, Some(sha), None, None, rate)?.0.is_some() {
             return Ok(false);
         }
@@ -2692,7 +3057,8 @@ impl Worker {
                                                              when: p.played.as_deref().and_then(timestamp), news: Vec::new(), targets: Vec::new() })));
             }
         }
-        if r.new != 0 && self.rec.is_some() {
+        // (during a start its end does this, with the rows it carries)
+        if r.new != 0 && !self.starting && self.rec.as_ref().is_some_and(Engine::current) {
             self.start_fill(); // before the refit: its publish must already know the level is pending
         }
         if r.new != 0 || recovered != 0 || changed {
@@ -2724,6 +3090,7 @@ impl Worker {
             let mut run = || -> Result<()> {
                 let db = connect(&path)?;
                 let mut source = crate::evidence::FeatureSource { public: public.clone(), calc: CALC_ID.to_string(), cache: HashMap::default() };
+                let mut stored: HashMap<String, Option<i64>> = HashMap::default(); // key → its structure version
                 let scored: Vec<(String, Option<String>, Option<i64>, Option<f64>, Option<String>)> = db.prepare("SELECT sha256, md5, beatmap_id, rate, mods FROM scores WHERE sha256 IS NOT NULL")?
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_>>()?;
                 // a modded play is a play of its own chart: built here from the source file (modcharts), then analysed like any other
@@ -2737,11 +3104,18 @@ impl Worker {
                         rows.push((Some(crate::modcharts::ensure(&db, &sha, &data, &tag)?.0), None, None, rate));
                     }
                 }
-                source.prefetch(&db, rows.iter().filter_map(|r| Some(format!("{}@{:.3}|{CALC_ID}", r.0.as_ref()?, ms_calc::py::round_digits(r.3.filter(|&x| x != 0.).unwrap_or(1.), 3)))))?;
+                let keys: HashSet<String> = rows.iter().filter_map(|r| Some(format!("{}@{:.3}|{CALC_ID}", r.0.as_ref()?, ms_calc::py::round_digits(r.3.filter(|&x| x != 0.).unwrap_or(1.), 3)))).collect();
+                for page in keys.into_iter().collect::<Vec<_>>().chunks(2048) {
+                    stored.extend(crate::rows::of_keys(&db, page)?.into_iter().map(|r| (r.key, r.entry.version())));
+                }
                 let mut need: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
                 let mut want = |source: &mut crate::evidence::FeatureSource, sha: &str, md5: Option<&str>, bid: Option<i64>, rate: f64| -> Result<()> {
                     // An analysis of another structure version is redone too (2026-11-06: rows without the LN types).
-                    let stale = source.of(&db, Some(sha), md5, bid, Some(rate))?.0.is_none_or(|f| f.dict("nps").and_then(|n| n.get("version")).map(ms_calc::val::Val::f) != Some(STRUCTURE_VERSION as f64));
+                    let version = match stored.get(&source.key(sha, ms_calc::py::round_digits(rate, 3))) {
+                        Some(v) => *v,
+                        None => source.of(&db, Some(sha), md5, bid, Some(rate))?.0.and_then(|f| f.dict("nps").and_then(|n| n.get("version")).map(|v| v.f() as i64)),
+                    };
+                    let stale = version != Some(STRUCTURE_VERSION);
                     if stale && crate::modcharts::bytes(&db, sha).is_some() {
                         let rate = ms_calc::py::round_digits(rate, 3);
                         let list = need.entry(sha.to_string()).or_default();
@@ -2793,7 +3167,7 @@ impl Worker {
                         let Ok(fs) = res else { continue };
                         let tx = db.unchecked_transaction()?;
                         for (rate, f) in fs {
-                            tx.execute("INSERT OR REPLACE INTO feats VALUES (?, ?)", rusqlite::params![source.key(sha, rate), ms_data::codec::encode(&ms_calc::val::Val::Dict(f))])?;
+                            ms_data::feats::put(&tx, &format!("{sha}@{rate:.3}|{CALC_ID}"), &ms_calc::val::Val::Dict(f))?;
                         }
                         tx.commit()?;
                     }
@@ -2842,7 +3216,7 @@ impl Worker {
                 } else {
                     // A small post-result catch-up: recent scores only, no full library scan.
                     let since = chrono::Utc::now().timestamp() - 3 * 86400;
-                    let raw = imports::snapshot(None, false, Some((since, 0)))?;
+                    let raw = imports::snapshot(None, None, Some((since, 0)))?;
                     let user = kv_get(&db, "user_id").and_then(|v| v.as_i64());
                     for row in imports::realm_rows(&raw, user) {
                         ms_data::store::upsert_score(&db, row).map_err(e)?;
@@ -2879,9 +3253,12 @@ impl Worker {
     fn solve_older(&self) {
         let Some(p) = self.rec.as_ref().and_then(|r| r.pernote.clone()).filter(|p| !p.complete()) else { return };
         let (path, q) = (self.db_path.clone(), self.q.clone());
-        std::thread::Builder::new().name("per-note".into()).spawn(move || match connect(&path).and_then(|db| p.fill(&db, false, None)) {
-            Ok(_) => q.put(Task::Refresh),
-            Err(e) => eprintln!("per-note abilities: {e}"), // the next launch goes on from what was saved
+        std::thread::Builder::new().name("per-note".into()).spawn(move || {
+            ms_data::priority::idle(); // minutes of net passes: the lists and cards of the plays meanwhile go first
+            match connect(&path).and_then(|db| p.fill(&db, false, None)) {
+                Ok(_) => q.put(Task::Refresh),
+                Err(e) => eprintln!("per-note abilities: {e}"), // the next launch goes on from what was saved
+            }
         }).expect("per-note thread");
     }
 
@@ -2914,7 +3291,8 @@ impl Worker {
             return;
         }
         self.refit_due = false;
-        let Some(rec) = self.rec.as_ref() else { return };
+        // the previous calculator's fit stays as it is when the start that would replace it failed
+        let Some(rec) = self.rec.as_ref().filter(|r| r.current()) else { return };
         self.last_refit = now();
         if self.refit_running {
             self.refit_again = true; // newer evidence arrived: fit once more after this one
@@ -2922,9 +3300,9 @@ impl Worker {
         }
         self.refit_running = true;
         *rec.observing.lock().unwrap() = Some(Vec::new());
-        let (q, public, c, path) = (self.q.clone(), rec.public.clone(), self.c.clone(), self.db_path.clone());
+        let (q, public, c, path, client) = (self.q.clone(), rec.public.clone(), self.c.clone(), self.db_path.clone(), self.shown.client.clone());
         std::thread::Builder::new().name("refit".into()).spawn(move || {
-            let result = connect(&path).and_then(|db| refit(&db, &public, &c));
+            let result = connect(&path).and_then(|db| fit_and_save(&db, &path, &public, &c, &client).inspect_err(|e| ms_data::feats::damaged(&db, e)));
             if let Err(e) = &result {
                 eprintln!("refit: {e}");
             }

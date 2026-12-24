@@ -53,7 +53,7 @@ pub fn export(db: &Db, to: &Path) -> Result<usize, String> {
     let user = kv_get(db, "user_id").and_then(|v| v.as_i64());
     let files = lazer_data().join("files");
     let realm = lazer_data().join("client.realm");
-    for item in if realm.is_file() { crate::realm::dump(&realm, false, None).unwrap_or_default() } else { Vec::new() } {
+    for item in if realm.is_file() { crate::realm::dump(&realm, None, None).unwrap_or_default() } else { Vec::new() } {
         let (Some(replay), Some(chart)) = (item["replay_sha256"].as_str(), item["hash"].as_str()) else { continue };
         if user.is_none() || item["user_id"].as_i64() != user {
             continue;

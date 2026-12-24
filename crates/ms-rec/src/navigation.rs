@@ -43,7 +43,9 @@ pub fn song_search(p: &Pick, client: &str) -> String {
     let fields = [field("artist", artist), field("title", title), field("diff", version)];
     let query = fields.iter().filter(|f| !f.is_empty()).cloned().collect::<Vec<_>>().join(" ");
     if !query.is_empty() {
-        return if p.keys != 0 { format!("{query} cs={}", p.keys) } else { query };
+        // keys=, not cs=: lazer's cs=7 matches only CS 6.95–7.05, so a CS 6.9 7K map was never found (user 2026-12-17);
+        // keys= is ManiaFilterCriteria's rounded key count, the one the map plays with.
+        return if p.keys != 0 { format!("{query} keys={}", p.keys) } else { query };
     }
     p.bid.filter(|&b| b > 0).map_or_else(|| p.title.trim().to_string(), |b| b.to_string())
 }
@@ -307,8 +309,8 @@ mod tests {
     fn stable_search_has_no_field_syntax() {
         let p = Pick { artist: Some("A=B".into()), song: Some("T!".into()), version: Some("V".into()), keys: 7, ..Pick::default() };
         assert_eq!(song_search(&p, "stable"), "A B T V keys=7");
-        assert_eq!(song_search(&p, "lazer"), "artist=\"A=B\"! title=\"T!\"! diff=\"V\"! cs=7");
+        assert_eq!(song_search(&p, "lazer"), "artist=\"A=B\"! title=\"T!\"! diff=\"V\"! keys=7");
         // submitted maps too (user 2026-11-15: no beatmap id search)
-        assert_eq!(song_search(&Pick { bid: Some(42), ..p }, "lazer"), "artist=\"A=B\"! title=\"T!\"! diff=\"V\"! cs=7");
+        assert_eq!(song_search(&Pick { bid: Some(42), ..p }, "lazer"), "artist=\"A=B\"! title=\"T!\"! diff=\"V\"! keys=7");
     }
 }

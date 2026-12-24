@@ -1,5 +1,5 @@
 //! The accuracy predictor: base_of, chart affinity, shape, warm-up and session form for one or many (chart, rate).
-use crate::choices::{Choice, Choices, Proposal};
+use crate::choices::{Choice, Choices, Metadata, Proposal};
 use crate::personal::Fit;
 use crate::warmup::Model;
 use ms_calc::background::background_map;
@@ -7,7 +7,7 @@ use ms_calc::val::{Dict, Val};
 use serde_json::Value;
 use std::collections::HashMap as StdMap;
 use std::hash::BuildHasherDefault;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use ms_calc::val::Fx;
 
@@ -69,6 +69,7 @@ pub(crate) fn err(m: &str) -> String {
 
 /// {int keys: value} with the Python `.get(k, d[0])` fallback kept apart.
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ByKeys<T> {
     pub map: HashMap<i64, T>,
 }
@@ -103,6 +104,7 @@ pub fn interp(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
 }
 
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Pop {
     pub slope: ByKeys<f64>,
     pub window: ByKeys<f64>,
@@ -128,6 +130,7 @@ impl Pop {
 
 /// warmup.Model parameters of one keymode.
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Mode {
     pub tau: f64,
     pub log_rate: bool,
@@ -141,6 +144,7 @@ pub struct Mode {
 
 /// warmup.score_rate_slope's inputs: the population's slope/curve/knee and the learned rate elasticities.
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Slopes {
     pub slope: ByKeys<f64>,
     pub curve: ByKeys<f64>,
@@ -190,13 +194,14 @@ impl Slopes {
 }
 
 /// Skill names, warmup families, gap parts and knots (consts.json).
+#[derive(Clone)]
 pub struct Consts {
     pub gap_part_names: Vec<String>,
     pub names: Vec<String>,
     pub families: Vec<String>,    // warmup.FAMILIES
     pub members: Vec<(String, Vec<String>)>, // warmup.MEMBERS in order
     gap_parts: Vec<Vec<String>>,         // recdata.GAP_SHARE_PARTS members; empty = "all"
-    gap_knots: Vec<f64>,
+    pub gap_knots: Vec<f64>, // the population's gap curve knots (ln rating − level), clamped at the ends
     gap_shared: i64,
     gap_borrow: Vec<i64>,
     recent_families: Vec<String>,
@@ -224,6 +229,12 @@ impl Consts {
             _ if members.is_empty() => 1.,
             _ => members.iter().map(|&x| f.sk[x]).fold(0., f64::max).min(1.),
         }
+    }
+
+    /// `standard`, made once: what a saved model reads its constants from.
+    pub fn shared() -> Arc<Consts> {
+        static C: std::sync::OnceLock<Arc<Consts>> = std::sync::OnceLock::new();
+        C.get_or_init(|| Arc::new(Consts::standard())).clone()
     }
 
     pub fn standard() -> Consts {
@@ -317,6 +328,11 @@ impl Consts {
         w
     }
 
+    /// These constants with other gap curve knots (`calib pattern_scan CONFIG@KNOTS`).
+    pub fn with_gap_knots(&self, knots: Vec<f64>) -> Consts {
+        Consts { gap_knots: knots, ..self.clone() }
+    }
+
     /// recommend.recent_vec
     pub fn recent_vec(&self, f: &Feats) -> Vec<f64> {
         let mut v: Vec<f64> = self.recent_idx.iter().map(|&i| f.sk[i]).collect();
@@ -343,7 +359,9 @@ impl Consts {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct PredModel {
+    #[serde(skip, default = "Consts::shared")]
     pub c: Arc<Consts>,
     pub pop: Arc<Pop>,
     pub levels: HashMap<i64, f64>,
@@ -356,6 +374,8 @@ pub struct PredModel {
     pub far: HashMap<i64, (f64, f64)>, // `Fit::far`
     pub centre: HashMap<i64, f64>, // `Fit::centre`
     pub recent: HashMap<i64, (Vec<f64>, Vec<f64>, Vec<f64>)>,
+    pub convert: HashMap<i64, (f64, f64)>, // `Fit::convert`
+    pub converts: Arc<std::collections::HashSet<String>>, // chart keys a keymode converter made (`ms_rec::evidence::Rows::converts`)
     pub aff: HashMap<String, (f64, f64)>,
     pub rate_aff: HashMap<String, (Vec<f64>, Vec<f64>, Vec<f64>)>, // chart → (log rates, values, counts)
     pub rate_support: HashMap<String, (f64, f64)>,
@@ -393,6 +413,7 @@ pub fn vibro_pace(plays: &[(f64, f64)]) -> Option<f64> {
 }
 
 /// One chart of a builder request.
+#[derive(Clone)]
 pub struct ScoreJob {
     pub sha: String,
     pub key: String,          // chart identity: md5, else sha256
@@ -409,7 +430,7 @@ impl PredModel {
     /// A population-only model: `base_of` for many plays.
     pub fn population(c: Arc<Consts>, pop: Arc<Pop>) -> PredModel {
         PredModel { c, pop, levels: HashMap::default(), level: HashMap::default(), glob: 0., sd_all: 0., shape: HashMap::default(), steep: HashMap::default(), far: HashMap::default(), centre: HashMap::default(),
-                    recent: HashMap::default(), aff: HashMap::default(), rate_aff: HashMap::default(), rate_support: HashMap::default(),
+                    recent: HashMap::default(), convert: HashMap::default(), converts: Arc::default(), aff: HashMap::default(), rate_aff: HashMap::default(), rate_support: HashMap::default(),
                     rate_bandwidth: [(0, 1.)].into_iter().collect(), tau2_c: 0., kap_c: 1., shown: (0., 1.), judged_ln: 0., retry: 0., reading: Default::default(), plays: HashMap::default(),
                     sd_att: HashMap::default(), slopes: Arc::new(Slopes::default()), modes: ByKeys::default(),
                     fallback: Mode { tau: 8., log_rate: false, amplitudes: Vec::new(), ..Mode::default() }, vibro: None, vibro_pace: None }
@@ -422,7 +443,7 @@ impl PredModel {
         let rate_aff = fit.rate_aff.iter().map(|(c, a)| {
             (c.clone(), (a.iter().map(|x| x.0.ln()).collect(), a.iter().map(|x| x.1).collect(), a.iter().map(|x| x.2).collect()))
         }).collect();
-        PredModel { c, pop, levels, level, glob: fit.glob, sd_all: fit.sd_all, shape, steep: fit.steep.clone(), far: fit.far.clone(), centre: fit.centre.clone(), recent: fit.recent.clone(), aff: fit.aff.clone(), rate_aff,
+        PredModel { c, pop, levels, level, glob: fit.glob, sd_all: fit.sd_all, shape, steep: fit.steep.clone(), far: fit.far.clone(), centre: fit.centre.clone(), recent: fit.recent.clone(), convert: fit.convert.clone(), converts: Arc::default(), aff: fit.aff.clone(), rate_aff,
                     rate_support: fit.rate_support.clone(), rate_bandwidth: fit.rate_bandwidth.iter().map(|(&k, &v)| (k, v)).collect(), tau2_c: fit.tau2_c,
                     kap_c: fit.kap_c, shown, judged_ln, retry: fit.retry, reading: fit.reading, plays: fit.plays.clone(), sd_att: fit.sd_att.clone(), slopes: Arc::new(warmup.slopes.clone()),
                     modes: warmup.modes.iter().map(|(&k, v)| (k, v.clone())).collect(), fallback: warmup.fallback.clone(), vibro: None, vibro_pace: None }
@@ -434,61 +455,58 @@ impl PredModel {
     pub fn score_into(&self, choices: &mut Choices, session: &PredSession, store: &FeatStore, jobs: &[ScoreJob],
                       selected: &[String], tuning: &crate::skills::Tuning, targets: &Targets, rates: (f64, f64), skills: bool, preference: bool, nps_weight: f64, now: f64) -> Res<()> {
         let wants_special = [0, 1].map(|t| crate::skills::wants_special(selected, t));
-        // SV (or one of its kinds) picked in a tree's Skills playlist: the tree's dimension it names
-        let sv = [0, 1].map(|t| if skills { crate::skills::for_tree(selected, t).iter().find(|k| k.split('/').next() == Some("sv")).and_then(|k| store.trees[t].dims.iter().position(|d| d == k)) } else { None });
-        let ctx = Ctx { target: targets.main.0, rates, warm: session.warm, skills, wants_special, sv, learned: false, preference, version: store.version, nps_weight };
-        // each tree reads its own choices (`skills::SCOPES`)
-        let views: Vec<Vec<String>> = (0..store.trees.len()).map(|t| crate::skills::for_tree(selected, t)).collect();
-        let sel: Vec<Selection> = store.trees.iter().enumerate().map(|(i, t)| t.select_tree(selected, i, tuning)).collect();
-        let included: Vec<Vec<&String>> = views.iter().map(|v| v.iter().filter(|k| !k.starts_with('!')).collect()).collect();
-        static EMPTY: Vec<Entry> = Vec::new();
-        let entries = |sha: &str| store.charts.get(sha).unwrap_or(&EMPTY);
-        // Every core but two (~0.4 s on one thread for 25k charts).
-        let threads = std::thread::available_parallelism().map_or(1, |x| x.get()).saturating_sub(2).max(1);
-        // The picked skills a chart matches, strongest first, read once from its first analysed rate: its tag, its share slot
-        // and its target follow the first (user 2026-12-11: a vibro target averaged into a chart tagged Chordjack).
-        let matched_of = |j: &ScoreJob| -> Vec<String> {
-            entries(&j.sha).iter().find_map(|x| Some((x.feats.as_ref()?, x.skill.as_ref()?))).map_or_else(Vec::new, |(f, s)| {
-                let t = crate::skills::tree_index(f.keys);
-                s.matched(&sel[t]).into_iter().map(|i| included[t][i].clone()).collect()
-            })
-        };
-        let scored = background_map(jobs, threads, |j| {
-            let matched = matched_of(j);
+        let ctx = Ctx { target: targets.main.0, rates, warm: session.warm, skills, wants_special, learned: false, preference, version: store.version, nps_weight };
+        let trees = &store.packer.trees;
+        let ready = store.picked.clone().filter(|p| p.skills == selected && p.tuning == *tuning);
+        let kept = ready.is_some();
+        let picked = ready.unwrap_or_else(|| Arc::new(Picked::new(trees, selected, tuning)));
+        let picks = Picks { picked: &picked, kept, fits: store.fits(self), trees };
+        static EMPTY: Vec<Slot> = Vec::new();
+        let parts: Vec<&[ScoreJob]> = jobs.chunks(64).collect();
+        let scored = background_map(&parts, score_threads(), |part| Ok(part.iter().map(|j| {
+            let slots = store.charts.get(&j.sha).unwrap_or(&EMPTY);
+            // The picked skills a chart matches, strongest first, read once from its first analysed rate: its tag, its share slot
+            // and its target follow the first (user 2026-12-11: a vibro target averaged into a chart tagged Chordjack).
+            let first = slots.iter().find(|s| s.feats.is_some()).map(|s| picks.of(s));
+            let skill = |i: u8| &picked.included[crate::skills::tree_index(j.keys)][usize::from(i)];
+            let lead = first.as_ref().and_then(|p| p.matched.first()).map(|&i| skill(i).as_str());
             // each chart at its own target: its keymode's and its lead skill's (`Targets::range`)
-            let target = targets.for_chart(j.keys, matched.first().map(String::as_str).filter(|_| skills), &j.sha);
-            self.score_chart(&Ctx { target, ..ctx }, &sel, entries(&j.sha), &j.key, j.bid, session).map(|r| (r, target, matched))
-        });
-        for (r, j) in scored.into_iter().zip(jobs) {
-            let (r, target, matched) = r?;
-            let slotted = !matched.is_empty();
-            let slot = match r {
-                None => (None, None),
-                Some((best, prop, e, learning)) => {
-                    let choice = match (best, e) {
-                        (Some((rate, value)), Some(p)) => {
-                            let entry = entries(&j.sha).iter().find(|x| x.offer.rate == rate).unwrap();
-                            let feats = entry.feats.as_ref().unwrap();
-                            let practice = if skills {
-                                let tree = &store.trees[usize::from(feats.keys != 4)];
-                                entry.skill.as_ref().map_or_else(String::new, |s| s.describe(&sel[usize::from(feats.keys != 4)], tree))
-                            } else {
-                                String::new()
-                            };
-                            Some(Arc::new(Choice {
-                                practice, group: groups()[self.group(feats)].0.to_string(), nps: entry.offer.nps, length: entry.offer.play_span.unwrap_or(0.) / rate,
-                                family: entry.offer.family.clone(), description: entry.offer.description.clone(), profile: entry.profile.clone(), acc_mid: p.acc_mid, matched,
-                                sha: j.sha.clone(), md5: j.md5.clone(), keys: j.keys, rate, value, installed: j.installed, convert: j.convert, source_web: j.source_web,
-                                playcount: j.playcount, pred: p, generated_at: now, learning, target,
-                            }))
+            let target = targets.for_chart(j.keys, lead.filter(|_| skills), &j.sha);
+            let r = self.score_chart(&Ctx { target, ..ctx }, &picks, slots, &j.key, j.bid, session)?;
+            let slotted = lead.is_some();
+            let Some((best, prop, p, learning)) = r else { return Ok((None, None)) };
+            let choice = match (best, p) {
+                (Some((rate, value)), Some(p)) => {
+                    let s = slots.iter().find(|x| x.offer.rate == rate).ok_or_else(|| "an analysed rate left the store".to_string())?;
+                    let kept = Some(&s.facts[usize::from(skills)]).filter(|_| picks.kept && picks.fits);
+                    let facts = match kept.and_then(OnceLock::get) {
+                        Some(f) => f.clone(),
+                        None => {
+                            let e = s.entry().ok_or_else(|| "a stored rate is unreadable".to_string())?;
+                            let feats = e.feats.as_ref().unwrap();
+                            let t = usize::from(feats.keys != 4);
+                            let f = Arc::new(Metadata {
+                                practice: if skills { e.skill.as_ref().map_or_else(String::new, |s| s.describe(&picked.sel[t], &trees[t])) } else { String::new() },
+                                group: groups()[self.group(feats)].0.to_string(), nps: e.offer.nps, length: e.offer.play_span.unwrap_or(0.) / rate,
+                                family: e.family, description: e.description, profile: e.profile,
+                                matched: first.as_ref().map_or_else(Vec::new, |p| p.matched.iter().map(|&i| skill(i).clone()).collect()), leads: first.as_ref().is_some_and(|p| p.leads),
+                            });
+                            kept.map_or_else(|| f.clone(), |k| k.get_or_init(|| f.clone()).clone())
                         }
-                        _ => None,
                     };
-                    (choice, prop.map(|(quality, rate, group)| Proposal { quality, rate, keys: j.keys, group: group.to_string(), skill: skills && slotted }))
+                    Some(Arc::new(Choice {
+                        facts, acc_mid: p.acc_mid,
+                        sha: j.sha.clone(), md5: j.md5.clone(), keys: j.keys, rate, value, installed: j.installed, convert: j.convert, source_web: j.source_web,
+                        playcount: j.playcount, pred: p, generated_at: now, learning, target,
+                    }))
                 }
+                _ => None,
             };
+            Ok((choice, prop.map(|(quality, rate, group)| Proposal { quality, rate, keys: j.keys, group: group.to_string(), skill: skills && slotted })))
+        }).collect::<Vec<Res<_>>>()));
+        for (slot, j) in scored.into_iter().flat_map(|p| p.unwrap_or_else(|e| vec![Err(e)])).zip(jobs) {
             let at = choices.slot(&j.sha).ok_or_else(|| err(&format!("{} is not in this catalogue", j.sha)))?;
-            choices.slots[at] = Some(slot);
+            choices.slots[at] = Some(slot?);
         }
         Ok(())
     }
@@ -496,7 +514,7 @@ impl PredModel {
     /// A vibro chart's rate window is where its runs land within VIBRO_PACE of the player's vibro speed; the accuracy target
     /// picks inside it (user 2026-11-17: "make the suggestions for vibro follow that rate": offered .75× and .77× to reach
     /// 96 %, played 1.0× and .9×, both at the ~84 ms a hit, 173–180 BPM, of the vibro charts taken as offered).
-    fn vibro_rates(&self, entries: &[Entry], rates: (f64, f64)) -> (f64, f64) {
+    fn vibro_rates(&self, entries: &[Slot], rates: (f64, f64)) -> (f64, f64) {
         let Some(pace) = self.vibro_pace else { return rates };
         let at_one = entries.iter().filter_map(|e| e.feats.as_ref().filter(|f| f.vibro_speed > 0. && self.c.vibro_chart(f)).map(|f| f.vibro_speed / e.offer.rate)).next();
         match at_one {
@@ -510,21 +528,21 @@ impl PredModel {
 
     /// nps.central_target.
     pub fn central_target(&self, target: f64, warm: bool) -> f64 {
-        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
+        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
         ctx.central()
     }
 
     /// nps.eligible: a prediction inside the tab's accuracy band.
     pub fn eligible(&self, p: &Prediction, target: f64) -> bool {
-        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm: false, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
+        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm: false, skills: false, wants_special: [[false; 2]; 2], learned: false, preference: false, version: 0, nps_weight: 0. };
         ctx.eligible(p)
     }
 
     /// nps.Builder.initial_value: a known chart's density at the rate that meets the target, for analysis order.
     pub fn initial_value(&self, store: &FeatStore, job: &ScoreJob, rate: f64, session: &PredSession, target: f64) -> Res<f64> {
         let (Some(f), Some((notes, length))) = (store.feats(&job.sha, rate), store.size(&job.sha, rate)) else { return Ok(0.) };
-        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm: session.warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: store.version, nps_weight: 0. };
-        let p = self.predict(f, &job.key, job.bid, rate, session)?;
+        let ctx = Ctx { target, rates: (MIN_RATE, MAX_RATE), warm: session.warm, skills: false, wants_special: [[false; 2]; 2], learned: false, preference: false, version: store.version, nps_weight: 0. };
+        let p = self.predict(&f, &job.key, job.bid, rate, session)?;
         let need = rate * (ctx.rate_shift(&p, ctx.central()) / p.slope).exp();
         Ok(notes / length.max(1000.) * need.min(MAX_RATE) * if need < MIN_RATE * 0.85 { 0.05 } else { 1. })
     }
@@ -568,6 +586,7 @@ fn shapeless(f: &Dict) -> bool {
 }
 
 /// What nps.candidates_from reads of one analysed chart-rate besides the prediction.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Offer {
     rate: f64,
     notes: f64,
@@ -576,23 +595,32 @@ struct Offer {
     nps: f64,
     play_span: Option<f64>,
     drill: f64,
-    family: String, // nps family (the chart's shape hash)
-    description: String,
-    shapeless: bool, // `shapeless`: big chords struck only a few ways
-}
-
-impl Offer {
     /// 0 Vibro, 1 Mash: the card's lead skill when it is one of them. Not a map to play for its rating: a 7-key chord re-struck
     /// for two minutes (user 2026-11-14, offered 96 %, played 72 %) had no single-column runs for the structure's vibro test.
     /// A shapeless chart counts as Mash whatever its card leads with (MikuaBot's anemone, whole hands in turn, read Jumptrill).
-    fn special(&self) -> Option<usize> {
-        if self.shapeless {
-            return Some(1);
-        }
-        let lead = self.description.split(" / ").next().unwrap_or("");
-        ["Vibro", "Mash"].iter().position(|s| *s == lead)
-    }
+    special: Option<usize>,
+}
 
+fn special(description: &str, shapeless: bool) -> Option<usize> {
+    if shapeless {
+        return Some(1);
+    }
+    let lead = description.split(" / ").next().unwrap_or("");
+    ["Vibro", "Mash"].iter().position(|s| *s == lead)
+}
+
+/// The nps family (the chart's shape hash) and the card's description.
+fn words(f: &Dict) -> (String, String) {
+    // ponytail: descriptions in feats computed before 2026-11-02 still say "Delay" (now one Stream family) until the
+    // next calculator run rewrites them; renamed here instead of recomputing every chart.
+    let description = f.get("description").filter(|v| v.truthy()).map_or_else(String::new, |v| {
+        let d = text(v).replace("Delay", "Stream");
+        d.split_once(" / ").filter(|(a, b)| a == b).map_or(d.clone(), |(a, _)| a.to_string())
+    });
+    (f.dict("nps").and_then(|d| d.get("family")).filter(|v| !v.is_none()).map_or_else(String::new, text), description)
+}
+
+impl Offer {
     fn of(rate: f64, f: &Dict) -> Offer {
         // None reads as missing: fields of rates the filter skips first can be None.
         let num = |d: Option<&Dict>, k: &str| d.and_then(|d| d.get(k)).filter(|v| !v.is_none()).map(Val::f);
@@ -605,14 +633,7 @@ impl Offer {
             nps: num(st, "nps").unwrap_or(0.),
             play_span: num(st, "play_span"),
             drill: num(st, "drill").unwrap_or(0.),
-            family: st.and_then(|d| d.get("family")).filter(|v| !v.is_none()).map_or_else(String::new, text),
-            // ponytail: descriptions in feats computed before 2026-11-02 still say "Delay" (now one Stream family) until the
-            // next calculator run rewrites them; renamed here instead of recomputing every chart.
-            description: f.get("description").filter(|v| v.truthy()).map_or_else(String::new, |v| {
-                let d = text(v).replace("Delay", "Stream");
-                d.split_once(" / ").filter(|(a, b)| a == b).map_or(d.clone(), |(a, _)| a.to_string())
-            }),
-            shapeless: shapeless(f),
+            special: special(&words(f).1, shapeless(f)),
         }
     }
 
@@ -623,12 +644,143 @@ impl Offer {
     }
 }
 
-/// One analysed chart-rate as the builder reads it.
+/// One analysed chart-rate as lists and fits read it, stored packed (`Packed`).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     offer: Offer,
-    feats: Option<Feats>,        // None: not rateable in any request (Offer::static_ok)
+    pub feats: Option<Feats>,    // None: not rateable in any request (Offer::static_ok)
     skill: Option<SkillValues>,  // with feats
+    #[serde(with = "sparse")]
     profile: Vec<f64>,           // nps.profile, with feats
+    pub family: String,
+    description: String,
+    pub notes: f64,
+    pub stars: Option<f64>,
+    pub hits: f64,
+}
+
+impl Entry {
+    /// The structure version it was analysed under.
+    pub fn version(&self) -> Option<i64> {
+        self.offer.version
+    }
+}
+
+/// `Entry` as bytes, headed by the layout's stamp.
+pub type Packed = Box<[u8]>;
+
+/// The packed form of analyses, without a store: the skill trees, the profile's names and the constants it depends on.
+pub struct Packer {
+    trees: Vec<Tree>, // 4K, wider (skill_practice.native_tree)
+    profile: Vec<String>, // nps.PROFILE
+    c: Arc<Consts>,
+    version: i64,
+}
+
+/// nps.PROFILE: the skills a chart's profile lists.
+pub fn profile_names() -> Vec<String> {
+    ms_calc::taxonomy::kept().filter(|s| ms_calc::taxonomy::shown(*s)).map(|s| s.name().to_string()).collect()
+}
+
+impl Packer {
+    pub fn standard() -> Packer {
+        Packer::new(crate::skills::feat_trees(), profile_names(), Consts::shared(), ms_calc::structure::STRUCTURE_VERSION).expect("skill trees")
+    }
+
+    /// Per class (4K, wider) [(dimension, members)]; nps.PROFILE; the structure version.
+    pub fn new(trees: Vec<Vec<(String, Vec<String>)>>, profile: Vec<String>, c: Arc<Consts>, version: i64) -> Res<Packer> {
+        let trees: Vec<Tree> = trees.into_iter().map(|dims| Tree {
+            // the technical family's dimensions read their practice value (tech_profile leaf)
+            tech: dims.iter().enumerate().filter(|(_, d)| d.0.split('/').next() == Some("technical")).map(|(i, d)| (i, d.0.rsplit('/').next().unwrap().to_string())).collect(),
+            members: dims.iter().map(|d| d.1.clone()).collect(),
+            dims: dims.into_iter().map(|d| d.0).collect(),
+        }).collect();
+        if trees.len() != 2 {
+            return Err(err("a packer needs the 4K and wider skill trees"));
+        }
+        Ok(Packer { trees, profile, c, version })
+    }
+
+    pub fn entry(&self, rate: f64, f: &Dict) -> Entry {
+        let offer = Offer::of(rate, f);
+        let (feats, skill, profile) = match Feats::of(f, &self.c) {
+            Ok(feats) => {
+                let skill = SkillValues::of(f, &self.trees[usize::from(feats.keys != 4)]);
+                let profile = if offer.static_ok(self.version) { profile_of(f, &self.profile) } else { Vec::new() };
+                (Some(feats), Some(skill), profile)
+            }
+            Err(_) => (None, None, Vec::new()),
+        };
+        let (family, description) = words(f);
+        let num = |k: &str| f.get(k).filter(|v| !v.is_none()).map(Val::f);
+        Entry { offer, feats, skill, profile, family, description, notes: num("notes").unwrap_or(0.), stars: num("stars"), hits: num("hits").unwrap_or(0.) }
+    }
+
+}
+
+pub fn pack(e: &Entry) -> Packed {
+    let mut out = crate::stamp::stamp().to_vec();
+    out.extend(body(e));
+    out.into()
+}
+
+pub(crate) fn body(e: &Entry) -> Vec<u8> {
+    rmp_serde::to_vec(e).expect("an entry packs")
+}
+
+/// None: of another layout, or damaged.
+pub fn unpack(b: &[u8]) -> Option<Entry> {
+    rmp_serde::from_slice(b.strip_prefix(&crate::stamp::stamp())?).ok()
+}
+
+/// One analysed chart-rate in the store: what every scoring reads, the rest packed.
+struct Slot {
+    offer: Offer,
+    feats: Option<Feats>, // `Feats::lite`; None: not rateable
+    fixed: Option<Fixed>, // under `FeatStore::model`
+    pick: Option<Pick>,   // under `FeatStore::picked`
+    facts: [OnceLock<Arc<Metadata>>; 2], // under both, off and on the Skills list: made by the first scoring that offers it
+    pack: crate::shelf::Row,
+}
+
+/// How a chart-rate answers the picked skills (`FeatStore::picked`).
+#[derive(Clone)]
+struct Pick {
+    strength: f64,
+    sv: bool,            // the picked SV dimension counts on it
+    matched: Box<[u8]>,  // `SkillValues::matched`
+    leads: bool,
+}
+
+/// The picked skills and what they mean in each tree.
+struct Picked {
+    skills: Vec<String>,
+    tuning: crate::skills::Tuning,
+    sel: Vec<Selection>,
+    sv: [Option<usize>; 2], // per tree: the SV dimension picked in a Skills playlist
+    included: Vec<Vec<String>>,
+}
+
+impl Picked {
+    fn new(trees: &[Tree], selected: &[String], tuning: &crate::skills::Tuning) -> Picked {
+        // each tree reads its own choices (`skills::SCOPES`)
+        Picked {
+            skills: selected.to_vec(), tuning: tuning.clone(), sel: trees.iter().enumerate().map(|(i, t)| t.select_tree(selected, i, tuning)).collect(),
+            // SV (or one of its kinds) picked in a tree's Skills playlist: the tree's dimension it names
+            sv: [0, 1].map(|t| crate::skills::for_tree(selected, t).iter().find(|k| k.split('/').next() == Some("sv")).and_then(|k| trees[t].dims.iter().position(|d| d == k))),
+            included: (0..trees.len()).map(|t| crate::skills::for_tree(selected, t).into_iter().filter(|k| !k.starts_with('!')).collect()).collect(),
+        }
+    }
+
+    fn of(&self, keys: i64, s: &SkillValues, trees: &[Tree]) -> Pick {
+        let t = usize::from(keys != 4);
+        let m = s.matched(&self.sel[t]);
+        Pick {
+            strength: s.strength(&self.sel[t]), sv: self.sv[t].is_some_and(|i| s.counts(i, crate::skills::cut())),
+            // whether the chart leads with its first match (`Choice::leads`)
+            leads: m.first().and_then(|&i| self.sel[t].positive[i]).is_some_and(|d| s.leads(d, &trees[t])), matched: m.into_iter().map(|i| i as u8).collect(),
+        }
+    }
 }
 
 /// skill_practice.dimensions/tree of one keymode class (4K or wider).
@@ -673,7 +825,9 @@ impl Tree {
 }
 
 /// skill_practice.strengths and practice_strengths of one chart-rate, per Tree dimension.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct SkillValues {
+    #[serde(with = "sparse")]
     values: Vec<f64>,
     practice: Vec<(usize, f64)>, // where it differs from `values`: a full copy per chart was 24 MB
     percent: Vec<(u8, u8)>,      // each dimension's (practice, raw) standing (skills::percentiles), whole percent
@@ -699,6 +853,12 @@ impl SkillValues {
     /// Dimension i counts on this chart at percentile `at`.
     fn counts(&self, i: usize, at: f64) -> bool {
         self.percent.get(i).is_some_and(|p| p.0 as f64 >= (100. * at).round())
+    }
+
+    /// Dimension i's family is the chart's strongest (standing 1: the card's lead family), so the chart leads with it.
+    fn leads(&self, i: usize, tree: &Tree) -> bool {
+        let family = tree.dims[i].split('/').next().and_then(|f| tree.dims.iter().position(|d| d == f)).unwrap_or(i);
+        self.counts(family, 1.)
     }
 
     fn practice(&self, i: usize) -> f64 {
@@ -747,47 +907,81 @@ impl SkillValues {
     }
 }
 
+/// `FeatStore::prepared`: by chart, each rate's values.
+pub struct Prepared(#[allow(clippy::type_complexity)] Vec<(String, Vec<(f64, Option<Fixed>, Option<Pick>)>)>);
+
 /// nps.Builder's analysed library: sha → its rates in analysis order, read once. The owner drops a chart whenever
 /// its analyses change.
 pub struct FeatStore {
-    charts: HashMap<String, Vec<Entry>>,
-    trees: Vec<Tree>, // 4K, wider (skill_practice.native_tree)
-    profile: Vec<String>, // nps.PROFILE
-    c: Arc<Consts>,
+    charts: HashMap<String, Vec<Slot>>,
+    pub packer: Arc<Packer>,
     pub version: i64,
+    model: Option<Arc<PredModel>>, // whose `Fixed` the slots hold
+    picked: Option<Arc<Picked>>,
+    shelf: Arc<crate::shelf::Shelf>, // the rows of `Slot::pack`
 }
 
 impl FeatStore {
-    /// Per class (4K, wider) [(dimension, members)]; nps.PROFILE; the structure version.
-    pub fn new(trees: Vec<Vec<(String, Vec<String>)>>, profile: Vec<String>, c: Arc<Consts>, version: i64) -> Res<Self> {
-        let trees: Vec<Tree> = trees.into_iter().map(|dims| Tree {
-            // the technical family's dimensions read their practice value (tech_profile leaf)
-            tech: dims.iter().enumerate().filter(|(_, d)| d.0.split('/').next() == Some("technical")).map(|(i, d)| (i, d.0.rsplit('/').next().unwrap().to_string())).collect(),
-            members: dims.iter().map(|d| d.1.clone()).collect(),
-            dims: dims.into_iter().map(|d| d.0).collect(),
-        }).collect();
-        if trees.len() != 2 {
-            return Err(err("FeatStore needs the 4K and wider skill trees"));
-        }
-        Ok(FeatStore { charts: HashMap::default(), trees, profile, c, version })
+    pub fn new(packer: Arc<Packer>) -> Self {
+        FeatStore { charts: HashMap::default(), version: packer.version, packer, model: None, picked: None, shelf: crate::shelf::Shelf::new() }
     }
 
     /// One analysed rate of a chart; an analysed rate is replaced where it stands, a new one comes last.
     pub fn put(&mut self, sha: &str, rate: f64, f: &Dict) {
-        let offer = Offer::of(rate, f);
-        let (feats, skill, profile) = match Feats::of(f, &self.c) {
-            Ok(feats) => {
-                let skill = SkillValues::of(f, &self.trees[usize::from(feats.keys != 4)]);
-                let profile = if offer.static_ok(self.version) { profile_of(f, &self.profile) } else { Vec::new() };
-                (Some(feats), Some(skill), profile)
+        let e = self.packer.entry(rate, f);
+        let pack = pack(&e);
+        self.put_entry(sha, e, pack);
+    }
+
+    pub fn put_entry(&mut self, sha: &str, e: Entry, pack: Packed) {
+        let slot = Slot { offer: e.offer, feats: e.feats.map(Feats::lite), fixed: None, pick: None, facts: Default::default(), pack: self.shelf.put(&pack) };
+        let slots = self.charts.entry(sha.to_string()).or_default();
+        slots.iter_mut().for_each(|s| s.facts = Default::default()); // the first rate's skills are in all of them
+        match slots.iter_mut().find(|e| e.offer.rate == slot.offer.rate) {
+            Some(old) => *old = slot,
+            None => {
+                slots.reserve_exact(1); // most charts have one or two rates: room for four at once was ~150 MB of nothing
+                slots.push(slot);
             }
-            Err(_) => (None, None, Vec::new()),
-        };
-        let entry = Entry { offer, feats, skill, profile };
-        let entries = self.charts.entry(sha.to_string()).or_default();
-        match entries.iter_mut().find(|e| e.offer.rate == rate) {
-            Some(slot) => *slot = entry,
-            None => entries.push(entry),
+        }
+    }
+
+    /// The slots answer this fit and these picked skills from now on (`prepared` → `keep`: once a fit, not once a play).
+    /// `score_into` works out whatever is missing itself.
+    pub fn aimed(&mut self, model: &Arc<PredModel>, selected: &[String], tuning: &crate::skills::Tuning) {
+        if !self.model.as_ref().is_some_and(|m| Arc::ptr_eq(m, model)) {
+            self.charts.values_mut().flatten().for_each(|s| (s.fixed, s.facts) = (None, Default::default()));
+            self.model = Some(model.clone());
+        }
+        if !self.picked.as_ref().is_some_and(|p| p.skills == selected && p.tuning == *tuning) {
+            self.charts.values_mut().flatten().for_each(|s| (s.pick, s.facts) = (None, Default::default()));
+            self.picked = Some(Arc::new(Picked::new(&self.packer.trees, selected, tuning)));
+        }
+    }
+
+    /// What `jobs`' charts still lack under the fit and the skills of `aimed`: worked out under a reader's lock.
+    pub fn prepared(&self, model: &PredModel, jobs: &[ScoreJob]) -> Prepared {
+        let Some(picked) = self.picked.as_ref().filter(|_| self.fits(model)) else { return Prepared(Vec::new()) };
+        let lacking: Vec<&ScoreJob> = jobs.iter().filter(|j| self.charts.get(&j.sha).is_some_and(|v| v.iter().any(|s| s.live(self.version) && (s.fixed.is_none() || s.pick.is_none())))).collect();
+        let parts: Vec<&[&ScoreJob]> = lacking.chunks(256).collect();
+        Prepared(background_map(&parts, score_threads(), |part| {
+            Ok(part.iter().map(|j| (j.sha.clone(), self.charts[&j.sha].iter().filter(|s| s.live(self.version) && (s.fixed.is_none() || s.pick.is_none())).filter_map(|s| {
+                let e = s.entry()?;
+                let f = e.feats?;
+                Some((s.offer.rate, s.fixed.is_none().then(|| model.fixed(&f, &j.key, j.bid, s.offer.rate)), e.skill.filter(|_| s.pick.is_none()).map(|v| picked.of(f.keys, &v, &self.packer.trees))))
+            }).collect::<Vec<_>>())).collect::<Vec<_>>())
+        }).into_iter().flatten().flatten().collect())
+    }
+
+    /// `prepared`'s answers into the slots; nothing else may have written to the store in between but `put`s of new analyses.
+    pub fn keep(&mut self, made: Prepared) {
+        for (sha, rows) in made.0 {
+            let Some(slots) = self.charts.get_mut(&sha) else { continue };
+            for (rate, fixed, pick) in rows {
+                let Some(slot) = slots.iter_mut().find(|s| s.offer.rate == rate) else { continue };
+                if fixed.is_some() { slot.fixed = fixed }
+                if pick.is_some() { slot.pick = pick }
+            }
         }
     }
 
@@ -805,35 +999,48 @@ impl FeatStore {
         self.charts.get(sha).is_some_and(|v| v.iter().any(|e| e.offer.version == Some(self.version)))
     }
 
-    pub fn feats(&self, sha: &str, rate: f64) -> Option<&Feats> {
-        self.charts.get(sha)?.iter().find(|e| e.offer.rate == rate)?.feats.as_ref()
+    fn slot(&self, sha: &str, rate: f64) -> Option<&Slot> {
+        self.charts.get(sha)?.iter().find(|e| e.offer.rate == rate)
+    }
+
+    pub fn feats(&self, sha: &str, rate: f64) -> Option<Feats> {
+        self.slot(sha, rate)?.entry()?.feats
     }
 
     /// nps.group of an analysed rate.
     pub fn group(&self, sha: &str, rate: f64, model: &PredModel) -> Option<&'static str> {
-        self.feats(sha, rate).map(|f| groups()[model.group(f)].0)
+        let known = self.slot(sha, rate)?.fixed.as_ref().filter(|_| self.fits(model)).map(|x| usize::from(x.group));
+        known.or_else(|| self.feats(sha, rate).map(|f| model.group(&f))).map(|g| groups()[g].0)
+    }
+
+    /// The slots' `Fixed` are this model's.
+    fn fits(&self, model: &PredModel) -> bool {
+        self.model.as_ref().is_some_and(|m| std::ptr::eq(&**m, model))
     }
 
     /// What a list shows of an analysed rate; `practice` for the Skills list.
     pub fn metadata(&self, sha: &str, rate: f64, selected: &[String], tuning: &crate::skills::Tuning, practice: bool, model: &PredModel) -> Option<crate::choices::Metadata> {
-        let e = self.charts.get(sha)?.iter().find(|e| e.offer.rate == rate)?;
+        let e = self.slot(sha, rate)?.entry()?;
         let feats = e.feats.as_ref()?;
+        let trees = &self.packer.trees;
         let tree = crate::skills::tree_index(feats.keys);
         let view = crate::skills::for_tree(selected, tree);
-        let sel = self.trees[tree].select_tree(selected, tree, tuning);
+        let sel = trees[tree].select_tree(selected, tree, tuning);
         let included: Vec<&String> = view.iter().filter(|k| !k.starts_with('!')).collect();
         let skill = e.skill.as_ref().filter(|_| practice);
+        let first = skill.and_then(|s| s.matched(&sel).first().and_then(|&i| sel.positive[i]));
         Some(crate::choices::Metadata {
-            family: e.offer.family.clone(), group: groups()[model.group(feats)].0.to_string(), nps: e.offer.nps, length: e.offer.play_span.unwrap_or(e.offer.length / 1000.) / rate,
-            profile: e.profile.clone(), description: e.offer.description.clone(), matched: skill.map_or_else(Vec::new, |s| s.matched(&sel).into_iter().map(|i| included[i].clone()).collect()),
-            practice: skill.map_or_else(String::new, |s| s.describe(&sel, &self.trees[tree])),
+            leads: skill.zip(first).is_some_and(|(s, d)| s.leads(d, &trees[tree])),
+            group: groups()[model.group(feats)].0.to_string(), nps: e.offer.nps, length: e.offer.play_span.unwrap_or(e.offer.length / 1000.) / rate,
+            matched: skill.map_or_else(Vec::new, |s| s.matched(&sel).into_iter().map(|i| included[i].clone()).collect()),
+            practice: skill.map_or_else(String::new, |s| s.describe(&sel, &trees[tree])),
+            profile: e.profile, description: e.description, family: e.family,
         })
     }
 
     /// (notes, length) of an analysed rate.
     pub fn size(&self, sha: &str, rate: f64) -> Option<(f64, f64)> {
-        let e = self.charts.get(sha)?.iter().find(|e| e.offer.rate == rate)?;
-        Some((e.offer.notes, e.offer.length))
+        self.slot(sha, rate).map(|e| (e.offer.notes, e.offer.length))
     }
 
     pub fn contains(&self, sha: &str) -> bool {
@@ -851,6 +1058,21 @@ impl FeatStore {
     pub fn is_empty(&self) -> bool {
         self.charts.is_empty()
     }
+}
+
+impl Slot {
+    fn entry(&self) -> Option<Entry> {
+        unpack(&self.pack.read()?)
+    }
+
+    fn live(&self, version: i64) -> bool {
+        self.feats.is_some() && self.offer.static_ok(version)
+    }
+}
+
+/// Every core but two (~0.4 s on one thread for 25k charts).
+fn score_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |x| x.get()).saturating_sub(2).max(1)
 }
 
 /// Python's round(x, 2): correctly rounded on the exact binary value, as Rust's formatting.
@@ -874,6 +1096,23 @@ fn nearer(a: (f64, f64), other: (f64, f64), target: f64) -> bool {
     off(a.0) < off(other.0) || (off(a.0) == off(other.0) && a.1 > other.1)
 }
 
+/// How a scoring reads the slots' prepared values: `kept`, `fits`: they are of its picked skills and its fit.
+struct Picks<'a> {
+    picked: &'a Picked,
+    kept: bool,
+    fits: bool,
+    trees: &'a [Tree],
+}
+
+impl Picks<'_> {
+    fn of<'s>(&self, s: &'s Slot) -> std::borrow::Cow<'s, Pick> {
+        match s.pick.as_ref().filter(|_| self.kept) {
+            Some(p) => std::borrow::Cow::Borrowed(p),
+            None => std::borrow::Cow::Owned(s.entry().and_then(|e| Some(self.picked.of(e.feats?.keys, &e.skill?, self.trees))).unwrap_or(Pick { strength: 0., sv: false, matched: Box::default(), leads: false })),
+        }
+    }
+}
+
 /// The request context of nps.candidates_from.
 struct Ctx {
     target: f64, // the tab's accuracy target (session.acc_target)
@@ -881,7 +1120,6 @@ struct Ctx {
     warm: bool,
     skills: bool,
     wants_special: [[bool; 2]; 2], // per tree: [Vibro, Mash] picked in a Skills playlist
-    sv: [Option<usize>; 2],        // per tree: the SV dimension picked in a Skills playlist
     learned: bool,                 // this chart is judged learned, in the wide SV band (`score_chart`)
     preference: bool,
     version: i64,
@@ -942,14 +1180,50 @@ fn groups() -> &'static [(&'static str, Vec<&'static str>)] {
     G.get_or_init(|| ms_calc::taxonomy::fit_groups().into_iter().filter(|g| g.0 != "technical").map(|(k, m)| (k, m.iter().map(|s| s.name()).collect())).collect())
 }
 
+/// A chart-rate's forecast before the session (`PredModel::fixed`): a new play leaves it as it is.
+#[derive(Clone)]
+pub struct Fixed {
+    weights: Box<[f64]>, // family_weights
+    slope: f64,
+    mu: f64,
+    sdm: f64,
+    sda: f64,
+    sv: f64, // personal::sv_rating
+    elasticity: f64,
+    group: u8, // PredModel::group
+}
+
+/// Vectors that are mostly zeros, as (length, one bit a value, the others).
+mod sparse {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &[f64], s: S) -> Result<S::Ok, S::Error> {
+        let mut bits = vec![0u8; v.len().div_ceil(8)];
+        let mut some = Vec::new();
+        for (i, x) in v.iter().enumerate().filter(|(_, x)| x.to_bits() != 0) {
+            bits[i / 8] |= 1 << (i % 8);
+            some.push(*x);
+        }
+        (v.len() as u32, bits, some).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+        let (n, bits, some) = <(u32, Vec<u8>, Vec<f64>)>::deserialize(d)?;
+        let mut some = some.into_iter();
+        Ok((0..n as usize).map(|i| if bits.get(i / 8).is_some_and(|b| b & (1 << (i % 8)) != 0) { some.next().unwrap_or(0.) } else { 0. }).collect())
+    }
+}
+
 /// What the predictor reads of one feature dict.
 #[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Feats {
     pub keys: i64,
     pub overall: f64,
     pub od: f64,
     pub window: f64,                   // Chart::window_shift: a mod moved the hit windows (0 on a plain chart)
     pub length: f64,
+    #[serde(with = "sparse")]
     pub sk: Vec<f64>,                  // by Consts.names, missing = 0
     pub dom: usize,                    // warmup.dominant
     pub z_tail: [f64; 5],              // ln, stam, load, chord/keys, overlap
@@ -964,6 +1238,11 @@ pub struct Feats {
 }
 
 impl Feats {
+    /// Without the vectors: what a forecast from its `Fixed` still reads.
+    pub fn lite(self) -> Feats {
+        Feats { sk: Vec::new(), geometry: None, ..self }
+    }
+
     /// Only the skills: what dominant and family_weights read of an attempt's saved features.
     pub fn skills(sk: &Value, c: &Consts) -> Feats {
         let mut out = Feats::bare(0, 0., 0., c);
@@ -1076,6 +1355,8 @@ pub struct Prediction {
     pub sdm: f64,
     pub sda: f64,
     pub sd: f64,
+    /// Half the 80 % range on ln loss (`range`, the blend's part in it once blended): the card's, and the pp chance's spread.
+    pub half: f64,
     pub acc_mid: f64,
     pub acc_lo: f64,
     pub acc_hi: f64,
@@ -1105,12 +1386,106 @@ impl Prediction {
     }
 }
 
-pub const BAND_Z: f64 = 1.2816 * 0.75; // recommend.BAND_Z
+/// `PredModel::personal_parts`: each term of the personal forecast's mean (log(1 − accuracy)), mu = their sum.
+#[derive(Clone, Debug, Default)]
+pub struct PersonalParts {
+    pub base: f64,
+    pub level: f64,
+    pub steep: f64,
+    pub far: f64,
+    pub shape: f64,
+    pub shape_raw: Vec<f64>,
+    pub shape_z: Vec<f64>,
+    pub recent: f64,
+    pub convert: f64,
+    pub affinity: f64,
+    pub affinity_support: f64,
+    pub vibro: bool,
+    pub mu: f64,
+    pub sdm: f64,
+    pub sda: f64,
+}
 
-/// The blended forecast's distance from the player's usual ln loss, × this (`PredModel::blend`). Own walk-forward audit
-/// 2026-11-23, 1,345 plays, emulated on the forecasts: 1.05 −0.0087, 1.1 −0.0134, 1.15 −0.0134, 1.2 −0.0094, 1.25 −0.0008 pp of
-/// mean |error|; vertex 1.125, flat 1.08–1.17.
-pub const BLEND_STRETCH: f64 = 1.125;
+/// The shown range holds 80 % of the results: ±BAND_Z standard deviations of a normal ln loss.
+pub const BAND_Z: f64 = 1.2816;
+
+/// Half the shown range on ln loss, for the model's own spread there `sd` and `activation` (minutes): RANGE.0 · sd^RANGE.1 ·
+/// exp(RANGE.2 · exp(−activation / RANGE.3)), and in the blend × exp(RANGE_APART · |model − per-note|) (`PredModel::blend`).
+/// The model's spread alone belongs to the model's forecast; the card shows the blend, whose misses are smaller and grow with
+/// how far its two halves stand apart and with a cold start. Own walk-forward audit (2,591 plays, plan 2026-12-23 B4): ±.96 sd
+/// held 92 % at 3.9 points wide; this holds 79 % at 2.3. Fitted on either half of the plays, the other half's interval score
+/// 1.190 → .973 and .867 → .696; what else was tried adds nothing on both halves (keymode, SV, session place, days off).
+const RANGE: [f64; 4] = [0.192, 0.36, 0.64, 10.];
+const RANGE_APART: f64 = 0.85;
+
+/// Half the shown range on ln loss, before the blend's part.
+pub fn range(sd: f64, activation: f64) -> f64 {
+    RANGE[0] * sd.max(0.).powf(RANGE[1]) * (RANGE[2] * (-activation / RANGE[3]).exp()).exp()
+}
+
+/// The card blend's weights (`PredModel::blend`): the blended ln loss = centre + w_model·(model − centre) + w_note·(per-note −
+/// centre), centre = the player's usual loss in the keymode (`Fit::centre`). Each weight is one line over keys, its values at 4K
+/// and 10K (flat outside). They live in `calib/notenet.json` (`forecast.blend_model` / `blend_note`), refitted with the net.
+/// Until 2026-12-19 both were 0.5 × 1.125 at every keymode (`BLEND_STRETCH`, own audit 2026-11-23).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlendCurve {
+    pub model: [f64; 2],
+    pub note: [f64; 2],
+}
+
+impl Default for BlendCurve {
+    fn default() -> Self {
+        BlendCurve { model: [0.5625; 2], note: [0.5625; 2] }
+    }
+}
+
+impl BlendCurve {
+    /// (w_model, w_note) at `keys`.
+    pub fn at(&self, keys: i64) -> (f64, f64) {
+        let t = ((keys as f64 - 4.) / 6.).clamp(0., 1.);
+        (self.model[0] + t * (self.model[1] - self.model[0]), self.note[0] + t * (self.note[1] - self.note[0]))
+    }
+}
+
+/// What `blend` combines, as card accuracies: the model's forecast, the per-note one (with the model's fatigue), the player's usual
+/// loss in the keymode (None: none fitted, the model's stands in) and the hittable share. Start events record them
+/// (`blend_inputs`) so the weights can be refitted on what the cards showed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlendInputs {
+    pub model: f64,
+    pub note: f64,
+    pub centre: Option<f64>,
+    pub ceiling: f64,
+}
+
+impl BlendInputs {
+    /// The scale the blend is linear on: ln(1 − unmashed accuracy of the hittable notes).
+    pub fn loss(&self, acc: f64) -> f64 {
+        (1. - unmash((acc / self.ceiling).min(1.))).max(1e-9).ln()
+    }
+
+    pub fn acc(&self, loss: f64) -> f64 {
+        self.ceiling * mash_floor(0f64.max(1f64.min(1. - (20f64.min(loss)).exp())))
+    }
+
+    /// (model − centre, per-note − centre) in loss.
+    pub fn spread(&self) -> (f64, f64) {
+        let c = self.loss(self.centre.unwrap_or(self.model));
+        (self.loss(self.model) - c, self.loss(self.note) - c)
+    }
+
+    /// The blended loss under weights `w`, minus the model's.
+    pub fn step(&self, w: (f64, f64)) -> f64 {
+        let (m, n) = self.spread();
+        w.0 * m + w.1 * n - m
+    }
+
+    /// The card's accuracy under weights `w`.
+    pub fn blended(&self, w: (f64, f64)) -> f64 {
+        self.acc(self.loss(self.model) + self.step(w))
+    }
+}
+
 
 /// A learning offer's lowest forecast (user 2026-11-22: "At least 85 %"): a picked skill with no chart at the target in a
 /// keymode offers its nearest charts instead (`Choice::learning`), and under this none.
@@ -1129,64 +1504,76 @@ pub fn mash_floor(acc: f64) -> f64 {
 }
 
 /// The model accuracy whose mash floor gives `acc` (mash_floor's inverse; a miss rate at or above the floor's ceiling stays it).
-fn unmash(acc: f64) -> f64 {
+pub fn unmash(acc: f64) -> f64 {
     let miss = (1. - acc).clamp(1e-9, MASH_MISS * 0.999);
     1. - (miss.powf(-MASH_P) - MASH_MISS.powf(-MASH_P)).powf(-1. / MASH_P)
 }
 
 impl PredModel {
-    /// `p` moved halfway towards another forecast's accuracy `acc` (the personal per-note forecast, plan 2026-11-13b S7: the
-    /// average of both beat either on the walk-forward audit), every shown accuracy moved by the same step on the model scale;
-    /// the per-note accuracy first takes the model's session fatigue.
+    /// `p` moved to the weighted blend (`BlendCurve`) of its forecast and the per-note one `acc` (plan 2026-11-13b S7: the two
+    /// together beat either on the walk-forward audit), every shown accuracy by the same step on the model scale; the per-note
+    /// accuracy first takes the model's session fatigue.
     /// A vibro chart keeps its own fit's: the per-note net reads notes hit one by one, and vibro is mashed (user 2026-11-15:
     /// Death Melody listed near the target, set at 78.4 % once blended).
-    pub fn blend(&self, p: &mut Prediction, f: &Feats, acc: f64) {
-        if self.c.vibro_chart(f) {
-            return;
+    pub fn blend(&self, p: &mut Prediction, f: &Feats, acc: f64, w: &BlendCurve) {
+        let Some(inputs) = self.blend_inputs(p, f, acc) else { return };
+        let step = inputs.step(w.at(f.keys));
+        (p.mu, p.shift) = (p.mu + step / self.shown.1, p.shift + step / self.shown.1);
+        let (mid, (m, n)) = (inputs.loss(p.acc_mid), inputs.spread());
+        let wider = (RANGE_APART * (m - n).abs()).exp();
+        p.half *= wider;
+        for v in [&mut p.acc_lo, &mut p.acc_hi] {
+            *v = inputs.acc(mid + step + wider * (inputs.loss(*v) - mid));
         }
-        let (a, bb, judged) = (self.shown.0, self.shown.1, self.judged_ln * f.z_tail[0]);
-        let y = |acc: f64| ((1. - unmash(acc)).max(1e-9).ln() - a - judged) / bb;
-        let shown = |y: f64| mash_floor(0f64.max(1f64.min(1. - (20f64.min(a + bb * y + judged)).exp())));
-        let ceiling = 1. - f.unhittable; // the per-note forecast reads the hittable notes only
-        let own = y(p.acc_mid / ceiling);
+        for v in [&mut p.acc_mid, &mut p.opening_acc] {
+            *v = inputs.acc(inputs.loss(*v) + step);
+        }
+    }
+
+    /// What `blend` combines; None on a vibro chart, which `blend` leaves alone.
+    pub fn blend_inputs(&self, p: &Prediction, f: &Feats, acc: f64) -> Option<BlendInputs> {
+        if self.c.vibro_chart(f) {
+            return None;
+        }
+        // loss of the hittable notes = a + b·y + judged over the model scale y; the per-note forecast reads the hittable notes only
+        let (a, b, judged) = (self.shown.0, self.shown.1, self.judged_ln * f.z_tail[0]);
+        let scale = BlendInputs { ceiling: 1. - f.unhittable, ..BlendInputs::default() };
         // the per-note forecast has no session fatigue of its own (own walk-forward 2026-12-12: the blend's misses grew with
         // recent played minutes, −.009 → +.063 log error, the model's alone stayed flat): it takes the model's. It has the session
         // warm-up already: given the model's too, the first five minutes came out .13 log error too low (+.017 pp |error|). A load
         // term of its own in the θ forecast (thetafc held-out songs, τ 60–1920 × onset 0–120, own and tester, 2026-12-13) found
         // nothing: best −.0012 ± .0007 pp, the fitted sign mostly warm-up.
-        let mut step = 0.5 * (y(acc) + p.fatigue - own);
-        // Two forecasts that are each right on average are, averaged, too close to the player's usual accuracy (own audit
-        // 2026-11-23: the actual ln loss moved 1.05× the model's, 0.99× the net's, 1.13–1.21× their average's).
-        if let Some(c) = self.centre.get(&f.keys) {
-            step += (BLEND_STRETCH - 1.) * (own + step - c);
-        }
-        (p.mu, p.shift) = (p.mu + step, p.shift + step);
-        for v in [&mut p.acc_mid, &mut p.acc_lo, &mut p.acc_hi, &mut p.opening_acc] {
-            *v = ceiling * shown(y(*v / ceiling) + step);
-        }
+        let note = scale.acc((1. - unmash(acc)).max(1e-9).ln() + b * p.fatigue);
+        Some(BlendInputs { model: p.acc_mid, note, centre: self.centre.get(&f.keys).map(|c| scale.acc(a + b * c + judged)), ..scale })
     }
 
     /// score_into for one chart: None (nothing rateable) or (best (rate, value), proposal (quality, rate, group),
     /// the best rate's prediction, whether the best is a learning offer: under the target at every rate of the range).
     #[allow(clippy::type_complexity)]
-    fn score_chart(&self, ctx: &Ctx, sel: &[Selection], entries: &[Entry], key: &str, bid: Option<i64>, session: &PredSession)
+    fn score_chart(&self, ctx: &Ctx, picks: &Picks<'_>, entries: &[Slot], key: &str, bid: Option<i64>, session: &PredSession)
                    -> Res<Option<(Option<(f64, f64)>, Option<(f64, f64, &'static str)>, Option<Prediction>, bool)>> {
         let paced = Ctx { rates: self.vibro_rates(entries, ctx.rates), ..*ctx };
         let ctx = &paced;
-        let mut rated: Vec<(&Offer, &Feats, Prediction, Option<f64>)> = Vec::new();
-        let mut learned = false;
+        let mut rated: Vec<(&Offer, u8, Prediction, Option<f64>)> = Vec::new();
+        let (mut learned, mut keys) = (false, 4);
         for e in entries {
-            let (Some(feats), Some(skill)) = (&e.feats, &e.skill) else { continue };
+            let Some(feats) = &e.feats else { continue };
             if !e.offer.static_ok(ctx.version) || !(ctx.rates.0 - 1e-6..=ctx.rates.1 + 1e-6).contains(&e.offer.rate) {
                 continue;
             }
-            let s = if ctx.skills { Some(skill.strength(&sel[usize::from(feats.keys != 4)])) } else { None };
-            if ctx.skills && s == Some(0.) {
+            let pick = ctx.skills.then(|| picks.of(e));
+            let s = pick.as_ref().map(|p| p.strength);
+            if s == Some(0.) {
                 continue;
             }
-            let p = self.predict(feats, key, bid, e.offer.rate, session)?;
-            learned |= ctx.sv[crate::skills::tree_index(feats.keys)].is_some_and(|i| skill.counts(i, crate::skills::cut()));
-            rated.push((&e.offer, feats, p, s));
+            let fixed = match e.fixed.as_ref().filter(|_| picks.fits) {
+                Some(x) => std::borrow::Cow::Borrowed(x),
+                None => std::borrow::Cow::Owned(self.fixed(&e.entry().and_then(|e| e.feats).ok_or_else(|| err("a stored rate is unreadable"))?, key, bid, e.offer.rate)),
+            };
+            let p = self.predict_fixed(feats, &fixed, key, bid, e.offer.rate, session)?;
+            learned |= pick.is_some_and(|p| p.sv);
+            keys = feats.keys;
+            rated.push((&e.offer, fixed.group, p, s));
         }
         if rated.is_empty() {
             return Ok(None);
@@ -1213,7 +1600,7 @@ impl PredModel {
                 a = i;
             }
         }
-        let (o, f, e, sa) = (rated[a].0, rated[a].1, &rated[a].2, rated[a].3);
+        let (o, group, e, sa) = (rated[a].0, rated[a].1, &rated[a].2, rated[a].3);
         let r = o.rate;
         let mut slope = e.slope;
         if rated.len() > 1 {
@@ -1258,14 +1645,14 @@ impl PredModel {
         if !has(proposal) && (!eligible_a || (e.acc_mid - target).abs() > ACC_TOL || anchor_missed.is_some()) {
             let nps = if ctx.skills { o.nps } else { o.nps * proposal / r };
             if let Some(q) = ctx.value(o, sa, nps, e, target, proposal, target) {
-                prop = Some((q, proposal, groups()[self.group(f)].0));
+                prop = Some((q, proposal, groups()[usize::from(group)].0));
             }
         }
         // The band only says which rates may be offered; the one offered is the closest to the target (user 2026-11-05: 0.82×
         // at 94.9 % for a 96 % target, because the denser rate scored higher anywhere in the band). Value breaks ties.
         let mut best: Option<(usize, f64)> = None;
         for (i, &(o, _, ref e, s)) in rated.iter().enumerate() {
-            if missed(o.rate).is_some() || !ctx.eligible(e) || o.special().is_some_and(|i| !(ctx.skills && ctx.wants_special[crate::skills::tree_index(f.keys)][i])) {
+            if missed(o.rate).is_some() || !ctx.eligible(e) || o.special.is_some_and(|i| !(ctx.skills && ctx.wants_special[crate::skills::tree_index(keys)][i])) {
                 continue;
             }
             if let Some(v) = ctx.value(o, s, o.nps, e, e.acc_mid, o.rate, target) {
@@ -1281,7 +1668,7 @@ impl PredModel {
         if best.is_none() && ctx.skills {
             let low = ctx.band().0 - 0.1 * ctx.err();
             for (i, &(o, _, ref e, s)) in rated.iter().enumerate() {
-                if missed(o.rate).is_some() || !(LEARN_FLOOR..low).contains(&e.acc_mid) || o.special().is_some_and(|i| !ctx.wants_special[crate::skills::tree_index(f.keys)][i]) {
+                if missed(o.rate).is_some() || !(LEARN_FLOOR..low).contains(&e.acc_mid) || o.special.is_some_and(|i| !ctx.wants_special[crate::skills::tree_index(keys)][i]) {
                     continue;
                 }
                 if let Some(v) = ctx.value(o, s, o.nps, e, e.acc_mid, o.rate, target) {
@@ -1393,8 +1780,12 @@ impl PredModel {
     /// The deficit (ln) of the next play of a chart not yet learned (`personal::Reading`): 0 on a chart read before its first
     /// known play.
     pub fn unread_deficit(&self, f: &Feats, chart: &str, s: &PredSession) -> f64 {
+        self.unread(f.keys, crate::personal::sv_rating(f, &self.c), chart, s)
+    }
+
+    fn unread(&self, keys: i64, sv: f64, chart: &str, s: &PredSession) -> f64 {
         let reads = self.plays.get(chart).map_or(0., |r| r.weight) + s.charts.get(chart).map_or(0., |c| c.reads);
-        if reads.is_infinite() { 0. } else { self.reading.deficit(f.keys, crate::personal::sv_rating(f, &self.c), reads) }
+        if reads.is_infinite() { 0. } else { self.reading.deficit(keys, sv, reads) }
     }
 
     pub fn chart_affinity(&self, chart: &str, rate: f64, k: i64) -> (f64, f64) {
@@ -1424,6 +1815,12 @@ impl PredModel {
     }
 
     /// Personal.level_of, `recent_offset`: the terms of `personal` around the shape.
+    /// The chart's distance from the player's level in the keymode, ln(overall) − level (what `gap_parts` reads, before its
+    /// clamp to the knots); None without a level.
+    pub fn gap_of(&self, f: &Feats) -> Option<f64> {
+        self.levels.get(&f.keys).map(|l| f.overall.max(0.05).ln() - l)
+    }
+
     pub fn level_of(&self, k: i64) -> f64 {
         self.level.get(&k).map_or(self.glob + 0.3, |l| l.0)
     }
@@ -1438,40 +1835,48 @@ impl PredModel {
 
     /// Personal.predict → (mu, model sd, attempt sd)
     pub fn personal(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64) -> (f64, f64, f64) {
+        let p = self.personal_parts(f, chart, b, rate);
+        (p.mu, p.sdm, p.sda)
+    }
+
+    /// `personal` term by term (the audit's shape trace reads these; one owner, so the trace can't drift from the forecast).
+    pub fn personal_parts(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64) -> PersonalParts {
         if let Some(v) = self.vibro.as_ref().filter(|_| self.c.vibro_chart(f)) {
-            return v.personal(f, chart, b, rate);
+            return PersonalParts { vibro: true, ..v.personal_parts(f, chart, b, rate) };
         }
         let k = f.keys;
         let (base, n_mb) = self.base_of(f, b, rate, self.levels.get(&k).copied());
         let (l, lv, sd) = self.level.get(&k).copied().unwrap_or((self.glob + 0.3, 0.25, self.sd_all));
+        let mut parts = PersonalParts { base, level: l, ..PersonalParts::default() };
         let mut mu = l + base;
         if let Some(&(centre, steep)) = self.steep.get(&k) {
-            mu += steep * (f.overall.max(0.05).ln() - centre);
+            parts.steep = steep * (f.overall.max(0.05).ln() - centre);
+            mu += parts.steep;
         }
         if let Some(&(centre, far)) = self.far.get(&k).filter(|_| f.shape.is_finite()) {
-            mu += far * (f.shape - centre);
+            parts.far = far * (f.shape - centre);
+            mu += parts.far;
         }
         if let Some((zm, zs, beta)) = self.shape.get(&k) {
             let z = self.zvec(f, mu);
-            let mut dot = 0.;
-            for i in 0..z.len() {
-                dot += (z[i] - zm[i]) / zs[i] * beta[i];
-            }
-            mu += dot;
+            parts.shape_z = (0..z.len()).map(|i| (z[i] - zm[i]) / zs[i]).collect();
+            parts.shape_raw = z;
+            parts.shape = parts.shape_z.iter().zip(beta).map(|(z, b)| z * b).sum();
+            mu += parts.shape;
         }
-        if let Some((rm, rs, beta)) = self.recent.get(&k) {
-            let shares: Vec<f64> = self.c.recent_idx.iter().map(|&i| f.sk[i]).collect();
-            let hinge = (shares[shares.len() - 1] - 0.7).max(0.);
-            let mut dot = 0.;
-            for (i, v) in shares.iter().chain(std::iter::once(&hinge)).enumerate() {
-                dot += (v - rm[i]) / rs[i] * beta[i];
-            }
-            mu += dot;
+        if self.recent.contains_key(&k) {
+            parts.recent = self.recent_offset(f);
+            mu += parts.recent;
+        }
+        if let Some(&(share, step)) = self.convert.get(&k) {
+            parts.convert = step * (f64::from(u8::from(self.converts.contains(chart))) - share);
+            mu += parts.convert;
         }
         let (a, n_c) = self.chart_affinity(chart, rate, k);
+        (parts.affinity, parts.affinity_support) = (a, n_c);
         mu += a;
         let var = lv + self.pop.tau2 * self.pop.kappa / (n_mb + self.pop.kappa) + self.tau2_c * self.kap_c / (n_c + self.kap_c);
-        (mu, var.sqrt(), sd)
+        PersonalParts { mu, sdm: var.sqrt(), sda: sd, ..parts }
     }
 
 
@@ -1488,6 +1893,10 @@ impl PredModel {
 
     /// Personal.rate_loss
     pub fn rate_loss(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64, loss: f64, weights: &[f64]) -> f64 {
+        self.lost(f, chart, b, rate, loss, self.slopes.elasticity(f, weights))
+    }
+
+    fn lost(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64, loss: f64, elasticity: f64) -> f64 {
         if loss <= 0. {
             return 0.;
         }
@@ -1495,7 +1904,6 @@ impl PredModel {
         let slope = self.pop.slope(k);
         let curve = self.pop.curve(k);
         let knee = self.pop.knee.ln();
-        let elasticity = self.slopes.elasticity(f, weights);
         let old = f.overall.max(0.05).ln();
         let new = (f.overall * (elasticity * loss).exp()).max(0.05).ln();
         let mut shift = slope * (new - old) + curve * ((new - knee).max(0.).powi(2) - (old - knee).max(0.).powi(2));
@@ -1537,14 +1945,26 @@ impl PredModel {
     }
 
     pub fn predict(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64, s: &PredSession) -> Res<Prediction> {
-        let k = f.keys;
+        self.predict_fixed(f, &self.fixed(f, chart, b, rate), chart, b, rate, s)
+    }
+
+    /// The part of `predict` that no play changes until the next fit.
+    pub fn fixed(&self, f: &Feats, chart: &str, b: Option<i64>, rate: f64) -> Fixed {
         let weights = self.family_weights(f);
         let slope = self.rate_response(f, chart, b, rate, &weights);
-        let (mut mu, sdm, sda) = self.personal(f, chart, b, rate);
+        let (mu, sdm, sda) = self.personal(f, chart, b, rate);
         // the measured factor is on the whole spread (`hypot(sda, sdm)`); the chart's own swing is the attempt part, so sda takes it
         let x = spread_factor(f);
         let sda = ((x * x - 1.) * (sda * sda + sdm * sdm) + sda * sda).sqrt();
-        let unread = self.unread_deficit(f, chart, s);
+        Fixed { slope, mu, sdm, sda, sv: crate::personal::sv_rating(f, &self.c), elasticity: self.slopes.elasticity(f, &weights), group: self.group(f) as u8, weights: weights.into() }
+    }
+
+    /// The forecast of a chart-rate at the session's state. Of `f` only the numbers `Feats::lite` keeps are read.
+    pub fn predict_fixed(&self, f: &Feats, fixed: &Fixed, chart: &str, b: Option<i64>, rate: f64, s: &PredSession) -> Res<Prediction> {
+        let k = f.keys;
+        let (weights, slope, sdm, sda) = (&fixed.weights[..], fixed.slope, fixed.sdm, fixed.sda);
+        let mut mu = fixed.mu;
+        let unread = self.unread(f.keys, fixed.sv, chart, s);
         let base_mu = mu;
         let mode = self.mode(k);
         let st = s.by_keys.get(&k).ok_or_else(|| err(&format!("predictor session lacks {k}K")))?;
@@ -1565,7 +1985,7 @@ impl PredModel {
                         loss += w * st.penalty[i];
                     }
                 }
-                self.rate_loss(f, chart, b, rate, loss * mean + session, &weights)
+                self.lost(f, chart, b, rate, loss * mean + session, fixed.elasticity)
             } else {
                 st.penalty[dominant()] * mean + session
             }
@@ -1592,6 +2012,7 @@ impl PredModel {
         } else {
             weights.iter().zip(&st.activation).filter(|(w, _)| **w != 0.).map(|(w, v)| w * v).sum()
         };
+        let half = range(bb * spread, activation);
         Ok(Prediction {
             mu,
             base_mu,
@@ -1602,8 +2023,9 @@ impl PredModel {
             sda,
             sd: (sda * sda + sdm * sdm).sqrt(),
             acc_mid: shown(mu),
-            acc_lo: shown(mu + BAND_Z * spread),
-            acc_hi: shown(mu - BAND_Z * spread),
+            half,
+            acc_lo: shown(mu + half / bb),
+            acc_hi: shown(mu - half / bb),
             opening_acc: shown(mu + 0f64.max(opening - cold)),
             activation,
             warmth: if s.warm { 10. } else { st.warmth },
@@ -1667,7 +2089,7 @@ mod model_tests {
     fn model(pop: Pop) -> PredModel {
         let c = Arc::new(Consts::standard());
         PredModel { c, pop: Arc::new(Pop { tau2: 0.1, kappa: 3., knee: 4., ..pop }), levels: HashMap::default(), level: [(7, (-3., 0.01, 0.2))].into_iter().collect(), glob: -3., sd_all: 0.2,
-                    shape: HashMap::default(), steep: HashMap::default(), far: HashMap::default(), centre: HashMap::default(), recent: HashMap::default(), aff: [("known".to_string(), (-0.6, 10.))].into_iter().collect(), rate_aff: HashMap::default(),
+                    shape: HashMap::default(), steep: HashMap::default(), far: HashMap::default(), centre: HashMap::default(), recent: HashMap::default(), convert: HashMap::default(), converts: Arc::default(), aff: [("known".to_string(), (-0.6, 10.))].into_iter().collect(), rate_aff: HashMap::default(),
                     rate_support: [("known".to_string(), (1., 1.))].into_iter().collect(), rate_bandwidth: ByKeys { map: [(0, 0.18), (7, 0.12)].into_iter().collect() }, tau2_c: 0.12, kap_c: 2.,
                     shown: (0.75f64.ln(), 1.), judged_ln: 0., retry: 0., reading: Default::default(), plays: HashMap::default(), sd_att: [(7, 0.2)].into_iter().collect(), slopes: Arc::new(Slopes::default()), modes: ByKeys::default(), fallback: Mode::default(), vibro: None, vibro_pace: None }
     }
@@ -1711,29 +2133,38 @@ mod model_tests {
         assert!(m.personal(&vibro, "known", None, 1.).0 < m.personal(&plain, "known", None, 1.).0 - 1.);
         // the per-note forecast leaves a vibro chart alone
         let mut p = Prediction { acc_mid: 0.96, ..Prediction::default() };
-        m.blend(&mut p, &vibro, 0.7);
+        m.blend(&mut p, &vibro, 0.7, &BlendCurve::default());
         assert_eq!(p.acc_mid, 0.96);
     }
 
-    /// Own audit 2026-11-23: the plain average of the model's and the net's forecast sat too close to the player's usual accuracy.
+    /// Own audit 2026-11-23: the plain average of the model's and the net's forecast sat too close to the player's usual accuracy;
+    /// weights 0.5 × 1.125 around the centre (the 2026-11-23 to 2026-12-19 rule) land 1.125× the average's distance from it.
     #[test]
     fn the_blend_lands_past_the_average_on_the_far_side_of_the_players_usual_loss() {
         let mut m = model(Pop::default());
         let f = plain(&m);
         let (a, bb) = m.shown;
         let y = |acc: f64| ((1. - acc).ln() - a) / bb;
-        let blended = |m: &PredModel| {
+        let blended = |m: &PredModel, w: &BlendCurve| {
             let mut p = Prediction { acc_mid: 0.93, mu: y(0.93), ..Prediction::default() };
-            m.blend(&mut p, &f, 0.91);
+            m.blend(&mut p, &f, 0.91, w);
             p
         };
-        let average = blended(&m); // no centre: the plain average
+        let average = blended(&m, &BlendCurve { model: [0.5; 2], note: [0.5; 2] }); // no centre: around the model's own
         assert!((y(average.acc_mid) - 0.5 * (y(0.93) + y(0.91))).abs() < 0.02, "{}", average.acc_mid);
         m.centre.insert(f.keys, y(0.96));
-        let stretched = blended(&m);
+        let stretched = blended(&m, &BlendCurve::default());
         let ratio = (y(stretched.acc_mid) - y(0.96)) / (y(average.acc_mid) - y(0.96));
-        assert!((ratio - BLEND_STRETCH).abs() < 0.02 && stretched.acc_mid < average.acc_mid, "{ratio} {} {}", stretched.acc_mid, average.acc_mid);
+        assert!((ratio - 1.125).abs() < 0.02 && stretched.acc_mid < average.acc_mid, "{ratio} {} {}", stretched.acc_mid, average.acc_mid);
         assert!(((stretched.mu - average.mu) - (y(stretched.acc_mid) - y(average.acc_mid))).abs() < 0.01); // the model scale moves by the same step
+        // the recorded inputs give the card's accuracy back
+        let p = Prediction { acc_mid: 0.93, mu: y(0.93), ..Prediction::default() };
+        let inputs = m.blend_inputs(&p, &f, 0.91).unwrap();
+        assert!((inputs.blended(BlendCurve::default().at(f.keys)) - stretched.acc_mid).abs() < 1e-9);
+        // a curve over keys: its ends at 4K and 10K, flat past them
+        let w = BlendCurve { model: [0.4, 0.7], note: [0.6, 0.3] };
+        assert_eq!((w.at(1), w.at(4), w.at(10), w.at(18)), ((0.4, 0.6), (0.4, 0.6), (0.7, 0.3), (0.7, 0.3)));
+        assert!((w.at(7).0 - 0.55).abs() < 1e-12);
     }
 
     #[test]
@@ -1941,7 +2372,7 @@ mod model_tests {
         let part = |c: &Consts, name: &str| c.gap_part_names.iter().position(|p| p == name).unwrap();
         let c = Consts::standard();
         let (jack_part, ln_part) = (part(&c, "jack"), part(&c, "ln"));
-        let curves = vec![(jack_part, vec![-0.4, 0., 0.2, 0.4, 0.2]), (ln_part, vec![0.2, 0., -0.2, -0.2, 0.])];
+        let curves = vec![(jack_part, vec![-0.4, -0.4, 0., 0.2, 0.4, 0.2]), (ln_part, vec![0.2, 0.2, 0., -0.2, -0.2, 0.])];
         let with = |gap: Vec<(i64, Vec<(usize, Vec<f64>)>)>, means: Vec<(i64, Vec<f64>)>| model(Pop {
             slope: ByKeys { map: [(0, 2.)].into_iter().collect() }, window: ByKeys { map: [(0, 0.)].into_iter().collect() },
             gap: ByKeys { map: gap.into_iter().collect() }, share_mean: ByKeys { map: means.into_iter().collect() }, ..Pop::default() });
@@ -1962,7 +2393,7 @@ mod model_tests {
         let chords = part(&c, "chords");
         let mut means = vec![0.; c.gap_part_names.len()];
         means[chords] = 0.5;
-        let centred = with(vec![(7, vec![(chords, vec![0.3; 5])])], vec![(7, means)]);
+        let centred = with(vec![(7, vec![(chords, vec![0.3; 6])])], vec![(7, means)]);
         let of = |share: f64| shift(&centred, &feats(7, 5., serde_json::json!({"chordstream": share}), &centred.c), at);
         assert!(of(0.5) == 0. && of(1.) > 0. && 0. > of(0.));
         // "shape" reads the note model's curve of the chart (`note_far`), centred the same way; a chart the note model did not
@@ -1972,7 +2403,7 @@ mod model_tests {
         means[shape] = -1.2;
         let mut six = vec![0.; c.gap_part_names.len()];
         six[shape] = -0.9;
-        let shaped = with(vec![(7, vec![(shape, vec![0.3; 5])])], vec![(7, means), (6, six)]);
+        let shaped = with(vec![(7, vec![(shape, vec![0.3; 6])])], vec![(7, means), (6, six)]);
         let of = |keys: i64, far: f64| shift(&shaped, &Feats { shape: far, ..feats(keys, 5., serde_json::json!({"stream": 1.}), &shaped.c) }, at);
         assert!((of(7, -0.9) - 0.09).abs() < 1e-12 && (of(7, -1.5) + 0.09).abs() < 1e-12 && of(7, -1.2) == 0., "a flat curve costs a player over the chart more");
         assert!(of(7, f64::NAN) == 0. && of(6, -0.9) == 0. && (of(6, -0.6) - 0.09).abs() < 1e-12 && (of(5, -0.9) - 0.09).abs() < 1e-12, "6K: its own mean; 5K: none stored, 7K's");
@@ -1981,7 +2412,7 @@ mod model_tests {
         let cb = part(&c, "arm");
         let mut means = vec![0.; c.gap_part_names.len()];
         means[cb] = 0.01;
-        let brushed = with(vec![(7, vec![(cb, vec![-2.; 5])])], vec![(7, means)]);
+        let brushed = with(vec![(7, vec![(cb, vec![-2.; 6])])], vec![(7, means)]);
         let of = |share: f64| shift(&brushed, &Feats { arm: share, ..feats(7, 5., serde_json::json!({"stream": 1.}), &brushed.c) }, at);
         assert!(of(0.01) == 0. && of(0.03) < 0. && of(0.) > 0.);
         let mut own = shaped;
@@ -2204,7 +2635,7 @@ mod target_tests {
     use super::*;
 
     fn ctx(target: f64, warm: bool) -> Ctx {
-        Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], sv: [None; 2], learned: false, preference: false, version: 1, nps_weight: 0. }
+        Ctx { target, rates: (MIN_RATE, MAX_RATE), warm, skills: false, wants_special: [[false; 2]; 2], learned: false, preference: false, version: 1, nps_weight: 0. }
     }
 
     /// SV practice on a learned map: half to twice the target's misses (96 % → 92–98 %); others keep the narrow band.
@@ -2223,8 +2654,7 @@ mod target_tests {
 
     #[test]
     fn density_counts_by_the_keymodes_warm_up_not_the_family_just_played() {
-        let offer = Offer { rate: 1., notes: 2000., length: 150_000., version: None, nps: 16., play_span: Some(150.), drill: 0.,
-                            family: String::new(), description: String::new(), shapeless: false };
+        let offer = Offer { rate: 1., notes: 2000., length: 150_000., version: None, nps: 16., play_span: Some(150.), drill: 0., special: None };
         let value = |activation: f64, warmth: f64| {
             let p = Prediction { acc_mid: 0.96, sdm: 0.4, activation, warmth, ..prediction(0.96, 0.96) };
             ctx(0.96, false).value(&offer, None, 16., &p, 0.96, 1., 0.96).unwrap()
@@ -2255,17 +2685,16 @@ mod target_tests {
 
     #[test]
     fn lazer_rates_half_to_double_are_offerable() {
-        let offer = |rate| Offer { rate, notes: 500., length: 60000., version: Some(1), nps: 8., play_span: None, drill: 0., family: String::new(), description: String::new(), shapeless: false };
+        let offer = |rate| Offer { rate, notes: 500., length: 60000., version: Some(1), nps: 8., play_span: None, drill: 0., special: None };
         assert!([0.5, 0.55, 1.8, 2.0].iter().all(|&r| offer(r).static_ok(1)));
         assert!(!offer(0.45).static_ok(1) && !offer(2.05).static_ok(1));
     }
 
     #[test]
     fn charts_led_by_vibro_or_mash_are_special() {
-        let offer = |d: &str, shapeless| Offer { rate: 1., notes: 500., length: 60000., version: Some(1), nps: 8., play_span: None, drill: 0., family: String::new(), description: d.into(), shapeless };
-        let led = |d: &str| offer(d, false).special();
+        let led = |d: &str| special(d, false);
         assert_eq!((led("Vibro"), led("Mash / Stream"), led("Chordjack / Mash"), led("")), (Some(0), Some(1), None, None));
-        assert_eq!(offer("Jumptrill Stamina / Chordjack", true).special(), Some(1), "shapeless: Mash whatever leads");
+        assert_eq!(special("Jumptrill Stamina / Chordjack", true), Some(1), "shapeless: Mash whatever leads");
         let shapes = |s: [f64; 2]| {
             let mut f = Dict::new();
             f.set("shapes", Val::floats(&s));

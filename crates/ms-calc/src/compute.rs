@@ -174,6 +174,7 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
     if shared.mix_lift.is_none() {
         shared.mix_lift = Some(runs.iter().map(|r| r.mix).sum::<f64>() / runs.len() as f64);
     }
+    let bracket_back = runs.iter().map(|r| r.bracket_back).sum::<f64>() / runs.len() as f64;
     let (mut total, mut parts) = sides(runs);
     crate::tick::lap("merge runs");
 
@@ -318,7 +319,7 @@ pub fn compute_inner(chart: &Chart, rate: f64, sv: bool, shared: &mut Shared, pr
 
     parts = changed;
     let quad: &[f64] = shared.quadstream.as_ref().map_or(&[], |q| &q.0);
-    let densities = skills::slice(&mut series, &parts, &total, &skills::Evidence { own: &own, quad, shift: shared.gestures.as_ref().map_or(&[][..], |g| &g.series[crate::gestures::s::VIBRO_SHIFT]), interleaved: interleaved(chart, &g.rows) }, keys, overall, k);
+    let densities = skills::slice(&mut series, &parts, &total, &skills::Evidence { own: &own, quad, shift: shared.gestures.as_ref().map_or(&[][..], |g| &g.series[crate::gestures::s::VIBRO_SHIFT]), interleaved: interleaved(chart, &g.rows) * bracket_back }, keys, overall, k);
     crate::tick::lap("slice");
     series_dict_scores(&mut sc, &series, &judged, keys, prm, &mut rated, Some(&model::VECTOR_SKILLS));
     crate::tick::lap("series ratings 1");

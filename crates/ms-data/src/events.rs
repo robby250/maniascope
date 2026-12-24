@@ -1,5 +1,5 @@
 //! Reading the event log the way sessions need it: exposures of the last two weeks, exact chart identities.
-use crate::store::{acc_lazer, parse_stats, tracked_events, Db, Event, Result};
+use crate::store::{acc_lazer, parse_stats, tracked_events, tracked_events_after, Db, Event, Result};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -62,18 +62,73 @@ fn exposures(db: &Db, start: f64, until: f64) -> Result<Vec<Event>> {
 
 /// Events since `since`, plus the older exposures back to two weeks, with `beatmap` resolved to the exact chart.
 pub fn load_events(db: &Db, since: f64) -> Result<Vec<Arc<Event>>> {
+    load_events_until(db, since, None)
+}
+
+/// `load_events` before `until` only (exclusive): the walk-forward audit's session at a start reads nothing later, and loading
+/// every later event per start (their full start payloads) was a quarter of its time (2026-12-22 profile).
+pub fn load_events_until(db: &Db, since: f64, until: Option<f64>) -> Result<Vec<Arc<Event>>> {
     let hour = (since / 3600.).floor() * 3600.;
     let mut events = exposures(db, hour - (EXPOSURE_S - HISTORY_S), hour)?;
     events.extend(exposures(db, hour, since)?);
-    events.extend(tracked_events(db, since, &[], None, None)?);
+    events.extend(tracked_events(db, since, &[], until, None)?);
     resolve(db, &mut events)?;
-    // A start stores the chart's whole analysis; a session only ever reads its sk, and 14 days of it is tens of MB.
-    for e in &mut events {
+    trim(&mut events);
+    Ok(events.into_iter().map(Arc::new).collect())
+}
+
+/// A start stores the chart's whole analysis; a session only ever reads its sk, and 14 days of it is tens of MB.
+fn trim(events: &mut [Event]) {
+    for e in events {
         if let Some(f) = e.info.get_mut("features").filter(|f| f.is_object()) {
             *f = json!({"sk": f.get("sk").cloned().unwrap_or(Value::Null)});
         }
     }
-    Ok(events.into_iter().map(Arc::new).collect())
+}
+
+/// `load_events` for a live app, call after call: a stored event never changes, so only the rows since the last call are read
+/// (a play writes 4–5 events, and reading 14 days again after each was .26 s apiece, 1.2 s of a list: G835LX 2026-12-23).
+#[derive(Default)]
+pub struct Recent {
+    events: Vec<Event>, // unresolved: charts installed since may name them better
+    last: i64,          // the newest row read; 0: nothing yet
+    since: f64,
+    pauses: Vec<(f64, Option<f64>)>, // a pause can cover events that were read before it
+}
+
+impl Recent {
+    pub fn load(&mut self, db: &Db, since: f64) -> Result<Vec<Arc<Event>>> {
+        let pauses: Vec<(f64, Option<f64>)> = db.prepare_cached("SELECT start,end FROM tracking_pauses ORDER BY start")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
+        let newest: i64 = db.query_row("SELECT COALESCE(MAX(id),0) FROM events", [], |r| r.get(0))?;
+        if pauses != self.pauses || since < self.since || newest < self.last {
+            *self = Recent::default();
+        }
+        let oldest = (since / 3600.).floor() * 3600. - (EXPOSURE_S - HISTORY_S);
+        let mut fresh = if self.last == 0 { exposures(db, oldest, since)? } else { Vec::new() };
+        if newest > self.last {
+            fresh.extend(tracked_events_after(db, self.last, if self.last == 0 { since } else { oldest }, &[], None, None)?);
+            fresh.retain(|e| e.id <= newest); // a row another connection wrote meanwhile is the next call's
+        }
+        trim(&mut fresh);
+        self.events.retain(|e| e.t >= oldest);
+        // what has left the window of full events keeps what an exposure is read for
+        let left = |e: &mut Event| {
+            let exposure = EXPOSURE_KINDS.contains(&e.kind.as_str());
+            if let Some(o) = e.info.as_object_mut().filter(|_| exposure) {
+                o.retain(|k, v| EXPOSURE_FIELDS.contains(&k.as_str()) && !v.is_null());
+            }
+            exposure
+        };
+        let before = self.since;
+        self.events.retain_mut(|e| !(before..since).contains(&e.t) || left(e));
+        fresh.retain_mut(|e| e.t >= since || left(e));
+        self.events.extend(fresh);
+        self.events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.id.cmp(&b.id)));
+        (self.last, self.since, self.pauses) = (newest, since, pauses);
+        let mut events = self.events.clone();
+        resolve(db, &mut events)?;
+        Ok(events.into_iter().map(Arc::new).collect())
+    }
 }
 
 /// Events from `since` on, no older exposures.
@@ -149,6 +204,46 @@ fn resolve(db: &Db, events: &mut [Event]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The events a live app holds are the ones a full read gives, whatever was written, paused or left the window in between.
+    #[test]
+    fn recent_events_are_a_full_reads() {
+        use crate::store::{connect, log_event, set_tracking};
+        let same = |db: &Db, r: &mut Recent, since: f64| {
+            let of = |v: Vec<Arc<Event>>| v.iter().map(|e| (e.id, e.t, e.kind.clone(), e.beatmap.clone(), e.info.clone())).collect::<Vec<_>>();
+            let (a, b) = (of(r.load(db, since).unwrap()), of(load_events(db, since).unwrap()));
+            assert_eq!(a, b, "since {since}");
+            a.len()
+        };
+        let db = connect(std::path::Path::new(":memory:")).unwrap();
+        let (t0, hour) = (100. * 86400., 3600.);
+        let mut r = Recent::default();
+        assert_eq!(same(&db, &mut r, t0), 0);
+        let write = |i: usize, t: f64| {
+            let sha = format!("{:064x}", i % 7);
+            let offer = log_event(&db, "offer", None, Some(t), &json!({"sha": sha, "rate": 1.1, "mode": "nps", "note": "x"})).unwrap();
+            let start = log_event(&db, "start", Some("12"), Some(t + 1.), &json!({"sha": sha, "md5": if i % 2 == 0 { json!("a".repeat(32)) } else { Value::Null }, "offer_id": offer, "length": 90.5, "features": {"sk": {"jack": 1.5}, "big": [1, 2]}})).unwrap();
+            log_event(&db, "finish", None, Some(t + 90.), &json!({"start_id": start, "y": -3.})).unwrap();
+            log_event(&db, "pp_result", None, Some(t + 91.), &json!({"start_id": start})).unwrap();
+        };
+        for i in 0..60 {
+            write(i, t0 + i as f64 * 7. * hour);
+            let since = t0 + i as f64 * 7. * hour - HISTORY_S;
+            assert!(same(&db, &mut r, since) > 0);
+            same(&db, &mut r, since + 60.);
+        }
+        let now = t0 + 60. * 7. * hour;
+        write(3, now - 20. * hour); // recovered: a new row of an old time
+        same(&db, &mut r, now - HISTORY_S);
+        db.execute("INSERT INTO installed(sha256, md5, keys) VALUES (?, 'named', 7)", [format!("{:064x}", 1)]).unwrap();
+        same(&db, &mut r, now - HISTORY_S);
+        set_tracking(&db, false, Some(now - 30. * hour), None).unwrap();
+        let paused = same(&db, &mut r, now - HISTORY_S);
+        set_tracking(&db, true, Some(now - 10. * hour), None).unwrap();
+        write(4, now);
+        assert!(same(&db, &mut r, now - HISTORY_S) > paused);
+        same(&db, &mut r, now - HISTORY_S - 7200.); // the clock went back
+    }
 
     #[test]
     fn identities() {

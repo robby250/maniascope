@@ -17,15 +17,8 @@ pub struct Choice {
     pub convert: bool, // a keymode convert, imported or not
     pub source_web: bool, // a convert of a website chart
     pub playcount: f64,
-    pub family: String,
-    pub description: String,
-    pub group: String, // nps.group
-    pub nps: f64,
-    pub length: f64, // play span at this rate, s
-    pub profile: Vec<f64>,
+    pub facts: Arc<Metadata>, // what no play changes: made once a fit and a selection (`predict::Slot::facts`), read as the choice's own
     pub acc_mid: f64,
-    pub matched: Vec<String>, // included Skills the chart matches, for the how-often sliders
-    pub practice: String,     // skill_practice.describe_match, Skills lists only
     pub pred: Prediction,
     pub generated_at: f64,
     /// Under the target at every rate of the range, offered at the nearest (predict::LEARN_FLOOR): a choice only while its
@@ -34,8 +27,21 @@ pub struct Choice {
     pub target: f64, // the chart's own accuracy target, model units (`Targets::for_chart`)
 }
 
+impl std::ops::Deref for Choice {
+    type Target = Metadata;
+
+    fn deref(&self) -> &Metadata {
+        &self.facts
+    }
+}
+
 /// Charts a learning slot keeps (`Choices::learners`): enough for a session's turns of one skill in one keymode.
 pub const LEARN_POOL: usize = 20;
+
+/// A choice's (keymode, leading picked skill).
+fn slot(c: &Choice) -> (i64, &str) {
+    (c.keys, c.matched.first().map_or("", String::as_str))
+}
 
 pub const REAL: u8 = 0;
 pub const WEB: u8 = 1;
@@ -73,9 +79,10 @@ pub struct Proposal {
 
 /// One request's scored charts (the Builder's memo across its passes): per catalogue chart, unscored or
 /// (choice, proposal). The Builder drops a chart whose analyses change.
+#[derive(Clone)]
 pub struct Choices {
-    order: Vec<String>,
-    at: HashMap<String, usize>,
+    order: Arc<Vec<String>>,
+    at: Arc<HashMap<String, usize>>,
     pub slots: Vec<Option<(Option<Arc<Choice>>, Option<Proposal>)>>,
     forecast: Arc<Forecast>,
 }
@@ -95,9 +102,14 @@ impl Choices {
 
     /// The catalogue's charts in order, and the request's accuracy_forecast provenance.
     pub fn new(order: Vec<String>, forecast: Forecast) -> Self {
-        let at = order.iter().enumerate().map(|(i, s)| (s.clone(), i)).collect();
+        let at = Arc::new(order.iter().enumerate().map(|(i, s)| (s.clone(), i)).collect());
         let slots = vec![None; order.len()];
-        Choices { order, at, slots, forecast: Arc::new(forecast) }
+        Choices { order: Arc::new(order), at, slots, forecast: Arc::new(forecast) }
+    }
+
+    /// The same catalogue, nothing scored.
+    pub fn unscored_copy(&self) -> Choices {
+        Choices { order: self.order.clone(), at: self.at.clone(), slots: vec![None; self.order.len()], forecast: self.forecast.clone() }
     }
 
     /// Charts not scored yet, in catalogue order.
@@ -163,10 +175,8 @@ impl Choices {
     /// `deal` gives such a slot its slider's turns). A skill with LEARN_POOL charts at the target has none.
     // ponytail: a slot counts every scored chart at the target, a website one too while its slider is at 0; split by stream if that shows.
     fn learners(&self) -> HashSet<&str> {
-        fn slot(c: &Choice) -> (i64, &str) {
-            (c.keys, c.matched.first().map_or("", String::as_str))
-        }
-        let choices = || self.slots.iter().filter_map(|s| s.as_ref()?.0.as_deref());
+        let led = self.led();
+        let choices = || self.slots.iter().filter_map(|s| s.as_ref()?.0.as_deref()).filter(|c| c.leads || !led.contains(&slot(c)));
         let mut filled: HashMap<(i64, &str), usize> = HashMap::default();
         choices().filter(|c| !c.learning).for_each(|c| *filled.entry(slot(c)).or_default() += 1);
         let mut pools: HashMap<(i64, &str), Vec<&Choice>> = HashMap::default();
@@ -177,11 +187,21 @@ impl Choices {
         }).collect()
     }
 
+    /// The slots (keymode, leading picked skill) with LEARN_POOL charts at the target that lead with the skill: those list
+    /// only such charts (user 2026-12-20: Jumpstream maps with Chordjack second, inside `skills::LISTED`, filled a 4K
+    /// Chordjack list). A thinner slot keeps its charts near the lead.
+    fn led(&self) -> HashSet<(i64, &str)> {
+        let mut n: HashMap<(i64, &str), usize> = HashMap::default();
+        self.slots.iter().filter_map(|s| s.as_ref()?.0.as_deref()).filter(|c| c.leads && !c.learning).for_each(|c| *n.entry(slot(c)).or_default() += 1);
+        n.into_iter().filter(|x| x.1 >= LEARN_POOL).map(|x| x.0).collect()
+    }
+
     /// The choices as they stand, in catalogue order (what a publication carries; later passes don't touch it).
     pub fn snapshot(&self) -> ChoiceList {
-        let learners = self.learners();
+        let (learners, led) = (self.learners(), self.led());
         ChoiceList {
-            items: self.slots.iter().filter_map(|s| s.as_ref().and_then(|(c, _)| c.clone())).filter(|c| !c.learning || learners.contains(c.sha.as_str())).collect(),
+            items: self.slots.iter().filter_map(|s| s.as_ref().and_then(|(c, _)| c.clone()))
+                .filter(|c| (!c.learning || learners.contains(c.sha.as_str())) && (c.leads || !led.contains(&slot(c)))).collect(),
             forecast: self.forecast.clone(),
         }
     }
@@ -194,16 +214,19 @@ pub struct ChoiceList {
     pub forecast: Arc<Forecast>,
 }
 
-/// Newer exact features than the Builder had (Worker.t_nps_update).
+/// What a list shows of one analysed rate.
+#[derive(Clone, Default)]
 pub struct Metadata {
     pub family: String,
-    pub group: String,
+    pub group: String, // nps.group
     pub nps: f64,
-    pub length: f64,
+    pub length: f64, // play span at this rate, s
     pub profile: Vec<f64>,
     pub description: String,
-    pub matched: Vec<String>,
-    pub practice: String,
+    pub matched: Vec<String>, // included Skills the chart matches, for the how-often sliders
+    /// The chart's lead family is its leading picked skill's (`Choices::led`); false off the Skills list.
+    pub leads: bool,
+    pub practice: String, // skill_practice.describe_match, Skills lists only
 }
 
 impl ChoiceList {
@@ -241,12 +264,11 @@ impl ChoiceList {
     }
 
     /// This list with refreshed metadata over the choices of {(event_key, rate as bits): metadata}.
-    pub fn patched(&self, patches: &HashMap<(String, u64), Metadata>) -> ChoiceList {
+    pub fn patched(&self, patches: &HashMap<(String, u64), Arc<Metadata>>) -> ChoiceList {
         let mut items = self.items.clone();
         for c in items.iter_mut() {
             let Some(m) = patches.get(&(c.identity(), c.rate.to_bits())) else { continue };
-            *c = Arc::new(Choice { family: m.family.clone(), group: m.group.clone(), nps: m.nps, length: m.length, profile: m.profile.clone(), description: m.description.clone(),
-                                  matched: m.matched.clone(), practice: m.practice.clone(), ..(**c).clone() });
+            *c = Arc::new(Choice { facts: m.clone(), ..(**c).clone() });
         }
         ChoiceList { items, forecast: self.forecast.clone() }
     }
@@ -275,8 +297,6 @@ pub struct Prepared {
 pub struct Ranking<'a> {
     pub keys: Vec<i64>,
     pub nps: bool, // NPS (density floor, shuffle) or Skills
-    pub web: f64,
-    pub convert: f64, // odds of converts against your own maps, as web
     pub taste: &'a HashMap<(i64, String), f64>, // {(keys, group): preference}
     pub eventful: &'a dyn Fn(&str) -> bool,     // identities with session events: the others are fresh
     pub freshness: &'a dyn Fn(&str, f64, f64) -> f64, // (identity, length, pool) → Session.freshness
@@ -327,12 +347,7 @@ impl Prepared {
         best
     }
 
-    /// Each keymode's NPS over `rows` (entry indices), sorted: what the NPS floor reads. Invert maps are apart (`nps_slots`).
-    pub fn nps_pool(&self, rows: &[usize]) -> std::collections::BTreeMap<i64, Vec<f64>> {
-        self.nps_slots(rows).into_iter().filter(|(k, _)| !k.1).map(|(k, ns)| (k.0, ns)).collect()
-    }
-
-    /// `nps_pool` per (keymode, under Invert): maps that fit under Invert are easy ones with few notes a second, so against
+    /// Each (keymode, under Invert)'s NPS over `rows` (entry indices), sorted: what the NPS floor reads. Maps that fit under Invert are easy ones with few notes a second, so against
     /// the keymode's floor nearly all of them left (7K: 1,582 → 104, 10K: 12 → 0; user 2026-11-21: "floor among Invert
     /// maps only"). They are measured against each other; the others' floor is read without them.
     pub fn nps_slots(&self, rows: &[usize]) -> std::collections::BTreeMap<(i64, bool), Vec<f64>> {
@@ -346,18 +361,18 @@ impl Prepared {
 
     /// The rows a list may take, best first: each chart family's best choice above the NPS floor, weighed by value, freshness
     /// and taste, in the session's shuffle → ([(entry index, value, weight, category_share)], freshness relaxed). Which row
-    /// takes which place is `deal`'s.
-    pub fn rank(&self, r: Ranking<'_>) -> (Vec<(usize, f64, f64, f64)>, bool) {
+    /// takes which place is `deal`'s. `best`: `family_best` of the tab's keymodes and streams, `slots` their `nps_slots`.
+    pub fn rank(&self, best: &[usize], slots: &std::collections::BTreeMap<(i64, bool), Vec<f64>>, r: Ranking<'_>) -> (Vec<(usize, f64, f64, f64)>, bool) {
         let items = &self.list.items;
-        let mut rows = self.family_best(&r.keys, r.web, r.convert);
+        let mut rows = best.to_vec();
         // The floor follows each keymode's eligible pool and the Variety ↔ NPS slider: far below it is not NPS practice
         // (user 2026-10-22: a 6 NPS map "should never appear"; 2026-11-13: "minimum nps should move with the nps/variety slider").
         let mut floor: HashMap<(i64, bool), f64> = HashMap::default();
         // One floor for both tabs' slider (user 2026-11-14: the custom playlist's shows its map count too); off has none.
         if r.nps || r.shuffle.is_some() {
             let focus = r.shuffle.as_ref().map_or(0.5, |s| s.1);
-            for (k, ns) in self.nps_slots(&rows) {
-                floor.insert(k, nps_floor(&ns, focus));
+            for (k, ns) in slots {
+                floor.insert(*k, nps_floor(ns, focus));
             }
             rows.retain(|&i| {
                 let c = &items[i];
@@ -438,14 +453,13 @@ impl Prepared {
     }
 }
 
-/// np.quantile (linear)
 /// Below `NPS_CUT` × the floor a map leaves the NPS list; between that and the floor it is pushed down.
 pub const NPS_CUT: f64 = 0.75;
 
 /// A keymode's NPS floor at slider `focus` over its sorted pool: the pool's 50th percentile at the variety end, 90th at the
 /// NPS end, 70th (the fixed floor before 2026-11-13) in the middle.
 pub fn nps_floor(sorted: &[f64], focus: f64) -> f64 {
-    0.85 * quantile(&mut sorted.to_vec(), 0.5 + 0.4 * focus.clamp(0., 1.))
+    0.85 * quantile(sorted, 0.5 + 0.4 * focus.clamp(0., 1.))
 }
 
 /// Maps a keymode keeps in the NPS list at slider `focus`.
@@ -454,8 +468,8 @@ pub fn nps_eligible(sorted: &[f64], focus: f64) -> usize {
     sorted.len() - sorted.partition_point(|&n| n < cut)
 }
 
-fn quantile(v: &mut [f64], q: f64) -> f64 {
-    v.sort_by(|a, b| a.total_cmp(b));
+/// np.quantile (linear) of sorted values.
+fn quantile(v: &[f64], q: f64) -> f64 {
     let pos = q * (v.len() - 1) as f64;
     let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
     let t = pos - lo as f64;
@@ -1014,8 +1028,12 @@ mod list_tests {
     use super::*;
 
     fn choice(sha: &str, nps: f64, group: &str) -> Choice {
-        Choice { sha: sha.into(), md5: sha.into(), keys: 7, rate: 1., value: 0., installed: true, convert: false, source_web: false, playcount: -1., family: sha.into(), description: "Mixed".into(),
-                 group: group.into(), nps, length: 180., profile: vec![1.], acc_mid: 0.94, matched: Vec::new(), practice: String::new(), pred: Prediction::default(), generated_at: 0., learning: false, target: 0.96 }
+        Choice { sha: sha.into(), md5: sha.into(), keys: 7, rate: 1., value: 0., installed: true, convert: false, source_web: false, playcount: -1., acc_mid: 0.94,
+                 facts: Arc::new(Metadata { family: sha.into(), description: "Mixed".into(), group: group.into(), nps, length: 180., profile: vec![1.], ..Metadata::default() }), pred: Prediction::default(), generated_at: 0., learning: false, target: 0.96 }
+    }
+
+    fn led_by(c: Choice, skill: &str, leads: bool) -> Choice {
+        Choice { facts: Arc::new(Metadata { matched: vec![skill.to_string()], leads, ..(*c.facts).clone() }), ..c }
     }
 
     fn prepared(rows: Vec<Choice>, keys: &[i64]) -> Prepared {
@@ -1043,7 +1061,8 @@ mod list_tests {
     /// (choice, weight), best first.
     fn ranked(p: &Prepared, a: Ask) -> Vec<(Arc<Choice>, f64)> {
         let taste = HashMap::default();
-        let (rows, _) = p.rank(Ranking { keys: a.keys, nps: a.nps, web: a.web, convert: 0., taste: &taste, eventful: &|_| false, freshness: &|_, _, _| 1.,
+        let best = p.family_best(&a.keys, a.web, 0.);
+        let (rows, _) = p.rank(&best, &p.nps_slots(&best), Ranking { keys: a.keys, nps: a.nps, taste: &taste, eventful: &|_| false, freshness: &|_, _, _| 1.,
                                          recent_families: Vec::new(), recent_profiles: Vec::new(), current_keys: None, waits: &|_| false, shuffle: a.shuffle, skills: !a.nps });
         rows.into_iter().map(|(i, _, weight, _)| (p.list.items[i].clone(), weight)).collect()
     }
@@ -1067,10 +1086,10 @@ mod list_tests {
         let mut rows: Vec<Choice> = (0..35).map(|i| {
             let g = if i < 25 { 0 } else if i < 30 { 1 } else { 2 };
             let mut c = choice(&i.to_string(), if g == 0 { 60. } else { 40. }, &g.to_string());
-            c.profile = vec![0., 0., 0.];
-            c.profile[g] = 1.;
+            Arc::make_mut(&mut c.facts).profile = vec![0., 0., 0.];
+            Arc::make_mut(&mut c.facts).profile[g] = 1.;
             c.value = c.nps.ln();
-            c.length = 240.;
+            Arc::make_mut(&mut c.facts).length = 240.;
             c
         }).collect();
         let mut copy = rows[30].clone();
@@ -1117,9 +1136,25 @@ mod list_tests {
     }
 
     #[test]
+    fn a_skill_with_enough_charts_it_leads_lists_only_those() {
+        // user 2026-12-20: Jumpstream maps with Chordjack second filled a 4K Chordjack list
+        let cj = |sha: String, leads: bool| Choice { keys: 4, ..led_by(choice(&sha, 9., "rice"), "chordjack", leads) };
+        let order: Vec<String> = (0..21).map(|i| format!("c{i:02}")).collect();
+        let mut memo = Choices::new(order, Forecast::default());
+        for i in 0..20 {
+            memo.slots[i] = Some((Some(Arc::new(cj(format!("c{i:02}"), i > 0))), None));
+        }
+        memo.slots[20] = Some((Some(Arc::new(cj("c20".into(), true))), None));
+        let shas = |m: &Choices| m.snapshot().items.iter().map(|c| c.sha.clone()).collect::<Vec<_>>();
+        assert!(!shas(&memo).contains(&"c00".to_string()) && shas(&memo).len() == 20, "20 charts lead with Chordjack: the second-skill one goes");
+        memo.slots[20] = None;
+        assert_eq!(shas(&memo).len(), 20, "19 lead: the slot keeps its near-lead chart");
+    }
+
+    #[test]
     fn a_skill_with_nothing_at_the_target_in_a_keymode_offers_its_nearest_charts() {
         // user 2026-11-22: 10K Invert reached the target at no rate and was never offered: "offer the easiest anyway"
-        let invert = |sha: String, acc: f64, learning: bool| Choice { keys: 10, acc_mid: acc, learning, matched: vec![crate::skills::INVERT_MOD.to_string()], ..choice(&sha, 3., "ln") };
+        let invert = |sha: String, acc: f64, learning: bool| Choice { keys: 10, acc_mid: acc, learning, ..led_by(choice(&sha, 3., "ln"), crate::skills::INVERT_MOD, false) };
         let end = |skill: bool| Some(Proposal { quality: 0., rate: 0.75, keys: 10, group: "ln".into(), skill });
         let order: Vec<String> = (0..25).map(|i| format!("l{i:02}")).chain(["other".to_string(), "fits".to_string()]).collect();
         let mut memo = Choices::new(order, Forecast::default());
@@ -1127,7 +1162,7 @@ mod list_tests {
             memo.slots[i] = Some((Some(Arc::new(invert(format!("l{i:02}"), 0.86 + 0.002 * i as f64, true))), end(true)));
         }
         // another skill of the keymode, with nothing at the target either: a slot of its own
-        memo.slots[25] = Some((Some(Arc::new(Choice { keys: 10, learning: true, matched: vec!["ln".to_string()], ..choice("other", 3., "ln") })), end(true)));
+        memo.slots[25] = Some((Some(Arc::new(Choice { keys: 10, learning: true, ..led_by(choice("other", 3., "ln"), "ln", false) })), end(true)));
         let shas = |m: &Choices| m.snapshot().items.iter().map(|c| c.sha.clone()).collect::<Vec<_>>();
         let nearest: Vec<String> = (5..25).map(|i| format!("l{i:02}")).chain(["other".to_string()]).collect();
         assert_eq!(shas(&memo), nearest, "the 20 nearest of 25, and the other skill's one");
@@ -1140,7 +1175,7 @@ mod list_tests {
 
     #[test]
     fn invert_maps_have_a_floor_of_their_own() {
-        let invert = |sha: &str, nps: f64| Choice { matched: vec![crate::skills::INVERT_MOD.to_string()], ..choice(sha, nps, "ln") };
+        let invert = |sha: &str, nps: f64| led_by(choice(sha, nps, "ln"), crate::skills::INVERT_MOD, false);
         let mut rows: Vec<Choice> = (0..20).map(|i| choice(&i.to_string(), 25., "chords")).collect();
         rows.extend((0..20).map(|i| invert(&format!("i{i}"), 5.)));
         rows.push(invert("thin", 1.));
@@ -1149,7 +1184,7 @@ mod list_tests {
         let got = ranked(&p, Ask::default());
         let kept = |sha: &str| got.iter().any(|c| c.0.sha == sha);
         assert!(kept("i0") && !kept("thin") && !kept("low"), "5 NPS under Invert stays beside 25 NPS maps; 1 NPS is thin among Invert maps, 6.2 among the others");
-        assert_eq!(p.nps_pool(&(0..42).collect::<Vec<_>>())[&7].len(), 21, "the keymode's own floor is read without them");
+        assert_eq!(p.nps_slots(&(0..42).collect::<Vec<_>>())[&(7, false)].len(), 21, "the keymode's own floor is read without them");
     }
 
     #[test]
@@ -1198,7 +1233,8 @@ mod list_tests {
     #[test]
     fn a_row_is_dealt_by_its_leading_picked_skill_only_on_a_list_with_skill_slots() {
         let mut c = choice("a", 30., "chords");
-        (c.matched, c.installed, c.convert, c.source_web) = (vec!["vibro".to_string(), "jackspeed".to_string()], false, true, true);
+        (c.installed, c.convert, c.source_web) = (false, true, true);
+        Arc::make_mut(&mut c.facts).matched = vec!["vibro".to_string(), "jackspeed".to_string()];
         let p = prepared(vec![c, choice("b", 30., "chords")], &[7]);
         assert_eq!(p.tags(0, true), Tags { keys: 7, skill: "vibro".into(), stream: WEB_CONVERT, learning: false });
         assert_eq!((p.tags(0, false).skill.as_str(), p.tags(1, true)), ("", Tags { keys: 7, skill: String::new(), stream: REAL, learning: false }));

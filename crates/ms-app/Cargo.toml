@@ -1,6 +1,6 @@
 [package]
 name = "ms-app"
-version = "1.23.0"
+version = "1.24.0"
 edition = "2021"
 
 [[bin]]
@@ -18,6 +18,7 @@ sha2 = "0.10"
 ureq = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "wayland", "accesskit", "clipboard", "default_fonts", "system_fonts"] }
+md5 = "0.7"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
@@ -26,4 +27,4 @@ egui_kittest = { version = "0.37", features = ["wgpu"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["wgpu"] }
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

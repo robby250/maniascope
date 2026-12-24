@@ -618,7 +618,7 @@ mod tests {
         let put = |key: &str, overall: f64| {
             let mut f = ms_calc::val::Dict::default();
             f.set("overall", overall);
-            db.execute("INSERT INTO feats VALUES (?, ?)", rusqlite::params![key, ms_data::codec::encode(&ms_calc::val::Val::Dict(f))]).unwrap();
+            db.execute("INSERT INTO feats(key,data) VALUES (?, ?)", rusqlite::params![key, ms_data::codec::encode(&ms_calc::val::Val::Dict(f))]).unwrap();
         };
         put("s@0.900|c", 9.);
         put("s@1.200|c", 12.);

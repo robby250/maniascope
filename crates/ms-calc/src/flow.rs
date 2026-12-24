@@ -527,8 +527,10 @@ fn coupling(chart: &Chart, scale: f64, k: &Knobs) -> f64 {
     for n in 0..chart.len() {
         let (c, t) = (chart.col[n] as usize, chart.t[n] * scale);
         let bin = &mut bins[((t - start) * 2.).floor() as usize];
-        if t - last[c] <= 0.5 {
-            bin[0] += 1. / (t - last[c]).max(k.FLOW_FLOOR);
+        // the window's edge fades (COUPLE_FADE): at a hard edge every re-strike of a steady pattern crossed it at one rate
+        let fade = if k.COUPLE_FADE > 0. { 1. - crate::kern::smooth(t - last[c], 0.5 - k.COUPLE_FADE, 0.5) } else if t - last[c] <= 0.5 { 1. } else { 0. };
+        if fade > 0. {
+            bin[0] += fade / (t - last[c]).max(k.FLOW_FLOOR);
         }
         if c != prev_c && t > prev_t && t - prev_t <= k.FLOW_LINK {
             bin[1] += 1. / (t - prev_t).max(k.FLOW_FLOOR);
@@ -536,12 +538,15 @@ fn coupling(chart: &Chart, scale: f64, k: &Knobs) -> f64 {
         last[c] = t;
         (prev_t, prev_c) = (t, c);
     }
-    let (mut num, mut den) = (0., 0.);
+    // a re-strike-weighted mean, falling toward 0 as the chart's re-strikes thin out (COUPLE_FLOOR per note bin): as a plain
+    // mean it jumped from 0 to ~0.8 at the first re-strike (a steady stream at 0.70× → 0.72×: test rate_sweep_is_smooth_and_uncapped)
+    let (mut num, mut den, mut used) = (0., 0., 0.);
     for [s, x] in bins {
         num += s.sqrt() * (x / (x + s + 1.)).powf(1.5);
         den += s.sqrt();
+        used += f64::from(u8::from(s + x > 0.));
     }
-    if den > 0. { num / den } else { 0. }
+    if den > 0. { num / (den + k.COUPLE_FLOOR * used) } else { 0. }
 }
 
 /// Interlude's jack compensation: a re-tap of a column through a same-hand neighbour (c·o·c); its jack gap over its stream

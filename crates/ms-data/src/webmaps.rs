@@ -3,6 +3,7 @@
 //! rate grid → WEB_DIR/web.msp, the fields the lists read, one blob per rate. Treated as not installed: Next downloads
 //! the set from a mirror (catboy.best, then osu.direct; ms-rec converts.rs) into the client. A calculator change needs another crawl (only analysis reruns;
 //! files and metadata are cached). `stop` in WEB_DIR pauses a crawl, the next one resumes from state.db.
+use std::sync::Arc;
 use crate::blobs::{self, Blobs};
 use crate::codec;
 use crate::paths;
@@ -411,7 +412,7 @@ fn crawl_meta(db: &Connection, need: &BTreeMap<i64, BTreeSet<i64>>, full: bool) 
             let tx = db.unchecked_transaction()?;
             for s in pages.iter().flatten() {
                 for b in s["beatmaps"].as_array().map_or(&[][..], Vec::as_slice) {
-                    let cs = b["cs"].as_f64().unwrap_or(0.) as i64;
+                    let cs = ms_calc::chart::key_count(b["cs"].as_f64().unwrap_or(0.));
                     if b["mode_int"].as_i64() != Some(3) || b["convert"].as_bool().unwrap_or(false) || !keys.contains(&cs) {
                         continue;
                     }
@@ -715,16 +716,17 @@ const STRIKE_GAP: f64 = 3600.;
 
 /// The calculator the website list (web.msp) was published for; "" for a list with the website's names, so it is rebuilt.
 pub fn published_calc() -> Option<String> {
-    Web::open(&web_dir().join("web.msp")).ok().map(|w| if w.file_names { w.calc } else { String::new() })
+    Web::open(&web_dir().join("web.msp")).ok().map(|w| if w.file_names { w.calc.clone() } else { String::new() })
 }
 
+/// What the published list's header says.
 #[derive(Serialize, Deserialize)]
-struct WebMeta {
-    calc: String,
+pub struct WebMeta {
+    pub calc: String,
     #[serde(default)]
     file_names: bool, // names from the downloaded files (`file_names`): a list from before is rebuilt
     built: f64,
-    maps: Vec<WebMap>,
+    pub maps: Vec<WebMap>,
 }
 
 /// Every keymode's want, on or off: turning a keymode's downloads off keeps its maps in the playlists.
@@ -809,18 +811,41 @@ pub fn convert_pickle(from: &Path, to: &Path) -> Result<(), String> {
     write_file(to, &meta, &records)
 }
 
+/// The published list; it holds the file mapped, so it is dropped after use: Windows replaces no mapped file.
 pub struct Web {
-    pub maps: Vec<WebMap>,
-    pub calc: String,
-    file_names: bool,
+    meta: Arc<WebMeta>,
     blobs: Blobs,
+}
+
+impl std::ops::Deref for Web {
+    type Target = WebMeta;
+
+    fn deref(&self) -> &WebMeta {
+        &self.meta
+    }
 }
 
 impl Web {
     pub fn open(path: &Path) -> Result<Web, String> {
         let (blobs, header) = Blobs::open(path, MAGIC)?;
-        let meta: WebMeta = serde_json::from_slice(blobs.header(header)).map_err(|e| e.to_string())?;
-        Ok(Web { maps: meta.maps, calc: meta.calc, file_names: meta.file_names, blobs })
+        let meta = serde_json::from_slice(blobs.header(header)).map_err(|e| e.to_string())?;
+        Ok(Web { meta: Arc::new(meta), blobs })
+    }
+
+    /// The app's list, its header (100k maps' names and ratings: .3 s) read again only when the file changed.
+    pub fn shared() -> Result<Web, String> {
+        type Kept = Option<((std::path::PathBuf, u64, std::time::SystemTime), Arc<WebMeta>)>;
+        static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
+        let path = web_dir().join("web.msp");
+        let (blobs, header) = Blobs::open(&path, MAGIC)?;
+        let id = (path, blobs.made.0, blobs.made.1);
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, meta)) = kept.as_ref().filter(|k| k.0 == id) {
+            return Ok(Web { meta: meta.clone(), blobs });
+        }
+        let meta: Arc<WebMeta> = Arc::new(serde_json::from_slice(blobs.header(header)).map_err(|e| e.to_string())?);
+        *kept = Some((id, meta.clone()));
+        Ok(Web { meta, blobs })
     }
 
     pub fn feature(&self, map: usize, rate: f64) -> Option<Val> {

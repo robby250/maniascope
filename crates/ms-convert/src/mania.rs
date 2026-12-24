@@ -14,7 +14,7 @@ pub const STABLE_MAX_KEYS: usize = 10;
 
 /// Key count of a mania map, which is its circle size.
 pub fn key_count(beatmap: &Beatmap) -> usize {
-    beatmap.circle_size.round().clamp(1.0, MAX_KEYS as f32) as usize
+    beatmap.circle_size.round_ties_even().clamp(1.0, MAX_KEYS as f32) as usize
 }
 
 /// Column of a note at `x` (0 to 512) on `keys` keys.

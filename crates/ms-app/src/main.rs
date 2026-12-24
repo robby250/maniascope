@@ -22,6 +22,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A second launch raises the first instance's window. With MANIASCOPE_REC set (another data folder: two versions side by side,
 /// tools/side-by-side.sh) the port follows that folder, so each folder has its own single instance.
@@ -50,7 +51,7 @@ fn install_desktop() -> i32 {
 }
 
 fn lifecycle(message: &str) {
-    println!("[{}] viewer pid={} {message}", ms_data::store::local_stamp(), std::process::id());
+    eprintln!("[{}] viewer pid={} {message}", ms_data::store::local_stamp(), std::process::id());
 }
 
 /// The windowed exe has no console: prints, panics and native warnings go to maniascope.log (previous run:
@@ -83,7 +84,46 @@ fn log_to_file() {
         }
     }
     std::mem::forget(file);
-    println!("[{}] ManiaScope {} calc {}, {} {}, {}", ms_data::store::local_stamp(), env!("CARGO_PKG_VERSION"), ms_rec::engine::CALC_ID, std::env::consts::OS, std::env::consts::ARCH, std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
+    // stderr: stdout lines never reached a Windows player's log (2026-12-21)
+    eprintln!("[{}] ManiaScope {} calc {}, {} {}, {}", ms_data::store::local_stamp(), env!("CARGO_PKG_VERSION"), ms_rec::engine::CALC_ID, std::env::consts::OS, std::env::consts::ARCH, std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
+}
+
+/// This process' private memory and its peak, bytes: Windows' commit charge (what runs the PC out of memory), Linux's resident
+/// plus swapped pages.
+#[cfg(windows)]
+fn memory() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: `c` is a plain out struct of the size passed; the pseudo handle is always valid.
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        // PagefileUsage, not PROCESS_MEMORY_COUNTERS_EX's PrivateUsage: the same commit charge, and Wine leaves the latter 0
+        (GetProcessMemoryInfo(GetCurrentProcess(), &mut c, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32) != 0).then_some((c.PagefileUsage as u64, c.PeakPagefileUsage as u64))
+    }
+}
+
+#[cfg(not(windows))]
+fn memory() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).unwrap_or(0) * 1024;
+    Some((kb("VmRSS:") + kb("VmSwap:"), kb("VmHWM:") + kb("VmSwap:")))
+}
+
+/// The log's clock and memory line: every 5 minutes, and at once when memory moved 256 MB. A player's ManiaScope grew to 107 GB
+/// over a session and took osu! down with it (Windows 2026-12-20); its log had no time and no size to say when or behind what.
+fn memory_log() {
+    let _ = std::thread::Builder::new().name("memory log".into()).spawn(|| {
+        let mut last: Option<(u64, Instant)> = None;
+        loop {
+            if let Some((now, peak)) = memory() {
+                if last.is_none_or(|(m, at)| now.abs_diff(m) >= 256 << 20 || at.elapsed() >= Duration::from_secs(300)) {
+                    eprintln!("[{}] memory {:.2} GB, peak {:.2} GB", ms_data::store::local_stamp(), now as f64 / 1e9, peak as f64 / 1e9);
+                    last = Some((now, Instant::now()));
+                }
+            }
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
 }
 
 fn crash_log() {
@@ -101,12 +141,22 @@ fn crash_log() {
 fn self_test() -> i32 {
     let data = include_bytes!("../../../packaging/selftest.osu");
     let chart = ms_calc::chart::parse(data).expect("self-test chart");
-    let prm = ms_calc::features::standard_params();
+    let prm = ms_calc::features::shared_params();
     let res = ms_calc::compute::compute(&chart, 1., true, &prm).expect("analysis");
     // shown stars (osu!'s scale, `anchor`): the internal rating's scale moves with every calibration (22.8 at 722a47eeb209)
     let overall = ms_calc::card::shown_stars(&res);
     assert!(1. < overall && overall < 20., "{overall}");
     assert!(ms_rec::dans::tiers("7K Regular").is_some(), "dan table missing or built by another calculator");
+    // ended threads give their memory back: on Windows they kept ~.7 MB each until 1.24.0 (`ms_calc`'s thread_end)
+    let held = || memory().map_or(0, |(now, _)| now) >> 20;
+    let run = |n: usize| (0..n).for_each(|_| {
+        std::thread::spawn(|| std::hint::black_box((0..2000).map(|i| vec![1u8; 16 + i * 37 % 6000]).collect::<Vec<_>>()).len()).join().expect("a thread");
+    });
+    run(20);
+    let before = held();
+    run(400);
+    let grown = held().saturating_sub(before);
+    assert!(grown < 100, "400 ended threads kept {grown} MB");
     println!("self-test OK {} {overall:.2}", ms_rec::engine::CALC_ID);
     0
 }
@@ -118,7 +168,7 @@ fn webmaps(args: &[String]) -> i32 {
     let wants: Vec<ms_data::webmaps::Want> = value("--wants").and_then(|w| serde_json::from_str(w).ok()).unwrap_or_default();
     let keys: Vec<i64> = value("--keys").map_or_else(Vec::new, |k| k.split(',').filter_map(|x| x.parse().ok()).collect());
     let pp = value("--pp-floor").and_then(|f| f.parse().ok()).map(|floor| ms_data::webmaps::PpAuto { keys, floor });
-    let prm = ms_calc::features::standard_params();
+    let prm = ms_calc::features::shared_params();
     match ms_data::webmaps::crawl(&wants, command == "check", false, None, ms_rec::engine::CALC_ID, &prm, pp) {
         Ok(()) => 0,
         Err(ms_data::webmaps::CrawlError::Stopped) => 0,
@@ -302,6 +352,7 @@ fn main() {
         return; // single instance: the running window comes forward
     }
     log_to_file();
+    memory_log();
     crash_log();
     let s = settings::Ui::load();
     let (w, h) = s.win; // details add their rows once an analysis shows

@@ -39,6 +39,7 @@ pub struct Row {
     pub best: Best,
     pub family: String, // f['nps']['family'] or the chart (fit_shape's groups)
     pub f: usize,
+    pub convert: bool, // a keymode converter made the chart
 }
 
 /// Group ids in first-appearance order, and the distinct keys in that order.
@@ -418,6 +419,7 @@ pub fn read_pop(keys: i64) -> (f64, f64, f64) {
 /// the keymode's population start and reads = Σ over the chart's earlier local plays of e^(−forget·years since). The three
 /// personal values start at the population (1, 1, 0) and move by the player's own SV plays (`fit_reading`).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Reading {
     pub a: f64,      // ln on any unread chart, SV or not
     pub loss: f64,   // × the population's first-read loss
@@ -537,6 +539,7 @@ fn fit_unread(obs: &[ReadObs], known: &[usize], pr: &ReadPriors, var: f64) -> Re
 
 /// A chart's local plays at the fit: their `kept` weight (∞: read before its first known play), count and the last one (months).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Read {
     pub weight: f64,
     pub count: usize,
@@ -894,6 +897,7 @@ fn warm_fit(d: &Design, slope: &[f64], speed: bool, ix: &[usize], tau: usize, se
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub rmse: f64,
     pub cold_rmse: Option<f64>,
@@ -1006,6 +1010,7 @@ fn warm_modes(d: &Design, slope: &[f64], speed: bool, taus: &[f64], capacity_pri
 
 /// warmup.Model's parts of one keymode's report.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct WarmReport {
     pub sessions: usize,
     pub completed_rows: usize,
@@ -1027,6 +1032,7 @@ pub struct WarmReport {
 
 /// A compact recent completion: seeds a live session after a restart.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Completion {
     pub end: f64,
     pub t: f64,
@@ -1038,6 +1044,7 @@ pub struct Completion {
 }
 
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct WarmModels {
     pub control: HashMap<i64, Mode>,
     pub control_report: HashMap<i64, WarmReport>,
@@ -1052,6 +1059,7 @@ pub struct WarmModels {
 /// Shift = amplitude · max(0, readiness − the keymode's usual readiness over its plays): the level already holds the
 /// usual amount. The user's 4K came back after 5 months at its May level (G835LX 2026-11-09: 96 % offered, 90 % played).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rust {
     pub amplitude: f64,
     pub memory_days: f64,
@@ -1200,12 +1208,15 @@ pub struct Knobs {
     pub level_bw: f64,
     pub history_zone: f64,
     pub recent_months: f64,
+    pub recent_half_life: f64, // months: a play inside the recent window weighs 2^(−age / this) in the recent ridge
+    pub recent_min: usize,     // own plays in the window a keymode needs for its recent ridge
     pub att_sd: f64,
     pub session_gap: f64,
 }
 
 /// The training support of a shape ridge (calib recommendation_audit shape trace).
 #[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ShapeReport {
     pub rows: usize,
     pub z_min: Vec<f64>,
@@ -1216,6 +1227,7 @@ pub struct ShapeReport {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct KeySession {
     pub global_variance: f64,
     pub skill_variances: Vec<f64>,
@@ -1224,6 +1236,7 @@ pub struct KeySession {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SessionReport {
     pub sessions: usize,
     pub supported_sessions: usize,
@@ -1235,6 +1248,7 @@ pub struct SessionReport {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct RateReport {
     pub folds: usize,
     pub train_mse: Option<(f64, f64)>, // (train, full transfer)
@@ -1243,6 +1257,7 @@ pub struct RateReport {
 
 /// What recommend.Personal holds after its fit.
 #[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Fit {
     pub keys: Vec<i64>,
     pub level: HashMap<i64, f64>,
@@ -1258,6 +1273,7 @@ pub struct Fit {
     pub far: HashMap<i64, (f64, f64)>, // keys → (centre, slope) on the chart's curve over ability (`note_far`)
     pub centre: HashMap<i64, f64>, // the own plays' usual ln loss on the model scale (recency-weighted): `PredModel::blend` stretches about it
     pub recent: HashMap<i64, (Vec<f64>, Vec<f64>, Vec<f64>)>,
+    pub convert: HashMap<i64, (f64, f64)>, // keys → (own plays' convert share, ln-error step of a convert): `CONVERT_RIDGE`
     pub session_validation: SessionReport,
     pub aff: HashMap<String, (f64, f64)>,
     pub rate_aff: HashMap<String, Vec<(f64, f64, f64)>>,
@@ -1296,13 +1312,19 @@ fn steepness(lr: &[f64], u: &[f64], w: &[f64], ridge: f64) -> Option<(f64, f64)>
     Some((centre, sxy / (sxx + ridge * sw)))
 }
 
+/// The convert term's ridge in plays: a keymode's converts sit apart from its native charts by Σ w·x·u / (Σ w·x² + this), x the
+/// centred convert flag (plan 2026-12-19: 10K converts play +.09 ln harder than forecast, natives −.05, in both forecast halves;
+/// the user's 2026-11-02 "patterning difference" once enough convert plays exist). Own walk-forward audit emulation (2,393 plays):
+/// 5 −.0080 ± .0031 pp, 10 −.0084 ± .0031, 20 −.0082 ± .0028, 40 −.0075 ± .0025.
+pub const CONVERT_RIDGE: f64 = 10.;
+
 /// recommend.Personal.__init__ on the kept evidence rows.
 /// Local plays of each chart (months, unix seconds): every local score of any client, rate and outcome; Constant Speed left out
 /// (it reads no SV). Keyed like `Row::chart`.
 pub type Reads = HashMap<String, Vec<(f64, f64)>>;
 
 pub fn personal_fit(c: &Consts, mut rows: Vec<Row>, feats: &[Feats], now: f64, levels: &HashMap<i64, f64>, knobs: Knobs, warmup: &WarmupArgs, reads: &Reads) -> Fit {
-    let Knobs { half_life, level_bw, history_zone, recent_months, att_sd, session_gap } = knobs;
+    let Knobs { half_life, level_bw, history_zone, recent_months, recent_half_life, recent_min, att_sd, session_gap } = knobs;
     // A row whose chart has no population prediction (no features) would spread NaN through its keymode's level curve.
     rows.retain(|r| r.y.is_finite() && r.base.is_finite());
     let (models, cold) = warmup_models(c, &rows, feats, warmup);
@@ -1409,6 +1431,24 @@ pub fn personal_fit(c: &Consts, mut rows: Vec<Row>, feats: &[Feats], now: f64, l
         }
         out.far.insert(k, (centre, beta));
     }
+    // What converts leave apart from the keymode's native charts on every own play (no window: a patterning gap, not form),
+    // before the shape ridge: after it, in-sample, the shape columns had taken the converts' step (own audit: 10K +.0047 ± .0012).
+    for &k in &keys {
+        let s: Vec<usize> = of_keys(k).into_iter().filter(|&i| !rows[i].public).collect();
+        let ws: Vec<f64> = s.iter().map(|&i| w[i] * w_rec[i]).collect();
+        let sw: f64 = ws.iter().sum();
+        if sw <= 0. || !s.iter().any(|&i| rows[i].convert) {
+            continue;
+        }
+        let x = |i: usize| f64::from(u8::from(rows[i].convert));
+        let share = s.iter().zip(&ws).map(|(&i, w)| w * x(i)).sum::<f64>() / sw;
+        let (sxu, sxx) = s.iter().zip(&ws).fold((0., 0.), |(a, b), (&i, w)| (a + w * (x(i) - share) * u[i], b + w * (x(i) - share).powi(2)));
+        let step = sxu / (sxx + CONVERT_RIDGE);
+        for i in of_keys(k) {
+            u[i] -= step * (x(i) - share);
+        }
+        out.convert.insert(k, (share, step));
+    }
     let rust = fit_rust(&rows, feats, &u, &w);
     let shape_report = |s: &Shape, zc: &[f64], p: usize| -> ShapeReport {
         let column = |j: usize| zc.iter().skip(j).step_by(p).copied();
@@ -1449,13 +1489,13 @@ pub fn personal_fit(c: &Consts, mut rows: Vec<Row>, feats: &[Feats], now: f64, l
         let idx = of_keys(k);
         let sel: Vec<bool> = idx.iter().map(|&i| !rows[i].public && now - rows[i].t <= recent_months).collect();
         let s: Vec<usize> = idx.iter().zip(&sel).filter(|x| *x.1).map(|x| *x.0).collect();
-        if s.len() < 100 {
+        if s.len() < recent_min {
             continue;
         }
         let r: Vec<Vec<f64>> = idx.iter().map(|&i| c.recent_vec(fe(i))).collect();
         let p = r[0].len();
         let rsel: Vec<f64> = r.iter().zip(&sel).filter(|x| *x.1).flat_map(|x| x.0.iter().copied()).collect();
-        let ws: Vec<f64> = s.iter().map(|&i| w[i]).collect();
+        let ws: Vec<f64> = s.iter().map(|&i| w[i] * 0.5f64.powf((now - rows[i].t).max(0.) / recent_half_life)).collect();
         let (rm, rs) = standardise(&rsel, p, &ws);
         let rc: Vec<Vec<f64>> = r.iter().map(|v| v.iter().zip(&rm).zip(&rs).map(|((x, m), sc)| (x - m) / sc).collect()).collect();
         let zc: Vec<f64> = rc.iter().zip(&sel).filter(|x| *x.1).flat_map(|x| x.0.iter().copied()).collect();
@@ -1554,7 +1594,7 @@ mod tests {
 
     fn row(chart: &str, rate: f64, ts: f64, rd: bool) -> Row {
         Row { keys: 7, y: 0., base: 0., t: 300., ts, public: false, local: true, rd, completed: true, chart: chart.into(),
-              rate, rate3: round_digits(rate, 3), best: Best::None, family: chart.into(), f: 0 }
+              rate, rate3: round_digits(rate, 3), best: Best::None, family: chart.into(), f: 0, convert: false }
     }
 
     #[test]

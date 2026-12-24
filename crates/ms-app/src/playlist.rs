@@ -25,6 +25,7 @@ const GEAR: f32 = 19.; // the tab cog's glyph; 11 was "way too small" (user 2026
 const NAME: f32 = 134.; // the longest row name fits
 const VALUE: f32 = 106.; // "95.0% (default)" fits
 const CHIP_GAP: f32 = 4.;
+const TITLE_ROWS: usize = 2; // a list row's title: every row this tall, a longer title cut with "…" (user 2026-12-21)
 
 fn row(ui: &mut Ui, name: &str, tip: Option<&str>, add: impl FnOnce(&mut Ui) -> bool) -> bool {
     let r = ui.horizontal(|ui| {
@@ -774,10 +775,11 @@ impl App {
             let tip = [v.target_tip.clone(), (!off.is_empty()).then(|| format!("Not set yet: {}.", off.join("; "))), (!v.phase.is_empty()).then(|| v.phase.clone()),
                        fmt::pick_note(c, &self.obs, self.card.as_deref()).map(|n| format!("{n}%: you haven't learned to read this map's SV yet")), fmt::learning_note(c)]
                 .into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
+            let image = self.backdrop.card(c.image_shas());
             // the current pick answers clicks like the rows under it (user 2026-11-26: no menu on it)
             let card = ui.scope_builder(UiBuilder::new().id_salt("target").sense(Sense::click()), |ui| {
             ui.style_mut().interaction.selectable_labels = false;
-            theme::card_in(ui, theme::card_frame(theme::ROW_CURRENT).stroke(Stroke::new(1., CHIP_ON.gamma_multiply(0.7))), |ui| {
+            theme::card_over(ui, theme::card_frame(theme::ROW_CURRENT).stroke(Stroke::new(1., CHIP_ON.gamma_multiply(0.7))), image.as_ref(), |ui| {
                 ui.set_width(ui.available_width());
                 // the number and the badges under it: a long skill name widens the column (≈5.5 px a character at 9.5 pt)
                 let marks: f32 = badges(c).iter().map(|b| theme::px(9. + 5.5 * b.0.chars().count() as f32)).sum();
@@ -851,11 +853,14 @@ impl App {
             ui.spacing_mut().item_spacing.y = theme::px(4.);
             for (i, c) in shown.iter().enumerate() {
                 let (number, sub) = row_text(c, mode, &units);
+                let image = self.backdrop.card(c.image_shas());
                 let row = ui.scope_builder(UiBuilder::new().id_salt(i).sense(Sense::click()), |ui| {
                     ui.style_mut().interaction.selectable_labels = false; // selectable text took the hover from its row (user 2026-11-01)
                     ui.spacing_mut().item_spacing.y = theme::px(2.);
                     let frame = theme::card_frame(if ui.response().hovered() { theme::ROW_HOVER } else { theme::CARD });
-                    theme::card_in(ui, frame, |ui| {
+                    // Every row one size (user 2026-12-21): the title takes two rows' height and cuts a longer one with "…",
+                    // the line under it one row.
+                    theme::card_over(ui, frame, image.as_ref(), |ui| {
                         ui.set_width(ui.available_width());
                         let number_rect = ui.horizontal(|ui| {
                             let width = ui.available_width() - theme::px(104.);
@@ -863,15 +868,19 @@ impl App {
                             line.extend(fmt::map_line(&c.title, c.artist.as_deref(), c.song.as_deref(), c.version.as_deref(), None)); // the keymode: next row
                             ui.scope(|ui| {
                                 ui.set_max_width(width.max(theme::px(60.)));
-                                theme::line(ui, &line, 3);
+                                theme::line_rows(ui, &line, TITLE_ROWS);
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                 ui.label(RichText::new(&number).family(egui::FontFamily::Name("bold".into()))).rect
                             }).inner
                         }).inner;
                         ui.horizontal(|ui| {
-                            theme::dim_small(ui, sub.join(" · "));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| draw_badges(ui, c));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                draw_badges(ui, c);
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(sub.join(" · ")).color(theme::DIM).size(theme::small())).truncate());
+                                });
+                            });
                         });
                         number_rect
                     }).inner

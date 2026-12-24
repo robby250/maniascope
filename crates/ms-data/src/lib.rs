@@ -3,8 +3,10 @@
 pub mod blobs;
 pub mod codec;
 pub mod events;
+pub mod feats;
 pub mod feedback;
 pub mod imports;
+pub mod laps;
 pub mod lazer_index;
 pub mod paths;
 pub mod pickle;

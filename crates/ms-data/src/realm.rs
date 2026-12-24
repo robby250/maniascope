@@ -176,6 +176,25 @@ pub struct Table<'a> {
     pub keys: Vec<i64>,
 }
 
+/// `Table::texts`.
+pub struct Texts<'a> {
+    leaves: Vec<(usize, Node<'a>)>, // first row, the column's leaf
+    damage: std::cell::RefCell<Option<String>>,
+}
+
+impl Texts<'_> {
+    /// None: null, or unreadable (`sound` tells).
+    fn get(&self, row: usize) -> Option<String> {
+        let (first, leaf) = self.leaves[self.leaves.partition_point(|l| l.0 <= row).checked_sub(1)?];
+        leaf.string(row - first).unwrap_or_else(|e| { *self.damage.borrow_mut() = Some(e); None })
+    }
+
+    /// Every row asked for was readable: a list with holes would take charts out of the library.
+    fn sound(&self) -> R<()> {
+        self.damage.borrow_mut().take().map_or(Ok(()), Err)
+    }
+}
+
 impl<'a> Table<'a> {
     fn open(top: Node<'a>) -> R<Table<'a>> {
         let spec = top.need(0)?;
@@ -266,6 +285,17 @@ impl<'a> Table<'a> {
     pub fn strings(&self, name: &str) -> R<Vec<Option<String>>> {
         let c = self.column(name, &[2])?.clone();
         self.cells(&c, |leaf, i| leaf.string(i))
+    }
+
+    /// A string column read a row at a time: every file name and hash of a library at once was ~90 MB of the start's memory peak.
+    pub fn texts(&self, name: &str) -> R<Texts<'a>> {
+        let index = self.column(name, &[2])?.index;
+        let mut at = 0;
+        let leaves = self.leaves.iter().map(|&(cluster, rows)| {
+            at += rows;
+            Ok((at - rows, cluster.need(index + FIRST_COL)?))
+        }).collect::<R<_>>()?;
+        Ok(Texts { leaves, damage: Default::default() })
     }
 
     /// A list-of-strings column.
@@ -399,8 +429,6 @@ fn iso((seconds, nanos): (i64, i64)) -> Value {
     Utc.timestamp_millis_opt((seconds as f64 * 1000. + nanos as f64 / 1e6) as i64).single().map_or(Value::Null, |t| json!(t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()))
 }
 
-/// lazer_scores.js over a snapshot: one object per mania score, then with `maps` one {"map": …} per installed mania
-/// difficulty. `recent`: only scores from this JS timestamp on, as (seconds, nanoseconds).
 /// The files of the set a chart belongs to: (name in the set, content hash).
 pub fn set_files(path: &Path, sha: &str) -> R<Vec<(String, String)>> {
     let realm = Realm::open(path)?;
@@ -408,10 +436,11 @@ pub fn set_files(path: &Path, sha: &str) -> R<Vec<(String, String)>> {
     let (hashes, links) = (beatmap.strings("Hash")?, beatmap.links("BeatmapSet")?);
     let row = hashes.iter().position(|h| h.as_deref() == Some(sha)).ok_or("the chart isn't in the client's library")?;
     let set = links[row].and_then(|k| sets.row(k)).ok_or("the chart has no set")?;
-    let (lists, names, file_links, file_hash) = (sets.lists("Files")?, usage.strings("Filename")?, usage.links("File")?, files.strings("Hash")?);
-    Ok(lists[set].iter().filter_map(|&k| usage.row(k)).filter_map(|u| {
-        Some((names[u].clone()?, file_links[u].and_then(|k| files.row(k)).and_then(|r| file_hash[r].clone())?))
-    }).collect())
+    let (lists, names, file_links, file_hash) = (sets.lists("Files")?, usage.texts("Filename")?, usage.links("File")?, files.texts("Hash")?);
+    let out = lists[set].iter().filter_map(|&k| usage.row(k)).filter_map(|u| {
+        Some((names.get(u)?, file_links[u].and_then(|k| files.row(k)).and_then(|r| file_hash.get(r))?))
+    }).collect();
+    names.sound().and_then(|()| file_hash.sound()).map(|()| out)
 }
 
 /// Every chart's background image: chart hash → the image file's content hash.
@@ -419,12 +448,13 @@ pub fn backgrounds(path: &Path) -> R<HashMap<String, String>> {
     let realm = Realm::open(path)?;
     let (beatmap, sets, meta, usage, files) = (realm.table("Beatmap")?, realm.table("BeatmapSet")?, realm.table("BeatmapMetadata")?, realm.table("RealmNamedFileUsage")?, realm.table("File")?);
     let (hashes, b_set, b_meta, wanted) = (beatmap.strings("Hash")?, beatmap.links("BeatmapSet")?, beatmap.links("Metadata")?, meta.strings("BackgroundFile")?);
-    let (lists, names, file_links, file_hash) = (sets.lists("Files")?, usage.strings("Filename")?, usage.links("File")?, files.strings("Hash")?);
-    Ok((0..beatmap.len()).filter_map(|i| {
+    let (lists, names, file_links, file_hash) = (sets.lists("Files")?, usage.texts("Filename")?, usage.links("File")?, files.texts("Hash")?);
+    let out = (0..beatmap.len()).filter_map(|i| {
         let name = wanted[b_meta[i].and_then(|k| meta.row(k))?].as_deref()?.to_lowercase();
-        let u = lists[b_set[i].and_then(|k| sets.row(k))?].iter().filter_map(|&k| usage.row(k)).find(|&u| names[u].as_deref().is_some_and(|n| n.to_lowercase() == name))?;
-        Some((hashes[i].clone()?, file_hash[file_links[u].and_then(|k| files.row(k))?].clone()?))
-    }).collect())
+        let u = lists[b_set[i].and_then(|k| sets.row(k))?].iter().filter_map(|&k| usage.row(k)).find(|&u| names.get(u).is_some_and(|n| n.to_lowercase() == name))?;
+        Some((hashes[i].clone()?, file_hash.get(file_links[u].and_then(|k| files.row(k))?)?))
+    }).collect();
+    names.sound().and_then(|()| file_hash.sound()).map(|()| out)
 }
 
 /// One difficulty of a set, any ruleset.
@@ -466,12 +496,13 @@ pub fn sets(path: &Path) -> R<(Vec<Set>, std::collections::HashSet<String>)> {
             scored.insert(k);
         }
     }
-    let (usage_name, usage_file, file_hash) = (usage.strings("Filename")?, usage.links("File")?, files.strings("Hash")?);
+    let (usage_name, usage_file, file_hash) = (usage.texts("Filename")?, usage.links("File")?, files.texts("Hash")?);
     let (s_gone, s_online, s_status, s_files) = (sets.bools("DeletePending")?, sets.ints("OnlineID")?, sets.ints("Status")?, sets.lists("Files")?);
     let mut out: Vec<Set> = (0..sets.len()).map(|i| Set {
         key: sets.keys[i], online_id: s_online[i].filter(|&o| o > 0), status: s_status[i].unwrap_or(STATUS_NONE), title: String::new(), maps: Vec::new(),
-        files: s_files[i].iter().filter_map(|&k| usage.row(k)).filter_map(|u| Some((usage_name[u].clone()?, file_hash[usage_file[u].and_then(|k| files.row(k))?].clone()?))).collect(),
+        files: s_files[i].iter().filter_map(|&k| usage.row(k)).filter_map(|u| Some((usage_name.get(u)?, file_hash.get(usage_file[u].and_then(|k| files.row(k))?)?))).collect(),
     }).collect();
+    usage_name.sound().and_then(|()| file_hash.sound())?;
     let (b_set, b_rule, b_hash, b_md5, b_status, b_last) = (beatmap.links("BeatmapSet")?, beatmap.links("Ruleset")?, beatmap.strings("Hash")?, beatmap.strings("MD5Hash")?, beatmap.ints("Status")?, beatmap.times("LastPlayed")?);
     let (b_name, b_meta, b_diff) = (beatmap.strings("DifficultyName")?, beatmap.links("Metadata")?, beatmap.links("Difficulty")?);
     let (m_title, m_artist, d_cs) = (meta.strings("Title")?, meta.strings("Artist")?, diff.floats("CircleSize")?);
@@ -495,11 +526,14 @@ pub fn sets(path: &Path) -> R<(Vec<Set>, std::collections::HashSet<String>)> {
     Ok((out.into_iter().zip(s_gone).filter(|(_, gone)| !gone).map(|x| x.0).collect(), collected))
 }
 
-pub fn dump(path: &Path, maps: bool, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
+/// lazer_scores.js over a snapshot: one object per mania score; `maps` gets one {"map": …} per installed mania difficulty (a
+/// library's at once were ~300 MB) and what it was given counts only once this returns Ok. `recent`: only scores from this JS
+/// timestamp on, as (seconds, nanoseconds).
+pub fn dump(path: &Path, maps: Option<&mut dyn FnMut(Value)>, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
     dump_realm(&Realm::open(path)?, maps, recent)
 }
 
-pub fn dump_realm(realm: &Realm, maps: bool, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
+pub fn dump_realm(realm: &Realm, maps: Option<&mut dyn FnMut(Value)>, recent: Option<(i64, i64)>) -> R<Vec<Value>> {
     let rules = realm.table("Ruleset")?;
     let names = rules.strings("ShortName")?;
     let mania = names.iter().position(|n| n.as_deref() == Some("mania")).map(|i| rules.keys[i]);
@@ -509,10 +543,10 @@ pub fn dump_realm(realm: &Realm, maps: bool, recent: Option<(i64, i64)>) -> R<Ve
     let usage = realm.table("RealmNamedFileUsage")?;
     let files = realm.table("File")?;
     let (user_name, user_id) = (users.strings("Username")?, users.ints("OnlineID")?);
-    let (usage_name, usage_file) = (usage.strings("Filename")?, usage.links("File")?);
-    let file_hash = files.strings("Hash")?;
-    let hash_of = |key: Option<i64>| key.and_then(|k| files.row(k)).and_then(|r| file_hash[r].clone());
-    let (b_online, b_md5, b_status) = (beatmap.ints("OnlineID")?, beatmap.strings("MD5Hash")?, beatmap.ints("Status")?);
+    let (usage_name, usage_file) = (usage.texts("Filename")?, usage.links("File")?);
+    let file_hash = files.texts("Hash")?;
+    let hash_of = |key: Option<i64>| key.and_then(|k| files.row(k)).and_then(|r| file_hash.get(r));
+    let (b_online, b_md5, b_status) = (beatmap.ints("OnlineID")?, beatmap.texts("MD5Hash")?, beatmap.ints("Status")?);
     let mut out = Vec::new();
     let Some(mania) = mania else { return Ok(out) };
     let (s_rule, s_deleted, s_id, s_hash, s_acc) = (score.links("Ruleset")?, score.bools("DeletePending")?, score.uuids("ID")?, score.strings("BeatmapHash")?, score.floats("Accuracy")?);
@@ -526,25 +560,25 @@ pub fn dump_realm(realm: &Realm, maps: bool, recent: Option<(i64, i64)>) -> R<Ve
         }
         let b = s_map[i].and_then(|k| beatmap.row(k));
         let user = s_user[i].and_then(|k| users.row(k));
-        let replay = s_files[i].iter().filter_map(|&k| usage.row(k)).find(|&u| usage_name[u].as_deref() == Some("replay.osr")).and_then(|u| hash_of(usage_file[u]));
+        let replay = s_files[i].iter().filter_map(|&k| usage.row(k)).find(|&u| usage_name.get(u).as_deref() == Some("replay.osr")).and_then(|u| hash_of(usage_file[u]));
         out.push(json!({
             "id": s_id[i], "hash": s_hash[i], "acc": s_acc[i], "total": s_total[i], "combo": s_combo[i], "rank": s_rank[i], "date": s_date[i].map_or(Value::Null, iso),
             "mods": s_mods[i], "stats": s_stats[i], "user": user.and_then(|u| user_name[u].clone()), "user_id": user.and_then(|u| user_id[u]), "online_id": s_online[i],
             "legacy_online_id": s_legacy_id[i], "legacy": s_legacy[i], "client": s_client[i], "max_stats": s_max[i], "replay_sha256": replay, "pauses": s_pauses[i],
-            "beatmap_id": b.and_then(|b| b_online[b]), "md5": b.and_then(|b| b_md5[b].clone()), "status": b.and_then(|b| b_status[b]),
+            "beatmap_id": b.and_then(|b| b_online[b]), "md5": b.and_then(|b| b_md5.get(b)), "status": b.and_then(|b| b_status[b]),
         }));
     }
-    if !maps {
-        return Ok(out);
-    }
+    let Some(each) = maps else {
+        return [&usage_name, &file_hash, &b_md5].iter().try_for_each(|t| t.sound()).map(|()| out);
+    };
     let sets = realm.table("BeatmapSet")?;
     let meta = realm.table("BeatmapMetadata")?;
     let diff = realm.table("BeatmapDifficulty")?;
     let (set_deleted, set_online, set_files) = (sets.bools("DeletePending")?, sets.ints("OnlineID")?, sets.lists("Files")?);
-    let (m_title, m_artist, m_audio, m_author) = (meta.strings("Title")?, meta.strings("Artist")?, meta.strings("AudioFile")?, meta.links("Author")?);
+    let (m_title, m_artist, m_audio, m_author) = (meta.texts("Title")?, meta.texts("Artist")?, meta.texts("AudioFile")?, meta.links("Author")?);
     let (d_cs, d_od) = (diff.floats("CircleSize")?, diff.floats("OverallDifficulty")?);
     let (b_rule, b_hidden, b_set, b_meta, b_diff) = (beatmap.links("Ruleset")?, beatmap.bools("Hidden")?, beatmap.links("BeatmapSet")?, beatmap.links("Metadata")?, beatmap.links("Difficulty")?);
-    let (b_hash, b_online_md5, b_length, b_name, b_last) = (beatmap.strings("Hash")?, beatmap.strings("OnlineMD5Hash")?, beatmap.floats("Length")?, beatmap.strings("DifficultyName")?, beatmap.times("LastPlayed")?);
+    let (b_hash, b_online_md5, b_length, b_name, b_last) = (beatmap.texts("Hash")?, beatmap.texts("OnlineMD5Hash")?, beatmap.floats("Length")?, beatmap.texts("DifficultyName")?, beatmap.times("LastPlayed")?);
     for i in 0..beatmap.len() {
         let set = b_set[i].and_then(|k| sets.row(k));
         if b_rule[i] != Some(mania) || b_hidden[i] || set.is_none_or(|s| set_deleted[s]) {
@@ -553,18 +587,19 @@ pub fn dump_realm(realm: &Realm, maps: bool, recent: Option<(i64, i64)>) -> R<Ve
         let set = set.unwrap();
         let m = b_meta[i].and_then(|k| meta.row(k));
         let d = b_diff[i].and_then(|k| diff.row(k));
-        let wanted = m.and_then(|m| m_audio[m].as_deref()).filter(|a| !a.is_empty());
-        let audio = wanted.and_then(|name| {
+        let wanted = m.and_then(|m| m_audio.get(m)).filter(|a| !a.is_empty());
+        let audio = wanted.as_ref().and_then(|name| {
             let name = name.to_lowercase();
-            set_files[set].iter().filter_map(|&k| usage.row(k)).find(|&u| usage_name[u].as_deref().unwrap_or("").to_lowercase() == name).and_then(|u| hash_of(usage_file[u]))
+            set_files[set].iter().filter_map(|&k| usage.row(k)).find(|&u| usage_name.get(u).unwrap_or_default().to_lowercase() == name).and_then(|u| hash_of(usage_file[u]))
         });
         let author = m.and_then(|m| m_author[m]).and_then(|k| users.row(k));
-        out.push(json!({
-            "map": b_hash[i], "beatmap_id": b_online[i], "set_id": set_online[set], "md5": b_md5[i], "online_md5": b_online_md5[i], "audio_sha": audio,
+        each(json!({
+            "map": b_hash.get(i), "beatmap_id": b_online[i], "set_id": set_online[set], "md5": b_md5.get(i), "online_md5": b_online_md5.get(i), "audio_sha": audio,
             "audio_required": wanted.is_some(), "creator": author.and_then(|a| user_name[a].clone()), "status": b_status[i], "keys": d.map(|d| d_cs[d]), "od": d.map(|d| d_od[d]),
-            "length": b_length[i], "title": m.and_then(|m| m_title[m].clone()), "artist": m.and_then(|m| m_artist[m].clone()), "version": b_name[i], "last_played": b_last[i].map_or(Value::Null, iso),
+            "length": b_length[i], "title": m.and_then(|m| m_title.get(m)), "artist": m.and_then(|m| m_artist.get(m)), "version": b_name.get(i), "last_played": b_last[i].map_or(Value::Null, iso),
         }));
     }
+    [&usage_name, &file_hash, &b_md5, &b_hash, &b_online_md5, &b_name, &m_title, &m_artist, &m_audio].iter().try_for_each(|t| t.sound())?;
     Ok(out)
 }
 

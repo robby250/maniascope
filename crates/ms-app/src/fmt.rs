@@ -155,7 +155,7 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
     // the usual range: tooltip only (user 2026-11-22)
     let mut parts: Vec<Line> = vec![vec![bold(format!("Expected{} ~{mid:.1}%", if c.unstable.is_some() { " (unstable)" } else { "" }))]];
     if let Some(f) = c.fail.filter(|&f| f >= FAIL_SHOWN) {
-        parts.push(vec![Span { bold: true, color: Some(fail_colour(f)), ..small(format!("⚠ {:.0}% fail", 100. * f)) }]);
+        parts.push(vec![Span { bold: true, color: Some(fail_colour(f)), ..small(format!("{:.0}% fail", 100. * f)) }]);
     }
     if c.random {
         parts.push(vec![small("≈ with Random")]);
@@ -177,8 +177,10 @@ pub fn prediction_line(c: &Card, pp: bool, shown: &Shown) -> (Line, String) {
     }
     let line = parts.join(&small(" · "));
     let mut tip = vec![format!("Your expected accuracy on this map at this rate, from your own plays: ~{mid:.1}%, usually {lo:.1}–{hi:.1}%")];
-    if let Some(f) = c.fail.filter(|&f| f >= FAIL_SHOWN) {
-        tip.push(format!("Fail chance {:.0}%: at your expected accuracy, judged note by note where this map is hardest, its HP drain empties the health bar in about {:.0}% of plays. Easy, Difficulty Adjust's drain, No Fail or a lower rate change it", 100. * f, 100. * f));
+    // in the tooltip on every map, on the card from FAIL_SHOWN (user 2026-12-17: "so you can see it for any map")
+    if let Some(f) = c.fail {
+        let pct = if f < 0.005 { "under 1".to_string() } else { format!("{:.0}", 100. * f) };
+        tip.push(format!("Fail chance {pct}%: at your expected accuracy, judged note by note where this map is hardest, its HP drain empties the health bar in about {pct}% of plays. Easy, Difficulty Adjust's drain, No Fail or a lower rate change it"));
     }
     if let Some(x) = c.unstable {
         tip.push(format!("Unstable: results on this map swing about {x:.1}× wider than on a usual map. Its hands keep re-striking the same chords, so a run either stays clean or one slip throws you off the pattern and is hard to recover from; Expected is the average of both"));
@@ -363,9 +365,11 @@ mod tests {
         let text = |l: &Line| l.iter().map(|s| s.text.as_str()).collect::<String>();
         let card = |fail| Card { acc_mid: 0.95, acc_lo: 0.93, acc_hi: 0.96, fail, ..Default::default() };
         let (line, tip) = prediction_line(&card(Some(0.29)), false, &shown);
-        assert!(!text(&line).contains("fail") && !tip.contains("Fail chance"));
+        assert!(!text(&line).contains("fail") && tip.contains("Fail chance 29%"), "the tooltip shows it on every map");
+        assert!(prediction_line(&card(Some(0.001)), false, &shown).1.contains("Fail chance under 1%"));
+        assert!(!prediction_line(&card(None), false, &shown).1.contains("Fail chance"), "not simulated yet");
         let (line, tip) = prediction_line(&card(Some(0.42)), false, &shown);
-        assert!(text(&line).contains("⚠ 42% fail") && tip.contains("Fail chance 42%"), "{}", text(&line));
+        assert!(text(&line).contains("42% fail") && tip.contains("Fail chance 42%"), "{}", text(&line));
         assert_eq!(fail_colour(0.3), Color32::from_rgb(0xff, 0xd8, 0x30));
         assert_eq!(fail_colour(0.6), Color32::from_rgb(0xff, 0x44, 0x44));
         assert_eq!(fail_colour(0.95), Color32::from_rgb(0xff, 0x44, 0x44));

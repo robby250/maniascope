@@ -4,7 +4,6 @@ use crate::catalog::{library, Inst, Pick, rate_label};
 use ms_calc::features::features_batch;
 use ms_calc::params::Params;
 use ms_calc::val::Val;
-use ms_data::codec;
 use ms_data::public::Public;
 use ms_data::store::{kv_get, tracked_events, Db, Result};
 use ms_data::webmaps::{web_dir, workers, Web};
@@ -12,6 +11,7 @@ use ms_model::choices::{ChoiceList, Choices, Forecast, Ranking};
 use ms_model::predict::{Consts, FeatStore, Feats, HashMap, PredModel, PredSession, ScoreJob, Targets, MAX_RATE, MIN_RATE};
 use ms_model::session::Session;
 use ms_model::skills;
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -40,6 +40,9 @@ fn invert_rating(keys: i64, overall: f64) -> f64 {
     (a + b * overall.max(0.05).ln()).exp()
 }
 
+/// Maps at their targets that make a list without waiting for more rates: twice what a tab shows.
+const ENOUGH: usize = if cfg!(test) { 10 } else { 40 }; // the test library has 24 charts
+
 /// The fit's p10–p90 residual of `invert_rating` (ln ±0.2).
 const INVERT_SPREAD: f64 = 1.2214;
 
@@ -65,10 +68,6 @@ pub(crate) fn chart_bytes(db: &Db, inst: &Inst, root: &std::path::Path) -> Optio
         return crate::converts::bytes(inst, root);
     }
     inst.path.clone().or_else(|| ms_data::paths::local_file(&inst.sha256, root)).and_then(|p| std::fs::read(p).ok())
-}
-
-pub fn profile() -> Vec<String> {
-    ms_calc::taxonomy::kept().filter(|s| ms_calc::taxonomy::shown(*s)).map(|s| s.name().to_string()).collect()
 }
 
 pub fn offerable(rate: f64, client: &str) -> bool {
@@ -237,13 +236,43 @@ pub enum Update {
     Failed { error: String, mode: String, revision: u64, generation: u64 },
 }
 
+/// Calculator, keymodes, library and website versions, client, converts, inverts.
+type CatalogKey = (String, Vec<i64>, Option<i64>, Option<std::time::SystemTime>, String, Vec<(i64, Vec<i64>)>, bool);
+/// Tab, catalogue, website window, skills, sliders, targets, (rates, density weight).
+type Asks = (String, Option<CatalogKey>, Option<Vec<(i64, u64, u64)>>, Vec<String>, skills::Tuning, Targets, (f64, f64, f64));
+
+/// What a request needs once a library, a fit and a public pack, not once a play: the scoring jobs in catalogue order, made when
+/// the store had taken the public rows and the fit's fixed parts.
+struct Ready {
+    catalog: Arc<HashMap<String, Arc<Inst>>>,
+    public: Arc<Public>,
+    model: Arc<PredModel>,
+    jobs: Vec<ScoreJob>,
+}
+
+impl Ready {
+    fn of(&self, b: &Builder, r: &Request) -> bool {
+        Arc::ptr_eq(&self.catalog, &b.catalog) && Arc::ptr_eq(&self.public, &r.public) && Arc::ptr_eq(&self.model, &r.model)
+    }
+}
+
+/// The whole library scored behind the last list (its warm flag, when): the list after the next play starts from it.
+struct Scored {
+    choices: Choices,
+    warm: bool,
+    at: std::time::Instant,
+}
+
+/// A session older than this has cooled or tired too far for its scoring to stand for the next list.
+const SCORED_FOR: std::time::Duration = std::time::Duration::from_secs(900);
+
 pub struct Builder {
     pub store: Arc<RwLock<FeatStore>>,
-    pub(crate) catalog: HashMap<String, Arc<Inst>>,
+    pub(crate) catalog: Arc<HashMap<String, Arc<Inst>>>, // shared with each publication: a change makes a new one
     order: Vec<String>, // catalogue order: library, then website; equal-valued copies of a chart resolve by it
     rated: HashMap<String, f64>,
     rated_calc: String,
-    catalog_key: Option<(String, Vec<i64>, Option<i64>, Option<std::time::SystemTime>, String, Vec<(i64, Vec<i64>)>, bool)>,
+    catalog_key: Option<CatalogKey>,
     index_size: usize, // converts indexed before the next publication; grows, so the first show up quickly
     catalog_error: String,
     // The store outlives the catalogue: a playlist switch (other keymodes, converts, Invert) re-decoded and re-scored every
@@ -254,8 +283,13 @@ pub struct Builder {
     // the convert index re-read it on every pass.
     library: Option<((Option<i64>, String), Arc<Vec<Inst>>, String)>,
     loaded_rowid: i64,
+    loaded_from: &'static str, // the table those ids are of (`feats::schema`)
     web: HashSet<String>,
     window: Option<Vec<(i64, u64, u64)>>,
+    ready: Option<Ready>,
+    asked: Option<Asks>, // what the last published list was asked for, but the session
+    scored: Option<Scored>,
+    changed: HashSet<String>, // charts with rows stored since `scored`
     installed_md5: HashSet<String>,
     pub prm: Arc<Params>,
     pub wanted: Arc<dyn Fn() -> bool + Send + Sync>, // a newer request is waiting, or the app is closing
@@ -275,7 +309,7 @@ fn publish_job(sha: &str, inst: &Inst, public: &Public) -> ScoreJob {
 
 impl Builder {
     pub fn new(store: Arc<RwLock<FeatStore>>, prm: Arc<Params>) -> Builder {
-        Builder { store, catalog: HashMap::default(), order: Vec::new(), rated: HashMap::default(), rated_calc: String::new(), catalog_key: None, catalog_error: String::new(), store_key: None, loaded: HashSet::new(), library: None, loaded_rowid: 0, web: HashSet::new(), window: None, installed_md5: HashSet::new(), index_size: 256,
+        Builder { store, catalog: Arc::default(), ready: None, order: Vec::new(), rated: HashMap::default(), rated_calc: String::new(), catalog_key: None, catalog_error: String::new(), store_key: None, loaded: HashSet::new(), library: None, loaded_rowid: 0, loaded_from: "", web: HashSet::new(), window: None, asked: None, scored: None, changed: HashSet::new(), installed_md5: HashSet::new(), index_size: 256,
                   prm, wanted: Arc::new(|| false), busy: Arc::new(|| false), game: Arc::new(|| false), emit: Arc::new(|_| {}) }
     }
 
@@ -297,20 +331,24 @@ impl Builder {
 
     /// Worker._restore_local: the last list's references under this session, before the library is read. Saved choices
     /// are only chart/rate references, so they survive a calculator update and predictions are always current.
-    pub fn restore(&mut self, db: &Db, r: &Request, refs: &[(String, f64)], installed: &[Arc<Inst>]) -> Result<(Arc<ChoiceList>, Arc<HashMap<String, Arc<Inst>>>)> {
-        self.catalog = installed.iter().map(|i| (i.sha256.clone(), i.clone())).collect();
-        self.apply_converts(db, &r.converts)?; // a saved list is half converts on 10K, none with a library row
-        self.apply_inverts(db, wants_invert(r).then(|| invert_tag(&r.client)))?;
-        let mut source = crate::evidence::FeatureSource { public: r.public.clone(), calc: r.calc.clone(), cache: Default::default() };
-        let mut store = FeatStore::new(skills::feat_trees(), profile(), r.model.c.clone(), STRUCTURE_VERSION).expect("skill trees");
+    pub fn restore(&mut self, db: &Db, r: &Request, refs: &[(String, f64)], installed: &mut dyn Iterator<Item = &Arc<Inst>>) -> Result<(Arc<ChoiceList>, Arc<HashMap<String, Arc<Inst>>>)> {
+        // only the listed charts and what they are made from: reading every convert and Invert chart took 1.5 s
+        let mut listed: HashSet<String> = refs.iter().map(|x| x.0.clone()).collect();
+        let sources: Vec<Option<String>> = refs.iter().map(|x| db.prepare_cached("SELECT source FROM mod_charts WHERE sha=?")?.query_row([&x.0], |r| r.get(0)).optional()).collect::<Result<_>>()?;
+        listed.extend(sources.into_iter().flatten());
+        self.catalog = installed.filter(|i| listed.contains(&i.sha256)).map(|i| (i.sha256.clone(), i.clone())).collect::<HashMap<_, _>>().into();
+        self.apply_converts(db, &r.converts, Some(&listed))?; // a saved list is half converts on 10K, none with a library row
+        self.apply_inverts(db, wants_invert(r).then(|| invert_tag(&r.client)), Some(&listed))?;
+        let key = |sha: &str, rate: f64| format!("{sha}@{rate:.3}|{}", r.calc);
+        let mut rows: HashMap<String, crate::rows::Row> = crate::rows::of_keys(db, &refs.iter().map(|x| key(&x.0, x.1)).collect::<Vec<_>>())?.into_iter().map(|x| (x.key.clone(), x)).collect();
+        let mut store = FeatStore::new(crate::rows::packer());
         let (mut catalog, mut order): (HashMap<String, Arc<Inst>>, Vec<String>) = Default::default();
         let mut found = Vec::new();
         for (sha, rate) in refs {
             let Some(inst) = self.catalog.get(sha) else { continue };
-            let key = source.key(sha, *rate);
-            if let Some(f) = source.lookup(db, &key)? {
-                store.put(sha, *rate, &f);
-                found.push((sha, *rate, f));
+            if let Some(row) = rows.remove(&key(sha, *rate)) {
+                found.push((sha, *rate, row.pack.clone()));
+                store.put_entry(sha, row.entry, row.pack);
                 if catalog.insert(sha.clone(), inst.clone()).is_none() {
                     order.push(sha.clone());
                 }
@@ -325,9 +363,9 @@ impl Builder {
             .map_err(rusqlite::Error::InvalidParameterName)?;
         // joins the shared store: replacing it emptied another tab's loaded charts
         let mut shared = self.store.write().unwrap();
-        for (sha, rate, f) in &found {
-            if !shared.has_rate(sha, *rate) {
-                shared.put(sha, *rate, f);
+        for (sha, rate, pack) in found {
+            if let Some(e) = ms_model::predict::unpack(&pack).filter(|_| !shared.has_rate(sha, rate)) {
+                shared.put_entry(sha, e, pack);
             }
         }
         drop(shared);
@@ -361,7 +399,7 @@ impl Builder {
         }
         let mut store = self.store.write().unwrap();
         for sha in self.web.iter().filter(|s| !wanted.contains_key(*s)).cloned().collect::<Vec<_>>() {
-            self.catalog.remove(&sha);
+            Arc::make_mut(&mut self.catalog).remove(&sha);
             store.drop_chart(&sha);
             self.loaded.remove(&sha);
         }
@@ -385,27 +423,18 @@ impl Builder {
                     store.put(sha, rate, &f);
                 }
             }
-            self.catalog.insert(sha.clone(), Arc::new(inst));
+            Arc::make_mut(&mut self.catalog).insert(sha.clone(), Arc::new(inst));
             added.push(sha.clone());
         }
         self.order.retain(|s| self.catalog.contains_key(s));
         self.order.extend(added.iter().cloned());
+        drop(store);
         if self.loaded_rowid != 0 {
             // The SQLite cursor already passed these charts' rows: read just theirs (primary-key range per chart).
-            let mut q = db.prepare("SELECT key,data FROM feats WHERE key>=? AND key<?")?;
-            for sha in &added {
-                let rows: Vec<(String, Vec<u8>)> = q.query_map([format!("{sha}@"), format!("{sha}A")], read_row)?.collect::<Result<_>>()?;
-                for (key, data) in rows {
-                    if let Some((rate, calc)) = key.split_once('@').and_then(|x| x.1.split_once('|')) {
-                        let rate: f64 = rate.parse().unwrap_or(0.);
-                        if calc == r.calc && offerable(rate, &r.client) {
-                            if let Ok(Val::Dict(f)) = codec::load(&data) {
-                                store.put(sha, rate, &f);
-                            }
-                        }
-                    }
-                }
-            }
+            crate::rows::of_charts(db, &added, &mut |rows| {
+                put_rows(&mut self.store.write().unwrap(), rows, r, &|_| true);
+                true
+            })?;
         }
         self.web.retain(|s| wanted.contains_key(s));
         self.web.extend(added);
@@ -414,17 +443,18 @@ impl Builder {
 
     /// Indexed converts join the catalogue when enabled. An imported one is a library row by now: it stays a convert, and
     /// leaves with its setting.
-    fn apply_converts(&mut self, db: &Db, enabled: &[(i64, Vec<i64>)]) -> Result<()> {
+    fn apply_converts(&mut self, db: &Db, enabled: &[(i64, Vec<i64>)], only: Option<&HashSet<String>>) -> Result<()> {
         let mut gone: HashSet<String> = HashSet::new();
         // a convert leaves with its source: a chart deleted or hidden in lazer (user 2026-11-25) is no longer in `installed`
-        let library: HashSet<String> = db.prepare("SELECT sha256 FROM installed")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        for row in crate::converts::rows(db)? {
-            let present = row.source_web || row.convert_of.as_ref().is_some_and(|s| library.contains(s));
+        let library: HashSet<String> = if only.is_some() { HashSet::new() } else { db.prepare("SELECT sha256 FROM installed")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()? };
+        let mut one = db.prepare_cached("SELECT 1 FROM installed WHERE sha256=?")?;
+        for row in crate::converts::rows(db, only)? {
+            let present = row.source_web || row.convert_of.as_ref().is_some_and(|s| if only.is_some() { one.exists([s]).unwrap_or(false) } else { library.contains(s) });
             let enabled = present && !row.sound_diff() && enabled.iter().any(|(t, s)| *t == row.keys && s.contains(&row.source_keys));
             let sha = row.sha256.clone();
-            match self.catalog.get_mut(&sha) {
+            match Arc::make_mut(&mut self.catalog).get_mut(&sha) {
                 Some(_) if !enabled => {
-                    self.catalog.remove(&sha);
+                    Arc::make_mut(&mut self.catalog).remove(&sha);
                     gone.insert(sha);
                 }
                 Some(inst) => {
@@ -433,7 +463,7 @@ impl Builder {
                 }
                 None if enabled => {
                     self.order.push(sha.clone());
-                    self.catalog.insert(sha, Arc::new(row));
+                    Arc::make_mut(&mut self.catalog).insert(sha, Arc::new(row));
                 }
                 None => {}
             }
@@ -445,14 +475,14 @@ impl Builder {
     }
 
     /// Charts already rated under Invert join the catalogue while the Inverse mod skill is picked, each beside its source.
-    fn apply_inverts(&mut self, db: &Db, tag: Option<&str>) -> Result<()> {
-        self.catalog.retain(|_, i| i.invert_of.is_none());
+    fn apply_inverts(&mut self, db: &Db, tag: Option<&str>, only: Option<&HashSet<String>>) -> Result<()> {
+        Arc::make_mut(&mut self.catalog).retain(|_, i| i.invert_of.is_none());
         let catalog = &self.catalog;
         self.order.retain(|s| catalog.contains_key(s));
         let Some(tag) = tag else { return Ok(()) };
         let rows: Vec<(String, String, Option<String>)> = db.prepare("SELECT sha, source, md5 FROM mod_charts WHERE tag=?")?.query_map([tag], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut hashed = Vec::new();
-        for (sha, source, md5) in rows {
+        for (sha, source, md5) in rows.into_iter().filter(|x| only.is_none_or(|o| o.contains(&x.0))) {
             // a convert is in the catalogue while its keymode's converts are on: under Invert it is a source like your own maps
             // (user 2026-11-21: 10K has few easy maps of its own); a website chart isn't
             let Some(src) = self.catalog.get(&source).filter(|i| i.installed || i.convert_of.is_some()) else { continue };
@@ -464,7 +494,7 @@ impl Builder {
             }) else { continue };
             let inst = invert_inst(src, &sha, md5, tag);
             self.order.push(sha.clone());
-            self.catalog.insert(sha, Arc::new(inst));
+            Arc::make_mut(&mut self.catalog).insert(sha, Arc::new(inst));
         }
         if !hashed.is_empty() {
             let tx = db.unchecked_transaction()?;
@@ -514,18 +544,26 @@ impl Builder {
         let threads = if (self.game)() { (cores / 4).max(1) } else { workers(None) };
         let data: Vec<(Vec<u8>, Vec<f64>)> = jobs.iter().map(|(_, d)| (d.clone(), vec![1.])).collect();
         let done = features_batch(&data, threads, &self.prm);
+        // the ratings are committed before what points at them: they are in another file
+        let shas: Vec<String> = jobs.iter().map(|(_, bytes)| crate::engine::hashes(bytes).0).collect();
+        let tx = db.unchecked_transaction()?;
+        for (sha, fs) in shas.iter().zip(&done).filter_map(|(s, r)| Some((s, r.as_ref().ok()?))) {
+            for (rate, f) in fs {
+                ms_data::feats::put(&tx, &format!("{sha}@{rate:.3}|{}", r.calc), &Val::Dict(f.clone()))?;
+            }
+        }
+        tx.commit()?;
         let tx = db.unchecked_transaction()?;
         let mut store = self.store.write().unwrap();
         for ((inst, bytes), result) in jobs.iter().zip(done) {
             let (sha, md5) = crate::modcharts::register(db, &inst.sha256, tag, bytes)?;
             let Ok(fs) = result else { continue };
             for (rate, f) in fs {
-                tx.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@{rate:.3}|{}", r.calc), codec::encode(&Val::Dict(f.clone()))])?;
                 store.put(&sha, rate, &f);
             }
             if !self.catalog.contains_key(&sha) {
                 self.order.push(sha.clone());
-                self.catalog.insert(sha.clone(), Arc::new(invert_inst(inst, &sha, md5, tag)));
+                Arc::make_mut(&mut self.catalog).insert(sha.clone(), Arc::new(invert_inst(inst, &sha, md5, tag)));
             }
         }
         drop(store);
@@ -568,18 +606,25 @@ impl Builder {
         let threads = if (self.game)() { (cores / 4).max(1) } else { workers(None) };
         let prm = self.prm.clone();
         let done = ms_calc::background::background_map(&jobs, threads, |j| crate::converts::run(j, &prm));
+        // the ratings are committed before what points at them: they are in another file
+        let tx = db.unchecked_transaction()?;
+        for d in done.iter().flatten() {
+            for (rate, f) in &d.features {
+                ms_data::feats::put(&tx, &format!("{}@{rate:.3}|{}", d.sha, r.calc), &Val::Dict(f.clone()))?;
+            }
+        }
+        tx.commit()?;
         let tx = db.unchecked_transaction()?;
         let mut store = self.store.write().unwrap();
         for (job, result) in jobs.iter().zip(&done) {
             crate::converts::store(db, job, result.as_ref().ok())?;
             let Ok(d) = result else { continue };
             for (rate, f) in &d.features {
-                tx.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{}@{rate:.3}|{}", d.sha, r.calc), codec::encode(&Val::Dict(f.clone()))])?;
                 store.put(&d.sha, *rate, f);
             }
             if !self.catalog.contains_key(&d.sha) {
                 self.order.push(d.sha.clone());
-                self.catalog.insert(d.sha.clone(), Arc::new(crate::converts::inst(job, d)));
+                Arc::make_mut(&mut self.catalog).insert(d.sha.clone(), Arc::new(crate::converts::inst(job, d)));
             }
         }
         drop(store);
@@ -594,154 +639,88 @@ impl Builder {
             self.loaded.extend(missing); // load_new reads them with everything else
             return Ok(true);
         }
-        let suffix = format!("|{}", r.calc);
-        let mut q = db.prepare("SELECT key,data FROM feats WHERE key>? AND key<? AND rowid<=?")?;
-        for page in missing.chunks(256) {
+        for page in missing.chunks(512) {
             if !self.wait_idle() {
                 return Ok(false);
             }
-            let mut rows: Vec<(String, f64, Vec<u8>)> = Vec::new();
-            for sha in page {
-                for row in q.query_map(rusqlite::params![format!("{sha}@"), format!("{sha}A"), self.loaded_rowid], |x| Ok((read_row_at(x, 0)?, blob_at(x, 1)?)))? {
-                    let (key, data) = row?;
-                    let Some(rest) = key.strip_prefix(sha.as_str()).and_then(|k| k.strip_prefix('@')).and_then(|k| k.strip_suffix(suffix.as_str())) else { continue };
-                    let Ok(rate) = rest.parse::<f64>() else { continue };
-                    if offerable(rate, &r.client) {
-                        rows.push((sha.clone(), rate, data));
-                    }
-                }
-            }
-            let mut store = self.store.write().unwrap();
-            for (sha, rate, data) in &rows {
-                if let Ok(Val::Dict(f)) = codec::load(data) {
-                    store.put(sha, *rate, &f);
-                }
-            }
+            crate::rows::of_charts(db, page, &mut |rows| {
+                put_rows(&mut self.store.write().unwrap(), rows, r, &|_| true);
+                true
+            })?;
             self.loaded.extend(page.iter().cloned());
         }
         Ok(true)
     }
 
-    /// Features stored since the last request. Rowids are monotone for the append/replace-only feature table.
+    /// Features stored since the last request: a stored row never changes in place, so newer rows have higher ids.
     fn load_new(&mut self, db: &Db, r: &Request) -> Result<bool> {
-        let upper: i64 = db.query_row("SELECT COALESCE(MAX(rowid),0) FROM feats", [], |x| x.get(0))?;
-        let pattern = format!("%|{}", r.calc);
-        let mut q = db.prepare("SELECT rowid,key,data FROM feats WHERE rowid>? AND rowid<=? AND key LIKE ? ORDER BY rowid LIMIT 256")?;
-        while self.loaded_rowid < upper {
-            if !self.wait_idle() {
-                return Ok(false);
-            }
-            // Each bounded page is exhausted before decoding: a live cursor would hold up event commits.
-            let rows: Vec<(i64, String, Vec<u8>)> = q.query_map(rusqlite::params![self.loaded_rowid, upper, pattern], |x| Ok((x.get(0)?, read_row_at(x, 1)?, blob_at(x, 2)?)))?.collect::<Result<_>>()?;
-            if rows.is_empty() {
-                self.loaded_rowid = upper; // skip an irrelevant calculator tail
-                break;
-            }
-            let mut store = self.store.write().unwrap();
-            for (rowid, key, data) in rows {
-                self.loaded_rowid = rowid;
-                let Some((sha, rest)) = key.split_once('@') else { continue };
-                let Ok(rate) = rest.split('|').next().unwrap_or("").parse::<f64>() else { continue };
-                if (self.loaded.contains(sha) || self.catalog.contains_key(sha)) && offerable(rate, &r.client) {
-                    if let Ok(Val::Dict(f)) = codec::load(&data) {
-                        store.put(sha, rate, &f); // a damaged derived entry is recomputed
-                    }
-                }
-            }
+        let schema = ms_data::feats::schema(db)?;
+        if schema != self.loaded_from {
+            (self.loaded_from, self.loaded_rowid) = (schema, 0); // the rows moved to their own file: numbered anew
         }
-        Ok(true)
+        let upper = ms_data::feats::newest(db, schema)?;
+        if self.loaded_rowid >= upper {
+            return Ok(true);
+        }
+        let changed = std::cell::RefCell::new(HashSet::new());
+        let wanted = |sha: &str| {
+            let wanted = self.loaded.contains(sha) || self.catalog.contains_key(sha);
+            if wanted && self.scored.is_some() && !changed.borrow().contains(sha) {
+                changed.borrow_mut().insert(sha.to_string());
+            }
+            wanted
+        };
+        let read = crate::rows::after(db, schema, self.loaded_rowid, upper, &mut |rows| {
+            put_rows(&mut self.store.write().unwrap(), rows, r, &wanted);
+            self.wait_idle()
+        });
+        self.changed.extend(changed.into_inner());
+        let whole = match read {
+            Err(_) if ms_data::feats::schema(db)? != schema => return self.load_new(db, r), // the move ended under this read
+            x => x?,
+        };
+        if whole {
+            self.loaded_rowid = upper; // a stopped read starts over: its packed rows come first, in another order than the ids
+        }
+        Ok(whole)
     }
 
-    fn snapshot(&self, r: &Request, list: ChoiceList, failed: usize) -> Update {
-        let store = self.store.read().unwrap();
+    /// `store`: the caller's own guard. A second read of the lock while a writer waits for the first stops both for good
+    /// (G835LX 2026-12-23: a list after a play against the worker aiming its pick).
+    fn snapshot(&self, r: &Request, list: ChoiceList, failed: usize, store: &FeatStore) -> Update {
         let total = self.catalog.len();
         let analyzed = self.catalog.keys().filter(|s| store.current(s)).count();
-        Update::Ready(Published { mode: r.mode.clone(), candidates: Arc::new(list), catalog: Arc::new(self.catalog.clone()), selected_skills: r.selected_skills.clone(),
+        Update::Ready(Published { mode: r.mode.clone(), candidates: Arc::new(list), catalog: self.catalog.clone(), selected_skills: r.selected_skills.clone(),
                                   total, analyzed, failed, error: self.catalog_error.clone(), revision: r.revision, generation: r.generation,
                                   keys_by_mode: (r.keys.clone(), r.skills_keys.clone()) })
     }
 
-    /// One request, published once: the whole library re-predicted and the charts that can reach the top analysed at their
-    /// exact rates (user 2026-11-13: "merge them all into 1 stage"). Analysis of the rest goes on unpublished and joins
-    /// the next request; returns when finished or superseded.
-    pub fn build(&mut self, db: &Db, r: &Request) -> Result<()> {
-        if r.mode != "nps" && r.mode != "skills" {
-            return Ok(()); // PP never waits for an invisible tab
-        }
-        let allowed: Vec<i64> = if r.mode == "nps" { r.keys.clone() } else { r.skills_keys.clone() };
-        let imported = kv_get(db, "library_version").and_then(|v| v.as_i64()); // bumped only when the library changes
-        let web_path = web_dir().join("web.msp");
-        let web_mtime = std::fs::metadata(&web_path).and_then(|m| m.modified()).ok();
-        // another calculator's website list (the background carry hasn't reached it yet) offers nothing: its ratings aren't ours
-        let web = web_mtime.and_then(|_| Web::open(&web_path).ok()).filter(|w| w.calc == r.calc);
-        let reaches = (web_mtime.is_some() || !r.converts.is_empty() || wants_invert(r)).then(|| reach(&r.model, &allowed, &r.targets, &r.model.c));
-        let window = reaches.as_ref().map(|x| {
-            let mut v: Vec<(i64, u64, u64)> = x.iter().map(|(k, (a, b))| (*k, a.to_bits(), b.to_bits())).collect();
-            v.sort_unstable();
-            v
-        });
-        // The website window follows the accuracy target: a target change swaps only the website charts. Keying the
-        // whole catalogue on it re-decoded every analysed chart (user 2026-10-31).
-        let store_key = Some((r.calc.clone(), r.predictor.clone(), r.client.clone()));
-        if store_key != self.store_key {
-            *self.store.write().unwrap() = FeatStore::new(skills::feat_trees(), profile(), r.model.c.clone(), STRUCTURE_VERSION).expect("skill trees");
-            (self.store_key, self.catalog_key, self.loaded_rowid) = (store_key, None, 0);
-            self.loaded.clear();
-            self.web.clear();
-        }
-        let catalog_key = Some((r.calc.clone(), allowed.clone(), imported, web_mtime, r.client.clone(), r.converts.clone(), wants_invert(r)));
-        if catalog_key != self.catalog_key {
-            let (full, error) = self.library(db, &r.client)?;
-            self.catalog_error = error;
-            self.installed_md5 = full.iter().filter_map(|i| i.md5.clone()).collect();
-            self.order = full.iter().filter(|i| allowed.contains(&i.keys)).map(|i| i.sha256.clone()).collect();
-            self.catalog = full.iter().filter(|i| allowed.contains(&i.keys)).map(|i| (i.sha256.clone(), Arc::new(i.clone()))).collect();
-            self.apply_converts(db, &r.converts)?;
-            self.apply_inverts(db, wants_invert(r).then(|| invert_tag(&r.client)))?;
-            self.index_size = 256;
-            self.catalog_key = catalog_key;
+    /// The store and the analysis order behind a request: the public rows and the scoring jobs once a library, a fit and a public pack
+    /// (`Ready`), what the fit and the skills make of each new row → (charts without an analysis, charts with an old one).
+    fn prepare(&mut self, r: &Request, tables: &PredSession, selected: &[String], laps: &mut ms_data::laps::Laps) -> (Vec<String>, Vec<String>) {
+        let ready = self.ready.take().filter(|x| x.of(self, r));
+        if ready.is_none() {
+            // Public features of the installed revisions fill what the local cache lacks.
             {
                 let mut store = self.store.write().unwrap();
-                for sha in self.web.drain() {
-                    store.drop_chart(&sha);
-                    self.loaded.remove(&sha);
-                }
-            }
-            self.swap_web(db, r, &allowed, reaches.as_ref(), web.as_ref())?;
-            self.window = window;
-        } else if window != self.window {
-            self.swap_web(db, r, &allowed, reaches.as_ref(), web.as_ref())?;
-            self.window = window;
-        }
-        if !self.load_missing(db, r)? || !self.load_new(db, r)? {
-            return Ok(());
-        }
-        // Public features of the installed revisions fill what the local cache lacks.
-        {
-            let mut store = self.store.write().unwrap();
-            for (sha, inst) in &self.catalog {
-                let Some(md5) = inst.md5.as_ref() else { continue };
-                let Some(&bid) = r.public.md5_bid.get(md5) else { continue };
-                if !public_current(&r.public, bid, md5, &r.calc) {
-                    continue;
-                }
-                for rate in r.public.rates(bid) {
-                    if offerable(rate, &r.client) && !store.has_rate(sha, rate) {
-                        if let Some(Val::Dict(f)) = r.public.feature(bid, rate).filter(|f| matches!(f, Val::Dict(d) if d.f("keys") as i64 == inst.keys)) {
-                            store.put(sha, rate, &f);
+                for (sha, inst) in self.catalog.iter() {
+                    let Some(md5) = inst.md5.as_ref() else { continue };
+                    let Some(&bid) = r.public.md5_bid.get(md5) else { continue };
+                    if !public_current(&r.public, bid, md5, &r.calc) {
+                        continue;
+                    }
+                    for rate in r.public.rates(bid) {
+                        if offerable(rate, &r.client) && !store.has_rate(sha, rate) {
+                            if let Some(Val::Dict(f)) = r.public.feature(bid, rate).filter(|f| matches!(f, Val::Dict(d) if d.f("keys") as i64 == inst.keys)) {
+                                store.put(sha, rate, &f);
+                            }
                         }
                     }
                 }
             }
         }
-        let tables = (r.tables_for)(&allowed);
-        let skills_mode = r.mode == "skills";
-        let selected = skills::normalize(&r.selected_skills);
-        let forecast = Forecast { calc: r.calc.clone(), predictor: r.predictor.clone(), band_z: ms_model::predict::BAND_Z };
-        let score = |choices: &mut Choices, shas: &[String], catalog: &HashMap<String, Arc<Inst>>, store: &FeatStore, now: f64| -> std::result::Result<(), String> {
-            let jobs: Vec<ScoreJob> = shas.iter().filter_map(|s| catalog.get(s).map(|i| publish_job(s, i, &r.public))).collect();
-            r.model.score_into(choices, &tables, store, &jobs, &selected, &r.tuning, &r.targets, r.rates, skills_mode, !selected.is_empty(), r.nps_weight, now)
-        };
+        r.public.release(); // its pages were a sixth of the peak until the build was through
+        laps.lap("public rows");
         // Deterministic per-chart order spreads unplayed coverage across collections.
         let (mut unknown, mut enrich): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         {
@@ -758,7 +737,7 @@ impl Builder {
             // pattern and mode interleave; all of the remaining library still receives coverage.
             let nearest = |s: &str| store.rates(s).into_iter().min_by(|a, b| (a - 1.).abs().total_cmp(&(b - 1.).abs())).unwrap_or(1.);
             let mut sorted: Vec<(f64, String)> = enrich.drain(..).map(|s| {
-                let v = r.model.initial_value(&store, &publish_job(&s, &self.catalog[&s], &r.public), nearest(&s), &tables, r.targets.for_chart(self.catalog[&s].keys, None, &s));
+                let v = r.model.initial_value(&store, &publish_job(&s, &self.catalog[&s], &r.public), nearest(&s), tables, r.targets.for_chart(self.catalog[&s].keys, None, &s));
                 (v.unwrap_or(0.), s)
             }).collect();
             sorted.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -776,10 +755,145 @@ impl Builder {
                 });
             }
         }
+        laps.lap("analysis order");
+        let ready = ready.unwrap_or_else(|| Ready { catalog: self.catalog.clone(), public: r.public.clone(), model: r.model.clone(),
+                                                    jobs: self.order.iter().filter_map(|s| self.catalog.get(s).map(|i| publish_job(s, i, &r.public))).collect() });
+        // what this fit and these skills make of each chart, once: the scoring after every play reads it
+        self.store.write().unwrap().aimed(&r.model, selected, &r.tuning);
+        let made = self.store.read().unwrap().prepared(&r.model, &ready.jobs);
+        self.store.write().unwrap().keep(made);
+        self.ready = Some(ready);
+        laps.lap("fit");
+        (unknown, enrich)
+    }
+
+    fn keep_scored(&mut self, choices: &Choices, warm: bool) {
+        self.scored = Some(Scored { choices: choices.clone(), warm, at: std::time::Instant::now() });
+        self.changed.clear();
+    }
+
+    /// One request, published once: the whole library re-predicted and the charts that can reach the top analysed at their
+    /// exact rates (user 2026-11-13: "merge them all into 1 stage") when too few are there without. Analysis goes on unpublished and joins
+    /// the next request; returns when finished or superseded.
+    pub fn build(&mut self, db: &Db, r: &Request) -> Result<()> {
+        if r.mode != "nps" && r.mode != "skills" {
+            return Ok(()); // PP never waits for an invisible tab
+        }
+        let allowed: Vec<i64> = if r.mode == "nps" { r.keys.clone() } else { r.skills_keys.clone() };
+        let mut laps = ms_data::laps::Laps::default();
+        let imported = kv_get(db, "library_version").and_then(|v| v.as_i64()); // bumped only when the library changes
+        let web_path = web_dir().join("web.msp");
+        let web_mtime = std::fs::metadata(&web_path).and_then(|m| m.modified()).ok();
+        // another calculator's website list (the background carry hasn't reached it yet) offers nothing: its ratings aren't ours
+        let web = web_mtime.and_then(|_| Web::shared().ok()).filter(|w| w.calc == r.calc);
+        let reaches = (web_mtime.is_some() || !r.converts.is_empty() || wants_invert(r)).then(|| reach(&r.model, &allowed, &r.targets, &r.model.c));
+        let window = reaches.as_ref().map(|x| {
+            let mut v: Vec<(i64, u64, u64)> = x.iter().map(|(k, (a, b))| (*k, a.to_bits(), b.to_bits())).collect();
+            v.sort_unstable();
+            v
+        });
+        laps.lap("website file");
+        // The website window follows the accuracy target: a target change swaps only the website charts. Keying the
+        // whole catalogue on it re-decoded every analysed chart (user 2026-10-31).
+        let store_key = Some((r.calc.clone(), r.predictor.clone(), r.client.clone()));
+        if store_key != self.store_key {
+            *self.store.write().unwrap() = FeatStore::new(crate::rows::packer());
+            (self.store_key, self.catalog_key, self.loaded_rowid) = (store_key, None, 0);
+            self.loaded.clear();
+            self.web.clear();
+        }
+        let catalog_key = Some((r.calc.clone(), allowed.clone(), imported, web_mtime, r.client.clone(), r.converts.clone(), wants_invert(r)));
+        if catalog_key != self.catalog_key {
+            let (full, error) = self.library(db, &r.client)?;
+            self.catalog_error = error;
+            self.installed_md5 = full.iter().filter_map(|i| i.md5.clone()).collect();
+            self.order = full.iter().filter(|i| allowed.contains(&i.keys)).map(|i| i.sha256.clone()).collect();
+            self.catalog = Arc::new(full.iter().filter(|i| allowed.contains(&i.keys)).map(|i| (i.sha256.clone(), Arc::new(i.clone()))).collect());
+            self.apply_converts(db, &r.converts, None)?;
+            self.apply_inverts(db, wants_invert(r).then(|| invert_tag(&r.client)), None)?;
+            self.index_size = 256;
+            self.catalog_key = catalog_key;
+            {
+                let mut store = self.store.write().unwrap();
+                for sha in self.web.drain() {
+                    store.drop_chart(&sha);
+                    self.loaded.remove(&sha);
+                }
+            }
+            self.swap_web(db, r, &allowed, reaches.as_ref(), web.as_ref())?;
+            self.window = window;
+        } else if window != self.window {
+            self.swap_web(db, r, &allowed, reaches.as_ref(), web.as_ref())?;
+            self.window = window;
+        }
+        laps.lap("catalogue");
+        if !self.load_missing(db, r)? || !self.load_new(db, r)? {
+            return Ok(());
+        }
+        laps.lap("stored rows");
+        let tables = (r.tables_for)(&allowed);
+        let skills_mode = r.mode == "skills";
+        let selected = skills::normalize(&r.selected_skills);
+        let forecast = Forecast { calc: r.calc.clone(), predictor: r.predictor.clone(), band_z: ms_model::predict::BAND_Z };
+        let score = |choices: &mut Choices, jobs: &[ScoreJob], store: &FeatStore| {
+            r.model.score_into(choices, &tables, store, jobs, &selected, &r.tuning, &r.targets, r.rates, skills_mode, !selected.is_empty(), r.nps_weight, ms_data::store::now()).map_err(rusqlite::Error::InvalidParameterName)
+        };
         let memo_forecast = forecast.clone();
-        let mut memo = Choices::new(self.order.clone(), forecast);
+        let asks: Asks = (r.mode.clone(), self.catalog_key.clone(), self.window.clone(), selected.clone(), r.tuning.clone(), r.targets.clone(), (r.rates.0, r.rates.1, r.nps_weight));
         // `shown`: the request's list is out. Only an empty one (nothing analysed yet) is replaced by the first that isn't.
         let (mut bad, mut count, mut emitted, mut shown) = (HashMap::<String, String>::default(), 0usize, false, false);
+        // The same list under a new session: enough maps stand at their targets already, and that is the request's one publication.
+        // The exact rates of others (2–3 s of analysis after every play) join the next request's. With the same library and fit
+        // nothing else comes before it either.
+        let again = self.asked.as_ref() == Some(&asks);
+        let mut prepared = (!again || !self.ready.as_ref().is_some_and(|x| x.of(self, r))).then(|| self.prepare(r, &tables, &selected, &mut laps));
+        let last = self.scored.take().filter(|s| again && prepared.is_none() && s.warm == tables.warm && s.at.elapsed() < SCORED_FOR);
+        let mut memo = last.as_ref().map_or_else(|| Choices::new(self.order.clone(), forecast), |s| s.choices.unscored_copy());
+        laps.lap("order");
+        if again {
+            let store = self.store.read().unwrap();
+            let all = &self.ready.as_ref().unwrap().jobs;
+            // One play moves the whole library's forecasts by a little: its list is dealt from the scoring behind the one before,
+            // with the played and the newly analysed charts scored now (user 2026-12-23: a list's maps may differ a little for
+            // speed). The worker forecasts every row it shows under the session as it is.
+            let started = match last {
+                Some(mut last) => {
+                    let jobs: Vec<ScoreJob> = all.iter().filter(|j| self.changed.contains(&j.sha) || tables.charts.contains_key(&j.key)).cloned().collect();
+                    score(&mut last.choices, &jobs, &store)?;
+                    laps.lap("scoring");
+                    Some(last.choices.snapshot())
+                }
+                None => None,
+            };
+            let standing = started.is_some();
+            let snapshot = match started {
+                Some(list) => list,
+                None => {
+                    score(&mut memo, all, &store)?;
+                    memo.snapshot()
+                }
+            };
+            laps.lap(if standing { "choices" } else { "scoring" });
+            if snapshot.items.len() >= ENOUGH {
+                (emitted, shown) = (true, true);
+                (self.emit)(self.snapshot(r, snapshot, bad.len(), &store));
+                laps.lap("publication");
+                laps.log("list build", 1.);
+            }
+            drop(store);
+            if standing {
+                // the store let go between parts: the worker writes the rate it aims the list's first row at
+                for part in all.chunks(8192) {
+                    score(&mut memo, part, &self.store.read().unwrap())?;
+                }
+                laps.lap("scoring behind");
+            }
+            self.keep_scored(&memo, tables.warm);
+        }
+        if !self.wait_idle() {
+            return Ok(());
+        }
+        let (unknown, enrich) = prepared.take().unwrap_or_else(|| self.prepare(r, &tables, &selected, &mut laps));
         let (mut told, mut unreported) = (std::time::Instant::now(), false); // last progress note, work since it
         let (mut refined, mut refined_counts, mut groups_done): (Vec<(String, f64)>, HashMap<String, u32>, BTreeMap<(i64, String), u32>) = Default::default();
         let mut pending_unknown: VecDeque<String> = unknown.into();
@@ -791,9 +905,10 @@ impl Builder {
             let pass = std::time::Instant::now();
             let mut front = {
                 let store = self.store.read().unwrap();
-                let unscored = memo.unscored();
-                score(&mut memo, &unscored, &self.catalog, &store, ms_data::store::now()).map_err(rusqlite::Error::InvalidParameterName)?;
+                let unscored: Vec<ScoreJob> = memo.unscored().iter().filter_map(|s| self.catalog.get(s).map(|i| publish_job(s, i, &r.public))).collect();
+                score(&mut memo, &unscored, &store)?;
                 let blocked: HashSet<String> = refined_counts.iter().filter(|x| *x.1 >= 6).map(|x| x.0.clone()).chain(bad.keys().cloned()).collect();
+                laps.lap("scoring");
                 memo.proposals(&refined, &blocked)
             };
             let mut jobs: Vec<(String, f64)> = Vec::new();
@@ -846,12 +961,20 @@ impl Builder {
                 }
                 out
             };
-            // The shortlist is exact once the frontier asks for no more rates: that is the request's one publication.
+            laps.lap("frontier");
+            // Else once the frontier asks for no more rates.
             if !shown && jobs.is_empty() {
                 let snapshot = memo.snapshot();
                 if !emitted || !snapshot.items.is_empty() {
                     (emitted, shown) = (true, !snapshot.items.is_empty());
-                    (self.emit)(self.snapshot(r, snapshot, bad.len()));
+                    let update = self.snapshot(r, snapshot, bad.len(), &self.store.read().unwrap());
+                    (self.emit)(update);
+                    laps.lap("publication");
+                    laps.log("list build", 1.);
+                }
+                if shown {
+                    self.keep_scored(&memo, tables.warm);
+                    self.asked = Some(asks.clone());
                 }
             }
             jobs.extend(take(&mut pending_enrich, &mut pending_unknown, &bad, &self.store.read().unwrap()));
@@ -878,6 +1001,8 @@ impl Builder {
                 drop(twice);
                 if rest.is_empty() {
                     if !(self.index_converts(db, r, web.as_ref(), reaches.as_ref())? || self.index_inverts(db, r, reaches.as_ref())?) {
+                        // what this build and the work beside it stored: read now, not before the next play's list (1.4–1.8 s after a start)
+                        self.load_new(db, r)?;
                         return Ok(());
                     }
                     memo = Choices::new(self.order.clone(), memo_forecast.clone());
@@ -907,7 +1032,7 @@ impl Builder {
                             Err(e) => { bad.insert(sha.clone(), e); }
                             Ok(fs) => {
                                 for (rate, f) in fs {
-                                    tx.execute("INSERT OR REPLACE INTO feats VALUES (?,?)", rusqlite::params![format!("{sha}@{rate:.3}|{}", r.calc), codec::encode(&Val::Dict(f.clone()))])?;
+                                    ms_data::feats::put(&tx, &format!("{sha}@{rate:.3}|{}", r.calc), &Val::Dict(f.clone()))?;
                                     store.put(sha, rate, &f);
                                 }
                                 memo.drop_chart(sha);
@@ -924,8 +1049,20 @@ impl Builder {
                     let analyzed = self.catalog.keys().filter(|s| store.current(s)).count();
                     (self.emit)(Update::Progress { mode: r.mode.clone(), revision: r.revision, generation: r.generation, total: self.catalog.len(), analyzed, failed: bad.len() });
                 }
+                laps.lap("analysis");
                 jobs = if analysing.elapsed() < bookkeeping { take(&mut pending_enrich, &mut pending_unknown, &bad, &self.store.read().unwrap()) } else { Vec::new() };
                 std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Rows of this request's calculator and client into the store.
+fn put_rows(store: &mut FeatStore, rows: Vec<crate::rows::Row>, r: &Request, wanted: &dyn Fn(&str) -> bool) {
+    for row in rows {
+        if let Some((sha, rate, calc)) = crate::rows::parts(&row.key) {
+            if calc == r.calc && offerable(rate, &r.client) && wanted(sha) {
+                store.put_entry(sha, row.entry, row.pack);
             }
         }
     }
@@ -937,27 +1074,10 @@ fn public_current(public: &Public, bid: i64, md5: &str, calc: &str) -> bool {
     !md5.is_empty() && chart.is_some_and(|c| c.2 == calc && c.1 == md5) && public.map_info(bid).is_some_and(|m| m.md5 == md5)
 }
 
-fn blob_at(r: &rusqlite::Row<'_>, i: usize) -> Result<Vec<u8>> {
-    Ok(match r.get_ref(i)? {
-        rusqlite::types::ValueRef::Blob(b) | rusqlite::types::ValueRef::Text(b) => b.to_vec(),
-        _ => Vec::new(),
-    })
-}
-
-fn read_row_at(r: &rusqlite::Row<'_>, i: usize) -> Result<String> {
-    r.get(i)
-}
-
-fn read_row(r: &rusqlite::Row<'_>) -> Result<(String, Vec<u8>)> {
-    Ok((r.get(0)?, blob_at(r, 1)?))
-}
-
 /// What the tab ranks with this session.
 pub struct RankInputs<'a> {
     pub keys: Vec<i64>,
     pub mode: &'a str,
-    pub web: f64,
-    pub convert: f64,
     pub taste: &'a HashMap<(i64, String), f64>,
     pub offered: &'a HashSet<String>, // offered a moment ago: back only once nothing else is left
     pub recent_sets: &'a HashSet<i64>, // what was just played or offered: a convert of those waits, it's the same song
@@ -975,14 +1095,14 @@ fn same_song_waits(convert: bool, inst: Option<&Inst>, recent_sets: &HashSet<i64
 
 /// The rows of a publication's prepared pool the tab's list may take, best first (`Prepared::rank`: entry, value, weight,
 /// category share), and whether freshness was relaxed. `choices::deal` gives them their places.
-pub fn rank(prepared: &ms_model::choices::Prepared, catalog: &HashMap<String, Arc<Inst>>, session: &Session, inputs: RankInputs<'_>) -> (Vec<(usize, f64, f64, f64)>, bool) {
+pub fn rank(prepared: &ms_model::choices::Prepared, best: &[usize], slots: &BTreeMap<(i64, bool), Vec<f64>>, catalog: &HashMap<String, Arc<Inst>>, session: &Session, inputs: RankInputs<'_>) -> (Vec<(usize, f64, f64, f64)>, bool) {
     let recent: Vec<_> = session.attempts.iter().rev().take(6).rev().filter(|a| a.a.get("profile").is_some_and(|p| !p.is_null()) && a.meaningful).collect();
     let mode = inputs.mode;
     let freshness = |key: &str, length: f64, pool: f64| session.freshness(key, length, Some(mode), Some(pool), ms_model::session::EXPOSURE_S);
     let eventful = |key: &str| session.eventful(key);
     let waits = |c: &ms_model::choices::Choice| inputs.offered.contains(&c.identity()) || same_song_waits(c.convert, catalog.get(&c.sha).map(Arc::as_ref), inputs.recent_sets, inputs.recent_convert_sets);
-    prepared.rank(Ranking {
-        keys: inputs.keys, nps: mode == "nps", web: inputs.web, convert: inputs.convert, taste: inputs.taste, eventful: &eventful, freshness: &freshness,
+    prepared.rank(best, slots, Ranking {
+        keys: inputs.keys, nps: mode == "nps", taste: inputs.taste, eventful: &eventful, freshness: &freshness,
         recent_families: recent.iter().rev().take(4).rev().filter_map(|a| a.text("family").map(str::to_string)).collect(),
         recent_profiles: recent.iter().filter_map(|a| a.a.get("profile")?.as_array().map(|p| p.iter().filter_map(Value::as_f64).collect())).collect(),
         current_keys: session.current_keys(), waits: &waits,
@@ -994,12 +1114,13 @@ pub fn rank(prepared: &ms_model::choices::Prepared, catalog: &HashMap<String, Ar
 /// A ranked row as a list entry, its accuracy as the active client shows it.
 #[allow(clippy::too_many_arguments)]
 pub fn ranked_pick(prepared: &ms_model::choices::Prepared, (i, value, weight, share): (usize, f64, f64, f64), relax: bool, catalog: &HashMap<String, Arc<Inst>>, mode: &str, selected: &[String], store: &FeatStore,
-                   shown: &crate::history::Shown) -> Option<Pick> {
+                   shown: &crate::history::Shown, newest: &dyn Fn(&Pick) -> Option<ms_model::predict::Prediction>) -> Option<Pick> {
     let mut p = prepared_pick(prepared, i, catalog, mode, selected, store)?;
+    p.pred = newest(&p).unwrap_or(p.pred);
     let c = &prepared.list.items[i];
     let headline = if mode == "nps" { format!("{:.1} raw NPS", c.nps) } else { c.practice.clone() };
     (p.value, p.weight, p.category_share) = (value, weight, share);
-    p.why = format!("{headline} · {} · expect ~{:.1}%{}", c.description, 100. * shown.acc(c.acc_mid), if relax { " · freshness relaxed" } else { "" });
+    p.why = format!("{headline} · {} · expect ~{:.1}%{}", c.description, 100. * shown.acc(p.pred.acc_mid), if relax { " · freshness relaxed" } else { "" });
     Some(p)
 }
 
@@ -1013,7 +1134,7 @@ pub fn prepared_pick(prepared: &ms_model::choices::Prepared, i: usize, catalog: 
         online_match: inst.beatmap_id.is_some_and(|b| b > 0) && inst.online_md5.is_some() && inst.online_md5 == inst.md5, nps: Some(c.nps), length: c.length, skill: Some(c.description.clone()),
         description: c.description.clone(), family: Some(c.family.clone()), group: Some(c.group.clone()), profile: c.profile.clone(), playcount: inst.playcount, value: c.value,
         practice_skills: if mode == "skills" { skills::normalize(selected) } else { Vec::new() }, matched_skills: c.matched.clone(), practice_description: c.practice.clone(),
-        f: store.feats(&c.sha, c.rate).cloned().map(Arc::new), pred: c.pred.clone(), generated_at: c.generated_at, best_rank: 100000, convert_of: inst.convert_of.clone(), source_keys: inst.source_keys,
+        f: store.feats(&c.sha, c.rate).map(Arc::new), pred: c.pred.clone(), generated_at: c.generated_at, best_rank: 100000, convert_of: inst.convert_of.clone(), source_keys: inst.source_keys,
         source_web: inst.source_web, set_id: inst.set_id, invert_of: inst.invert_of.clone(), learning: c.learning, target: Some(c.target), ..Pick::default()
     })
 }
@@ -1029,8 +1150,7 @@ mod convert_tests {
     }
 
     fn builder() -> Builder {
-        let c = Arc::new(ms_model::predict::Consts::standard());
-        Builder::new(Arc::new(RwLock::new(FeatStore::new(skills::feat_trees(), profile(), c, STRUCTURE_VERSION).unwrap())), Arc::new(ms_calc::features::standard_params()))
+        Builder::new(Arc::new(RwLock::new(FeatStore::new(crate::rows::packer()))), Arc::new(ms_calc::features::standard_params()))
     }
 
     #[test]
@@ -1040,21 +1160,21 @@ mod convert_tests {
         row(&db, "src", "out", 10, 7);
         let mut b = builder();
         // the realm import gave it a library row
-        b.catalog.insert("out".into(), Arc::new(Inst { sha256: "out".into(), keys: 10, installed: true, ..Inst::default() }));
+        Arc::make_mut(&mut b.catalog).insert("out".into(), Arc::new(Inst { sha256: "out".into(), keys: 10, installed: true, ..Inst::default() }));
         b.order.push("out".into());
-        b.apply_converts(&db, &[(10, vec![7])]).unwrap();
+        b.apply_converts(&db, &[(10, vec![7])], None).unwrap();
         assert_eq!((b.catalog.len(), b.order.len()), (1, 1));
         assert!(b.catalog["out"].installed && b.catalog["out"].convert_of.as_deref() == Some("src"));
         // not imported: the row itself joins
         row(&db, "src2", "out2", 10, 7);
-        b.apply_converts(&db, &[(10, vec![7])]).unwrap();
+        b.apply_converts(&db, &[(10, vec![7])], None).unwrap();
         assert!(!b.catalog["out2"].installed && b.catalog.len() == 2);
         // its source deleted or hidden in lazer: it leaves too (user 2026-11-25)
         db.execute("DELETE FROM installed WHERE sha256='src2'", []).unwrap();
-        b.apply_converts(&db, &[(10, vec![7])]).unwrap();
+        b.apply_converts(&db, &[(10, vec![7])], None).unwrap();
         assert!(!b.catalog.contains_key("out2") && b.catalog.len() == 1);
         // turned off: gone, imported or not
-        b.apply_converts(&db, &[]).unwrap();
+        b.apply_converts(&db, &[], None).unwrap();
         assert!(b.catalog.is_empty() && b.order.is_empty(), "{:?}", b.order);
         let _ = std::fs::remove_dir_all(Path::new(&dir));
     }
@@ -1069,15 +1189,15 @@ mod convert_tests {
             db.execute("INSERT INTO mod_charts VALUES (?,?,'IN','m')", [sha, source]).unwrap();
         }
         let mut b = builder();
-        b.catalog.insert("web".into(), Arc::new(Inst { sha256: "web".into(), keys: 10, ..Inst::default() })); // a website chart: nothing to turn Invert on
+        Arc::make_mut(&mut b.catalog).insert("web".into(), Arc::new(Inst { sha256: "web".into(), keys: 10, ..Inst::default() })); // a website chart: nothing to turn Invert on
         b.order.push("web".into());
-        b.apply_converts(&db, &[(10, vec![7])]).unwrap();
-        b.apply_inverts(&db, Some("IN")).unwrap();
+        b.apply_converts(&db, &[(10, vec![7])], None).unwrap();
+        b.apply_inverts(&db, Some("IN"), None).unwrap();
         let i = &b.catalog["inv"];
         assert_eq!((i.invert_of.as_deref(), i.convert_of.as_deref(), i.installed, i.keys), (Some("out"), Some("src"), false, 10));
         assert!(!b.catalog.contains_key("webinv"));
-        b.apply_converts(&db, &[]).unwrap();
-        b.apply_inverts(&db, Some("IN")).unwrap();
+        b.apply_converts(&db, &[], None).unwrap();
+        b.apply_inverts(&db, Some("IN"), None).unwrap();
         assert!(!b.catalog.contains_key("inv"), "converts off: its Invert chart leaves with it");
         let _ = std::fs::remove_dir_all(Path::new(&dir));
     }

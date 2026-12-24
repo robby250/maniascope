@@ -149,14 +149,20 @@ pub fn inst(job: &Job, done: &Indexed) -> Inst {
 }
 
 /// Every indexed convert: the row as a list entry, its target keymode and source keymode.
-pub fn rows(db: &Db) -> Result<Vec<Inst>> {
-    let mut q = db.prepare_cached("SELECT source_sha,target,source_keys,sha,md5,artist,title,version,creator,set_id,od,length,playcount,web FROM converts WHERE converter=? AND sha IS NOT NULL")?;
-    let rows = q.query_map([ms_convert::CONVERTER_ID], |r| {
+/// `only`: the charts asked for; None: every convert.
+pub fn rows(db: &Db, only: Option<&HashSet<String>>) -> Result<Vec<Inst>> {
+    let mut q = db.prepare_cached(&format!("SELECT source_sha,target,source_keys,sha,md5,artist,title,version,creator,set_id,od,length,playcount,web FROM converts WHERE converter=? AND sha{}", if only.is_some() { "=?" } else { " IS NOT NULL" }))?;
+    let read = |r: &rusqlite::Row<'_>| {
         let text = |i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
         Ok(Inst { convert_of: Some(r.get(0)?), keys: r.get(1)?, source_keys: r.get(2)?, sha256: r.get(3)?, md5: r.get(4)?, artist: text(5)?, title: text(6)?, version: text(7)?, creator: r.get(8)?,
                   set_id: r.get(9)?, od: r.get(10)?, length: r.get(11)?, playcount: r.get(12)?, source_web: r.get::<_, i64>(13)? != 0, ..Inst::default() })
-    })?;
-    rows.collect()
+    };
+    let Some(only) = only else { return q.query_map([ms_convert::CONVERTER_ID], read)?.collect() };
+    let mut out = Vec::new();
+    for sha in only {
+        out.extend(q.query_map([ms_convert::CONVERTER_ID, sha], read)?.collect::<Result<Vec<_>>>()?);
+    }
+    Ok(out)
 }
 
 fn source_path(source: &str, web: bool, root: &Path) -> Option<PathBuf> {
@@ -712,15 +718,14 @@ mod tests {
         let written = ms_convert::convert(chart().as_bytes(), 10).unwrap().osu;
         let (sha, md5) = hashes(&written);
         let feats = chart_features(&written, &[1.], &prm).unwrap();
-        db.execute("INSERT INTO feats VALUES (?,?)", params![format!("{sha}@1.000|calc"), ms_data::codec::encode(&ms_calc::val::Val::Dict(feats[0].1.clone()))]).unwrap();
+        db.execute("INSERT INTO feats(key,data) VALUES (?,?)", params![format!("{sha}@1.000|calc"), ms_data::codec::encode(&ms_calc::val::Val::Dict(feats[0].1.clone()))]).unwrap();
         // lazer's row for a set with no online ids, as strong as a score can look to the ledger
         db.execute("INSERT INTO scores(key,src,client,sha256,md5,beatmap_id,status,online_id,played,mods,rate,ranked,stats,acc,n,pp)
                     VALUES ('s','realm','lazer-live',?,?,-1,1,5,'2026-11-01T10:00:00','[]',1,1,'{\"perfect\":500}',0.97,500,100)", params![sha, md5]).unwrap();
         ms_data::public::write(&dir.join("public.msp"), &ms_data::public::Meta::default(), &[]).unwrap();
         let public = Arc::new(ms_data::public::Public::open(&dir.join("public.msp")).unwrap());
         let mut source = crate::evidence::FeatureSource { public: public.clone(), calc: "calc".into(), cache: HashMap::default() };
-        let c = ms_model::predict::Consts::standard();
-        let rows = crate::evidence::evidence_rows(&db, &mut source, &c).unwrap();
+        let rows = crate::evidence::evidence_rows(&db, &mut source).unwrap();
         assert_eq!(rows.rows.iter().map(|r| (r.key.as_str(), r.keys)).collect::<Vec<_>>(), [("s", 10)]);
         let (ledger, _) = crate::pp::build_ledger(&db, &public, &HashMap::default()).unwrap();
         assert!(ledger.best.is_empty());

@@ -2,6 +2,7 @@
 //! only: ratings, central accuracy and the exact weighted-account gain come from the shared model.
 use crate::catalog::{rate_label_pp, Inst, Pick, SUPPORTED_KEYS};
 use crate::evidence::{Evidence, Rows};
+use crate::ranked::{Fits, Pool, Variant};
 use crate::recommender::Fitted;
 use ms_calc::background::background_map;
 use ms_calc::py::round_digits;
@@ -100,13 +101,11 @@ fn bonus(n: usize) -> f64 {
     416.6667 * (1. - 0.995f64.powi(n.min(1000) as i32))
 }
 
-/// The spread of a play's log(1 − acc320): the forecast's own uncertainty and the attempt's, both. Until 2026-12-13 the model
-/// sd only shifted the mean down (0.25 sd) and the spread was the attempt's alone: a chart the model knows little about got
-/// almost no chance (user 2026-12-13, Blossom [ruka's Ephemeral Petals]: "2 %", then +39pp). 682 live plays on charts with a
-/// best since 2026-09: log loss .596 → .506 (−.090 ± .021); plays claimed under 5 % beat their best 17 % of the time (now claimed 2 %, real 5 %); on the
-/// 108 PP-list picks neutral (+.005 ± .012). Fitted, the model sd's weight in the spread sits at .9 (flat .8–1).
+/// The spread of a play's log(1 − acc320): the card's own range (`Prediction::half`, 80 % = ±BAND_Z). Until 2026-12-23 the model's
+/// `sdm.hypot(sda)`: its ±80 % held 99 % of 2,591 own plays (walk-forward), so every chance leaned to even. The card's law, not
+/// refitted: CRPS .142 → .105 (4K, 7K and 10K, both halves of the plays), log loss of "beats the chart's best" on 249 retries −.014 ± .019.
 pub fn spread(p: &Prediction) -> f64 {
-    p.sdm.hypot(p.sda)
+    p.half / BAND_Z
 }
 
 /// P(acc320 > acc_needed) for y = log(1 − acc) ~ N(mu, sd).
@@ -130,12 +129,15 @@ pub fn pp_mu(p: &Prediction, stable: bool) -> f64 {
 /// 2026-12-12, Aegleseeker [Revelation]: 7 PP offers at 45–59 % to beat, 1 gain). Own walk-forward audit, 2,139 plays:
 /// pp forecast mean |error| 1.115 → .988 pp at .85 (4K/7K/10K all better; flat .75–1, vertex .83).
 pub const PP_BLEND: f64 = 0.85;
-/// Difficulties `score` rates again with the per-note forecast: the PP tab and the mix show the first few (~0.1 s each).
+/// Difficulties `score` rates again with the per-note forecast: the PP tab and the mix show the first few.
 const PER_NOTE_TOP: usize = 24;
+/// The next ones, whose curves are made ahead: a play or a new fit moves them up.
+const PER_NOTE_AHEAD: usize = 40;
 
-/// `pp` moved by the shown forecast's blend, `before` → `after` (`PredModel::blend`).
+/// `pp` moved by the shown forecast's blend, `before` → `after` (`PredModel::blend`), with its range.
 pub fn blend_pp(pp: &mut Prediction, before: &Prediction, after: &Prediction) {
     pp.mu += PP_BLEND * ((1. - after.acc_mid).max(1e-9).ln() - (1. - before.acc_mid).max(1e-9).ln());
+    pp.half = after.half;
 }
 
 /// The chance a play now ends above `acc` (acc320), as the PP rows count theirs.
@@ -279,6 +281,7 @@ pub fn build_ledger(db: &Db, public: &Public, installed: &HashMap<String, Arc<In
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Reference {
     pub safe_pp: f64,
     pub peak_pp: f64,
@@ -341,24 +344,20 @@ pub fn reference(db: &Db, ledger: &Ledger) -> Result<(HashMap<i64, i64>, HashMap
     Ok((ranks, result))
 }
 
-/// The ranked or loved variants with features.
-pub struct Variant {
-    pub bid: i64,
-    pub rate: f64,
-    pub var: &'static str,
-    pub f: Arc<Feats>,
-    pub md5: String,
-    pub file: String,
-    pub set: i64,
-    pub approved: i64,
-    pub stars: f64,
-    pub length: f64,
-    pub scale: f64,
-    pub skill: Option<String>,
-    pub identity: String,
+/// Artist, title and difficulty from the file name osu! gives a chart, "Artist - Title (Mapper) [Difficulty].osu": the pack keeps
+/// only that. A PP pick without them copied its beatmap id as the song-select search (a player 2026-12-21: 5425091).
+pub fn file_names(file: &str) -> [String; 3] {
+    let stem = file.strip_suffix(".osu").unwrap_or(file);
+    let (song, version) = match stem.strip_suffix(']').and_then(|s| s.rsplit_once(" [")) {
+        Some((song, version)) => (song, version),
+        None => (stem, ""),
+    };
+    let song = song.strip_suffix(')').and_then(|s| s.rsplit_once(" (")).map_or(song, |x| x.0);
+    let (artist, title) = song.split_once(" - ").unwrap_or(("", song));
+    [artist, title, version].map(|x| x.trim().to_string())
 }
 
-fn top_skill(f: &Feats, c: &Consts) -> Option<String> {
+pub fn top_skill(f: &Feats, c: &Consts) -> Option<String> {
     let mut best: Option<(usize, f64)> = None;
     for (i, &v) in f.sk.iter().enumerate() {
         if v != 0. && c.names[i] != "stamina" && best.is_none_or(|b| v > b.1) {
@@ -368,34 +367,13 @@ fn top_skill(f: &Feats, c: &Consts) -> Option<String> {
     best.map(|b| c.names[b.0].clone())
 }
 
-/// Every ranked or loved difficulty × NM/HT/DT with features.
-pub fn candidates(public: &Public, installed: &HashMap<String, Arc<Inst>>, keys: &[i64], c: &Consts, newer: Vec<Variant>) -> Vec<Variant> {
-    let mut out = Vec::new();
-    for chart in &public.meta.charts {
-        let bid = chart.0;
-        let Some(meta) = public.map_info(bid) else { continue };
-        // The archive may still call a newly ranked map Qualified: an installed exact revision carries the newer status.
-        let approved = installed.get(&meta.md5).and_then(|i| i.status).unwrap_or(meta.approved);
-        if !RANKED_STATUS.contains(&approved) && approved != 4 {
-            continue;
-        }
-        for (rate, var) in VARIANTS {
-            let Some(Val::Dict(d)) = public.feature(bid, rate) else { continue };
-            let Some(stars) = d.get("stars").filter(|v| !v.is_none()).map(Val::f) else { continue };
-            if !keys.contains(&(d.f("keys") as i64)) || d.f("notes") < 100. {
-                continue;
-            }
-            let Ok(f) = Feats::of(&d, c) else { continue };
-            out.push(Variant { bid, rate, var, md5: meta.md5.clone(), file: meta.file.clone(), set: meta.set, approved, stars, length: f.length / 1000. / rate,
-                               scale: pp_scale(stars, d.f("hits")), skill: top_skill(&f, c), identity: format!("md5:{}", meta.md5), f: Arc::new(f) });
-        }
-    }
-    out.extend(newer);
-    out
+/// A candidate's status when it is ranked or loved. The archive may still call a newly ranked map Qualified: an installed exact
+/// revision carries the newer status.
+pub fn status(v: &Variant, installed: &HashMap<String, Arc<Inst>>) -> Option<i64> {
+    let s = installed.get(&v.md5).and_then(|i| i.status).unwrap_or(v.approved);
+    (RANKED_STATUS.contains(&s) || s == 4).then_some(s)
 }
 
-/// Installed ranked or approved maps without snapshot features: ranked since, or their chart was not in the dump's
-/// archive (the client keeps the status current). Chart features only.
 /// Installed ranked/approved maps without snapshot features: ranked since, or their chart was not in the dump's archive
 /// (lazer keeps the status current).
 pub fn newer_installed<'a>(public: &Public, installed: &'a HashMap<String, Arc<Inst>>) -> Vec<&'a Arc<Inst>> {
@@ -406,37 +384,32 @@ pub fn newer_installed<'a>(public: &Public, installed: &'a HashMap<String, Arc<I
     }).map(|x| x.1).collect()
 }
 
-pub fn newer_ranked(db: &Db, source: &mut crate::evidence::FeatureSource, installed: &HashMap<String, Arc<Inst>>, keys: &[i64], c: &Consts) -> Result<Vec<Variant>> {
-    let mut out = Vec::new();
-    let public = source.public.clone();
-    for inst in newer_installed(&public, installed) {
-        for (rate, var) in VARIANTS {
-            let key = source.key(&inst.sha256, rate);
-            let Some(d) = source.lookup(db, &key)? else { continue };
-            let Some(stars) = d.get("stars").filter(|v| !v.is_none()).map(Val::f) else { continue };
-            if !keys.contains(&(d.f("keys") as i64)) || d.f("notes") < 100. {
-                continue;
-            }
-            let Ok(f) = Feats::of(&d, c) else { continue };
-            let md5 = inst.md5.clone().unwrap_or_default();
-            out.push(Variant { bid: inst.beatmap_id.unwrap_or(0), rate, var, identity: format!("md5:{md5}"), md5, file: inst.name(), set: inst.set_id.unwrap_or(0), approved: inst.status.unwrap_or(0),
-                               stars, length: f.length / 1000. / rate, scale: pp_scale(stars, d.f("hits")), skill: top_skill(&f, c), f: Arc::new(f) });
+/// The candidates the pack doesn't have (`newer_installed`), and the ranked website charts newer than it (the website window's
+/// "new ranked PP maps"): offered like the pack's maps you don't have, Next downloads them.
+pub fn newer_ranked(db: &Db, public: &Public, installed: &HashMap<String, Arc<Inst>>, keys: &[i64]) -> Result<Vec<Variant>> {
+    let maps = newer_installed(public, installed);
+    let key = |i: &Inst, rate: f64| format!("{}@{rate:.3}|{}", i.sha256, public.meta.calc);
+    let wanted: Vec<String> = maps.iter().flat_map(|i| VARIANTS.map(|v| key(i, v.0))).collect();
+    let mut rows: HashMap<String, crate::rows::Row> = crate::rows::of_keys(db, &wanted)?.into_iter().map(|r| (r.key.clone(), r)).collect();
+    let (mut out, shelf) = (Vec::new(), ms_model::shelf::Shelf::new());
+    for i in maps.iter().filter(|i| keys.contains(&i.keys)) {
+        for v in VARIANTS {
+            let Some(r) = rows.remove(&key(i, v.0)) else { continue };
+            let own = ([i.artist.clone(), i.title.clone(), i.version.clone()], i.set_id.unwrap_or(0));
+            out.extend(Variant::of(i.beatmap_id.unwrap_or(0), v, i.md5.clone().unwrap_or_default(), i.status.unwrap_or(0), Some(own), r.entry, shelf.put(&r.pack)));
         }
     }
-    // Ranked website charts newer than the pack (the website window's "new ranked PP maps"): offered like the pack's maps
-    // you don't have, Next downloads them.
     let have: HashSet<&str> = installed.values().filter_map(|i| i.md5.as_deref()).collect();
-    if let Ok(web) = ms_data::webmaps::Web::open(&ms_data::webmaps::web_dir().join("web.msp")) {
+    if let Ok(web) = ms_data::webmaps::Web::shared() {
         for (i, m) in web.maps.iter().enumerate() {
             if !m.status.is_some_and(|s| RANKED_STATUS.contains(&s)) || !keys.contains(&m.keys) || public.md5_bid.contains_key(&m.file_md5) || have.contains(m.file_md5.as_str()) {
                 continue;
             }
-            for (rate, var) in VARIANTS {
-                let Some(Val::Dict(d)) = web.feature(i, rate) else { continue };
-                let Some(stars) = d.get("stars").filter(|v| !v.is_none()).map(Val::f) else { continue };
-                let Ok(f) = Feats::of(&d, c) else { continue };
-                out.push(Variant { bid: m.bid, rate, var, identity: format!("md5:{}", m.file_md5), md5: m.file_md5.clone(), file: format!("{} - {} [{}]", m.artist, m.title, m.version), set: m.set_id,
-                                   approved: m.status.unwrap_or(0), stars, length: f.length / 1000. / rate, scale: pp_scale(stars, d.f("hits")), skill: top_skill(&f, c), f: Arc::new(f) });
+            for v in VARIANTS {
+                let Some(Val::Dict(d)) = web.feature(i, v.0) else { continue };
+                let e = crate::rows::packer().entry(v.0, &d);
+                let pack = ms_model::predict::pack(&e);
+                out.extend(Variant::of(m.bid, v, m.file_md5.clone(), m.status.unwrap_or(0), Some(([m.artist.clone(), m.title.clone(), m.version.clone()], m.set_id)), e, shelf.put(&pack)));
             }
         }
     }
@@ -459,6 +432,7 @@ pub struct Scoring<'a> {
     pub public: &'a Public,
     pub now: f64,
     pub stable: bool, // the client scores as stable: `pp_mu`
+    pub blend: ms_model::predict::BlendCurve, // the card blend's weights (`PerNote::blend`)
 }
 
 /// {keys: recent typical y}: the median of the last ~60 days of attempts, else all.
@@ -501,14 +475,34 @@ fn rate_allowed(rate: f64, p_up: f64, gain: f64, opt: &PpSettings) -> bool {
     (rate >= 1. || (opt.ht && p_up >= opt.ht_chance && gain >= opt.ht_gain)) && (opt.dt || rate <= 1.)
 }
 
+/// What a fit makes of the candidates before any session: once a fit.
+pub fn fits(pool: &Pool, pp: &PredModel, display: Option<&PredModel>, threads: usize) -> Fits {
+    let all: Vec<&Variant> = pool.all().collect();
+    let parts: Vec<&[&Variant]> = all.chunks(512).collect();
+    background_map(&parts, threads, |part| Ok(part.iter().map(|v| {
+        let f = v.full()?;
+        Some((pp.fixed(&f, &v.md5, Some(v.bid), v.rate), display.map(|d| d.fixed(&f, &v.md5, Some(v.bid), v.rate))))
+    }).collect::<Vec<_>>())).into_iter().zip(&parts).flat_map(|(r, p)| r.unwrap_or_else(|_| p.iter().map(|_| None).collect())).collect()
+}
+
+/// A chart-rate the per-note forecast could rate; `top`: of the first `PER_NOTE_TOP` difficulties.
+pub struct Lead {
+    pub sha: String,
+    pub rate: f64,
+    pub top: bool,
+}
+
 /// Recommender.score: every credible variant, the likeliest gains first; each list keeps one per difficulty, the first that
-/// passes its own bars (`prepare`, the mix's `worker::pp_rows`). `per_note`: the per-note forecast's accuracy of an installed
-/// chart at a rate; the first `PER_NOTE_TOP` difficulties are rated again with it, as the card is (a net pass each).
-pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize, per_note: &mut dyn FnMut(&str, f64) -> Option<f64>) -> Vec<Pick> {
+/// passes its own bars (`prepare`, the mix's `worker::pp_rows`). `per_note`: the per-note forecast's accuracy of the installed
+/// charts among the first `PER_NOTE_TOP` + `PER_NOTE_AHEAD` difficulties, every rate of each, best first: the ones it has are
+/// rated again with it, as the card is.
+pub fn score(pool: &Pool, s: &Scoring<'_>, threads: usize, per_note: &mut dyn FnMut(&[Lead]) -> Vec<Option<f64>>) -> Vec<Pick> {
+    let variants: Vec<&Variant> = pool.all().collect();
+    let fits = pool.fits.get_or_init(|| fits(pool, s.pp_model, s.display.map(|d| d.0), threads));
     let opt = s.settings;
     // Readiness per (keys, family name): cheap per pair, a few dozen pairs.
     let mut pushes: HashMap<i64, f64> = HashMap::default();
-    for v in variants {
+    for v in &variants {
         pushes.entry(v.f.keys).or_insert_with(|| s.session.push(Some(v.f.keys)));
     }
     let cold: HashMap<i64, bool> = SUPPORTED_KEYS.map(|k| (k, s.session.activation(k, None) < COLD)).collect();
@@ -523,94 +517,108 @@ pub fn score(variants: &[Variant], s: &Scoring<'_>, threads: usize, per_note: &m
         best: f64,
         chal: f64,
         normal: bool,
-        credible: bool,
         value: f64,
         central: f64,
         display: Option<Prediction>,
     }
-    let row = |v: &Variant, net: Option<f64>| -> std::result::Result<Row, String> {
-        let f = &*v.f;
-        let (k, ranked) = (f.keys, RANKED_STATUS.contains(&v.approved));
-        let mut p = s.pp_model.predict(f, &v.md5, Some(v.bid), v.rate, s.pp_tables)?;
-        let mut display = s.display.and_then(|(m, t)| m.predict(f, &v.md5, Some(v.bid), v.rate, t).ok());
+    let row = |i: usize, net: Option<f64>| -> Option<Row> {
+        let (v, fixed) = (variants[i], fits.get(i)?.as_ref()?);
+        let (f, k, ranked) = (&v.f, v.f.keys, RANKED_STATUS.contains(&status(v, s.installed)?));
+        let mut p = s.pp_model.predict_fixed(f, &fixed.0, &v.md5, Some(v.bid), v.rate, s.pp_tables).ok()?;
+        // most candidates end at the bars below: the second model only when it moves the first (`net`) or for those left
+        let second = || s.display.zip(fixed.1.as_ref()).and_then(|((m, t), x)| m.predict_fixed(f, x, &v.md5, Some(v.bid), v.rate, t).ok());
+        let mut display = net.and_then(|_| second());
         if let (Some(acc), Some(d), Some((m, _))) = (net, display.as_mut(), s.display) {
             let before = d.clone();
-            m.blend(d, f, acc);
+            m.blend(d, f, acc, &s.blend);
             blend_pp(&mut p, &before, d);
         }
-        let (mu, sdm, sda) = (p.mu, p.sdm, p.sda);
+        let (mu, sda) = (p.mu, p.sda);
         let scored_mu = pp_mu(&p, s.stable);
-        let mut pp = [0.; 21];
-        for (out, z) in pp.iter_mut().zip(Z_Q) {
-            let y = scored_mu + spread(&p) * z;
-            *out = if ranked { v.scale * (5. * (1. - y.exp()) - 4.).max(0.) } else { 0. };
-        }
         let best = s.ledger.best_of(v.bid);
-        let gain = pp.iter().map(|&x| s.ledger.delta(best, x)).sum::<f64>() / 21.;
         let need = (best / v.scale.max(1e-9) + 4.) / 5.; // acc320 that would beat the counted best
         let p_up = if ranked { p_beat(scored_mu, spread(&p), need) } else { 0. };
         let chal: f64 = s.typical.get(&k).map_or(0., |t| { let c: f64 = (mu - t) / sda; if c.is_nan() { 0. } else { c } });
         let normal = chal <= NORMAL_CHALLENGE;
         let ready = pushes[&k];
         // Challenge is in attempt sds; each staircase step raises the ceiling by one step.
-        let mut credible = chal <= NORMAL_CHALLENGE + PUSH_STEP * ready.min(PUSH_STEPS) && p_up >= if normal { opt.min_chance } else { opt.min_chance.max(PUSH_MIN_CHANCE) };
-        credible &= rate_allowed(v.rate, p_up, gain, opt);
-        let (dmu, dsd) = display.as_ref().map_or((s.shown.0 + s.shown.1 * mu, s.shown.1 * sdm.hypot(sda)), |d| (d.mu, d.sdm.hypot(d.sda)));
-        let shown = shown_of(dmu);
+        if !(chal <= NORMAL_CHALLENGE + PUSH_STEP * ready.min(PUSH_STEPS) && p_up >= if normal { opt.min_chance } else { opt.min_chance.max(PUSH_MIN_CHANCE) }) {
+            return None;
+        }
+        let mut pp = [0.; 21];
+        for (out, z) in pp.iter_mut().zip(Z_Q) {
+            let y = scored_mu + spread(&p) * z;
+            *out = if ranked { v.scale * (5. * (1. - y.exp()) - 4.).max(0.) } else { 0. };
+        }
+        let gain = pp.iter().map(|&x| s.ledger.delta(best, x)).sum::<f64>() / 21.;
+        if !rate_allowed(v.rate, p_up, gain, opt) {
+            return None;
+        }
+        let display = display.or_else(second);
+        // the card's own numbers (unhittable notes and the mash floor in them); without a display target, the fitted line's
+        let (shown, lo, hi) = display.as_ref().map_or_else(|| {
+            let (dmu, dsd) = (s.shown.0 + s.shown.1 * mu, p.half);
+            (shown_of(dmu), shown_of(dmu + dsd), shown_of(dmu - dsd))
+        }, |d| (d.acc_mid, d.acc_lo, d.acc_hi));
         // The first play in an unactivated keymode is a comfortable probe: a long 7K session never authorises cold 10K DT.
-        credible &= !cold.get(&k).copied().unwrap_or(true) || shown >= comfort(s.references, k);
+        let credible = !cold.get(&k).copied().unwrap_or(true) || shown >= comfort(s.references, k);
         // A chart's rate: among its credible variants, the likeliest gain (chance × compressed gain), chosen BEFORE reducing
         // the chart to one entry. Not its accuracy fit: an NM 83 % to gain 40pp lost to an HT 74 % to gain 5pp for sitting under
         // the comfort accuracy (user 2026-12-12); the push staircase already bounds the challenge (`credible`).
         let central = v.scale * (1. - 5. * scored_mu.min(20.).exp()).max(0.);
-        Ok(Row { shown, lo: (1. - (dmu + BAND_Z * dsd).min(20.).exp()).max(0.), hi: (1. - (dmu - BAND_Z * dsd).min(20.).exp()).max(0.), pp, gain, p_up, best, chal, normal, credible,
-                   value: utility(gain) * p_up, central, p, display })
+        // a comfortable zero-gain variant must not hide another variant which passes readiness and offers a real gain
+        credible.then(|| Row { shown, lo, hi, pp, gain, p_up, best, chal, normal, value: utility(gain) * p_up, central, p, display })
     };
-    let scored = background_map(variants, threads, |v| row(v, None));
-    let mut rows: Vec<Option<Row>> = scored.into_iter().map(std::result::Result::ok).collect();
-    // A comfortable zero-gain variant must not hide another variant which passes readiness and offers a real gain.
+    let every: Vec<usize> = (0..variants.len()).collect();
+    let mut rows: Vec<Option<Row>> = background_map(&every.chunks(512).collect::<Vec<_>>(), threads, |part| Ok(part.iter().map(|&i| row(i, None)).collect::<Vec<_>>())).into_iter()
+        .zip(every.chunks(512)).flat_map(|(r, p)| r.unwrap_or_else(|_| p.iter().map(|_| None).collect())).collect();
     let sort = |rows: &[Option<Row>]| {
         let at = |i: usize| rows[i].as_ref().unwrap();
-        let mut order: Vec<usize> = (0..variants.len()).filter(|&i| rows[i].as_ref().is_some_and(|r| r.credible)).collect();
+        let mut order: Vec<usize> = (0..variants.len()).filter(|&i| rows[i].is_some()).collect();
         order.sort_by(|&a, &b| (at(b).gain >= opt.min_gain).cmp(&(at(a).gain >= opt.min_gain)).then(at(b).value.total_cmp(&at(a).value))
             .then((variants[a].rate != 1.).cmp(&(variants[b].rate != 1.))));
         order
     };
     // The leading difficulties, every rate of each, with the per-note forecast (installed charts: the net reads the file)
-    let mut lead: HashSet<i64> = HashSet::new();
+    let mut place: HashMap<i64, usize> = HashMap::default();
     for i in sort(&rows) {
-        if lead.len() >= PER_NOTE_TOP {
+        if place.len() >= PER_NOTE_TOP + PER_NOTE_AHEAD {
             break;
         }
         if s.installed.contains_key(&variants[i].md5) {
-            lead.insert(variants[i].bid);
+            let n = place.len();
+            place.entry(variants[i].bid).or_insert(n);
         }
     }
-    for (i, v) in variants.iter().enumerate().filter(|(_, v)| lead.contains(&v.bid)) {
-        let net = s.installed.get(&v.md5).and_then(|inst| per_note(&inst.sha256, v.rate));
+    let mut lead: Vec<(usize, usize)> = variants.iter().enumerate().filter(|(_, v)| s.installed.contains_key(&v.md5)).filter_map(|(i, v)| Some((*place.get(&v.bid)?, i))).collect();
+    lead.sort_unstable();
+    let asked: Vec<Lead> = lead.iter().map(|&(n, i)| Lead { sha: s.installed[&variants[i].md5].sha256.clone(), rate: round_digits(variants[i].rate, 3), top: n < PER_NOTE_TOP }).collect();
+    for ((_, i), net) in lead.into_iter().zip(per_note(&asked)) {
         if net.is_some() {
-            rows[i] = row(v, net).ok();
+            rows[i] = row(i, net);
         }
     }
     let order = sort(&rows);
     let at = |i: usize| rows[i].as_ref().unwrap();
-    let mut out = Vec::new();
-    for i in order {
-        let (v, r) = (&variants[i], at(i));
-        let inst = s.installed.get(&v.md5);
-        out.push(Pick {
-            mode: "pp".into(), bid: Some(v.bid), rate: v.rate, var: v.var.to_string(), keys: v.f.keys, title: v.file.clone(), sha: inst.map(|i| i.sha256.clone()),
+    let pick = |i: usize| {
+        let (v, r) = (variants[i], at(i));
+        let (inst, (names, set)) = (s.installed.get(&v.md5), v.names(s.public));
+        Pick {
+            mode: "pp".into(), bid: Some(v.bid), rate: v.rate, var: v.var.to_string(), keys: v.f.keys, title: format!("{} - {} [{}]", names[0], names[1], names[2]), sha: inst.map(|i| i.sha256.clone()),
             online_match: inst.is_none_or(|i| i.online_md5.as_deref() == Some(&v.md5) || s.public.map_info(v.bid).is_some_and(|m| m.md5 == v.md5)),
-            artist: inst.map(|i| i.artist.clone()), song: inst.map(|i| i.title.clone()), version: inst.map(|i| i.version.clone()), creator: inst.and_then(|i| i.creator.clone()),
-            md5: Some(v.md5.clone()), ranked: RANKED_STATUS.contains(&v.approved), gain: Some(r.gain), p_up: Some(r.p_up), best: (r.best != 0.).then_some(r.best),
+            // the library's own fields where it has the map: a file name drops characters the search needs
+            artist: Some(inst.map_or_else(|| names[0].clone(), |i| i.artist.clone())), song: Some(inst.map_or_else(|| names[1].clone(), |i| i.title.clone())),
+            version: Some(inst.map_or_else(|| names[2].clone(), |i| i.version.clone())), creator: inst.and_then(|i| i.creator.clone()),
+            set_id: Some(set).filter(|&s| s > 0), // a map not installed downloads on Next, as the website's do
+            md5: Some(v.md5.clone()), ranked: status(v, s.installed).is_some_and(|x| RANKED_STATUS.contains(&x)), gain: Some(r.gain), p_up: Some(r.p_up), best: (r.best != 0.).then_some(r.best),
             pp_lo: Some(r.pp[16]), pp_hi: Some(r.pp[4]), // outcomes run best → worst
             best_rank: s.ranks.get(&v.bid).copied().unwrap_or(100000), pp_mid: Some(r.central),
             pred: Prediction { acc_mid: r.shown, acc_lo: r.lo, acc_hi: r.hi, ..r.display.clone().unwrap_or_else(|| r.p.clone()) }, pp_pred: Some(r.p.clone()),
-            push_only: !r.normal, challenge: r.chal, skill: v.skill.clone(), length: v.length, installed: inst.is_some(), stars: Some(v.stars), scale: Some(v.scale), f: Some(v.f.clone()),
+            push_only: !r.normal, challenge: r.chal, skill: v.skill.clone(), length: v.length, installed: inst.is_some(), stars: Some(v.stars), scale: Some(v.scale), f: v.full().map(Arc::new),
             generated_at: s.now, ..Pick::default()
-        });
-    }
-    out
+        }
+    };
+    background_map(&order.chunks(256).collect::<Vec<_>>(), threads, |part| Ok(part.iter().map(|&i| pick(i)).collect::<Vec<_>>())).into_iter().flat_map(|r| r.unwrap_or_default()).collect()
 }
 
 /// pp_playlist.prepare → (rows with weights, all cycled).
@@ -783,6 +791,14 @@ mod tests {
     use ms_model::predict::{Consts, Prediction, Slopes};
     use ms_model::warmup::{FormPrior, Model};
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_pack_file_name_gives_the_search_its_artist_title_and_difficulty() {
+        assert_eq!(file_names("Altermis & takehirotei & Violet Delta - Christmas Slop (tapperruiii) [bprruiii's Chordjackier Slop].osu"),
+                   ["Altermis & takehirotei & Violet Delta", "Christmas Slop", "bprruiii's Chordjackier Slop"].map(String::from));
+        assert_eq!(file_names("S3RL - S3RL Ultimately Presents (Linlime) [ULT1M4T3 M4R4TH0N].osu"), ["S3RL", "S3RL Ultimately Presents", "ULT1M4T3 M4R4TH0N"].map(String::from));
+        assert_eq!(file_names("Title only.osu"), ["", "Title only", ""].map(String::from));
+    }
 
     fn cand(b: i64, gain: f64) -> Pick {
         Pick { bid: Some(b), gain: Some(gain), ranked: true, keys: 7, length: 120., best: Some(100.), p_up: Some(0.5), var: "NM".into(), rate: 1., title: format!("m{b}"), md5: Some(format!("{b:032x}")),

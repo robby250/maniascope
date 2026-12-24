@@ -322,8 +322,9 @@ fn main() {
     let attr: &[f32] = am.as_ref().map_or(&[], |m| unsafe { std::slice::from_raw_parts(m.as_ptr() as *const f32, m.len() / 4) });
     let bin_s = meta["bin"].as_f64().unwrap();
     let k = inputs.len() + usize::from(level_in) + attr_in.len();
+    let lazer: Vec<f64> = meta["charts"].as_array().unwrap().iter().map(|c| (-c["judged"].as_f64().unwrap_or(0.)).exp()).collect(); // stable's hold judging out
     // a score: its chart, ln(1 − accuracy) by the 300 weights, ln playcount, player×keymode, day
-    let loss = |s: &[u32; 12]| { let n: u32 = s[5..11].iter().sum(); 1. - (300 * (s[5] + s[6]) + 200 * s[7] + 100 * s[8] + 50 * s[9]) as f64 / (300 * n.max(1)) as f64 };
+    let loss = |s: &[u32; 12]| { let n: u32 = s[5..11].iter().sum(); (1. - (300 * (s[5] + s[6]) + 200 * s[7] + 100 * s[8] + 50 * s[9]) as f64 / (300 * n.max(1)) as f64) * lazer[s[0] as usize] };
     let mut pk_of: HashMap<(u32, usize), u32> = HashMap::new();
     let pk: Vec<u32> = scores.iter().map(|s| { let n = pk_of.len() as u32; *pk_of.entry((s[1], charts[s[0] as usize].keys)).or_insert(n) }).collect();
     let zeros = args.iter().any(|a| a == "--zeros");
@@ -363,7 +364,10 @@ fn main() {
     };
     let paired: Vec<usize> = train.iter().copied().filter(|&c| !sib[c].is_empty()).collect();
     eprintln!("{} chart-rates ({} train), {} scores ({} train), {} player×keymodes, {k} inputs", charts.len(), train.len(), scores.len(), fit.len(), pk_of.len());
-    let mut seed = 0x9e3779b97f4a7c15u64;
+    // --seed N: the batches' order and the weights' start
+    let run: u64 = flag("--seed").map_or(0, |v| v.parse().unwrap());
+    let mut seed = 0x9e3779b97f4a7c15u64 ^ run.wrapping_mul(0xbf58476d1ce4e5b9);
+    if run != 0 { Device::wgpu(burn::tensor::DeviceKind::DiscreteGpu(0)).seed(run); }
     let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
     let row = |i: usize| &rows[i * w..(i + 1) * w];
     let (mut mu, mut sd) = (vec![0f64; w], vec![0f64; w]);
@@ -392,19 +396,22 @@ fn main() {
         let all = a[total_at];
         fam_idx.iter().for_each(|m| out.push(if all > 0. { m.iter().fold(0f32, |x, &j| x.max(a[j] / all)).clamp(0., 2.) } else { 0. }));
     };
-    // --bins TEACHER.json: the per-bin student (R15: the per-note net cost 7× the calculator). Each half-second bin of a
+    // --bins TEACHER.json[,TEACHER2.json …] (a bin's target is the mean of the teachers' difficulties there): the per-bin student (R15: the per-note net cost 7× the calculator). Each half-second bin of a
     // chart-rate gets the teacher's effective difficulty there (the d whose σ(d − θ*) is the bin's mean note loss at the chart's
     // own 10 %-loss ability θ*); the student reads the bin's summaries of the note columns (mean / min / max), the
     // calculator's series of the bin and the chart's level, and its rating is the θ losing 10 % over the bins weighted by
     // their notes. The net then runs once a bin, and the calculator needs running sums instead of a record per note.
     if let Some(tpath) = flag("--bins") {
-        let t: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tpath).unwrap()).unwrap();
-        assert!(t["level"] == true && t["t0"] == true && t["attr"].as_array().is_none_or(|a| a.is_empty()), "teacher: a --level net with time from the first note and no --attr");
+        let teachers: Vec<serde_json::Value> = tpath.split(',').map(|p| serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()).collect();
+        let t = &teachers[0];
+        assert!(teachers.iter().all(|o| o["inputs"] == t["inputs"]), "teachers of the same inputs");
         let col_of = |n: &str| cols.iter().position(|c| *c == n).unwrap_or_else(|| panic!("no column {n}"));
         let names = |v: &serde_json::Value| -> Vec<String> { v.as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect() };
         let nums = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect() };
+        // each teacher's difficulty of every note, how many a note has, its break weight
+        let taught: Vec<(Vec<f32>, usize, f64)> = teachers.iter().map(|t| {
+        assert!(t["level"] == true && t["t0"] == true && t["attr"].as_array().is_none_or(|a| a.is_empty()), "teacher: a --level net with time from the first note and no --attr");
         let (tin, tmu, tsd): (Vec<usize>, Vec<f32>, Vec<f32>) = (names(&t["inputs"]).iter().map(|n| col_of(n)).collect(), nums(&t["mu"]), nums(&t["sd"]));
-        let d = Device::wgpu(burn::tensor::DeviceKind::DiscreteGpu(0)).autodiff();
         let dv = Device::wgpu(burn::tensor::DeviceKind::DiscreteGpu(0));
         let lin = |v: &serde_json::Value| -> Linear {
             let (i, o) = (v["in"].as_u64().unwrap() as usize, v["out"].as_u64().unwrap() as usize);
@@ -438,6 +445,10 @@ fn main() {
             at = end;
         }
         eprintln!("teacher difficulties of {} notes", d_all.len());
+        (d_all, outs, kappa)
+        }).collect();
+        let d = Device::wgpu(burn::tensor::DeviceKind::DiscreteGpu(0)).autodiff();
+        let dv = Device::wgpu(burn::tensor::DeviceKind::DiscreteGpu(0));
         // the student's inputs of a bin: 7 of the chart and bin, the calculator's skill shares, the note columns' summaries, the neighbours
         let drop: Vec<&str> = flag("--drop").map_or_else(Vec::new, |v| v.split(',').collect());
         let list = |name: &str, default: Vec<String>| -> Vec<String> { flag(name).map_or(default, |v| v.split(',').map(String::from).collect()).into_iter().filter(|n| !drop.contains(&n.as_str())).collect() };
@@ -463,12 +474,16 @@ fn main() {
         let mut teacher_theta = vec![f64::NAN; charts.len()];
         let mut teacher_shape = vec![(f64::NAN, f64::NAN); charts.len()];
         for (ci, c) in charts.iter().enumerate().filter(|x| x.1.notes >= 20 && x.1.bins >= 1) {
-            let dn = &d_all[c.start * outs..(c.start + c.notes) * outs];
-            let (theta, shape) = if outs == 1 { let th = theta_of(dn, None); (th, shape_of(dn, None, th)) } else { mix_curve(dn, outs, kappa) };
-            teacher_theta[ci] = theta;
-            teacher_shape[ci] = shape;
+            let of: Vec<(&[f32], usize, f64, f64, (f64, f64))> = taught.iter().map(|(all, outs, kappa)| {
+                let dn = &all[c.start * outs..(c.start + c.notes) * outs];
+                let (theta, shape) = if *outs == 1 { let th = theta_of(dn, None); (th, shape_of(dn, None, th)) } else { mix_curve(dn, *outs, *kappa) };
+                (dn, *outs, *kappa, theta, shape)
+            }).collect();
+            let many = of.len() as f64;
+            teacher_theta[ci] = of.iter().map(|o| o.3).sum::<f64>() / many;
+            teacher_shape[ci] = (of.iter().map(|o| o.4.0).sum::<f64>() / many, of.iter().map(|o| o.4.1).sum::<f64>() / many);
             let (first, nb, na_c) = (f64::from(row(c.start)[t_col]), c.bins * split, nm + nc.len() + xc.len());
-            let (mut n, mut q, mut q2, mut agg, mut of_hand) = (vec![0f32; nb], vec![0f64; nb], vec![0f64; nb], vec![0f32; nb * na_c], vec![[0f32; 2]; nb]);
+            let (mut n, mut q, mut q2, mut agg, mut of_hand) = (vec![0f32; nb], vec![0f64; nb * of.len()], vec![0f64; nb * of.len()], vec![0f32; nb * na_c], vec![[0f32; 2]; nb]);
             for (j, i) in (c.start..c.start + c.notes).enumerate() {
                 let r = row(i);
                 // to the millisecond, as ms_calc::notenet::Pop: the f32 seconds put a note on a bin's edge on either side of it
@@ -484,18 +499,19 @@ fn main() {
                 xc.iter().enumerate().for_each(|(k, &cc)| a[nm + nc.len() + k] = a[nm + nc.len() + k].max(r[cc]));
                 n[b] += 1.;
                 of_hand[b][h] += 1.;
-                let z = &dn[j * outs..(j + 1) * outs];
-                q[b] += note_loss(z, theta, kappa);
-                q2[b] += note_loss(z, theta + 2., kappa);
+                for (k, (dn, outs, kappa, theta, _)) in of.iter().enumerate() {
+                    let z = &dn[j * outs..(j + 1) * outs];
+                    q[b * of.len() + k] += note_loss(z, *theta, *kappa);
+                    q2[b * of.len() + k] += note_loss(z, theta + 2., *kappa);
+                }
             }
             let total = |b: usize| attr[(c.bin_start + b / split) * na + total_at].max(0.);
             let r0 = row(c.start);
             for b in (0..nb).filter(|&b| n[b] > 0.) {
-                let m = (q[b] / f64::from(n[b])).clamp(1e-7, 1. - 1e-7);
-                y.push(((theta + (m / (1. - m)).ln()) as f32).clamp(-12., 12.));
+                let hard = |q: &[f64], up: f64| of.iter().zip(&q[b * of.len()..]).map(|(o, q)| { let m = (q / f64::from(n[b])).clamp(1e-7, 1. - 1e-7); (o.3 + up + (m / (1. - m)).ln()).clamp(-12., 12.) }).sum::<f64>() / many;
+                y.push(hard(&q, 0.) as f32);
                 // the same for a player 2 abilities higher: what the bin's notes still cost there (the chart's curve over ability)
-                let m2 = (q2[b] / f64::from(n[b])).clamp(1e-7, 1. - 1e-7);
-                y2.push(((theta + 2. + (m2 / (1. - m2)).ln()) as f32).clamp(-12., 12.));
+                y2.push(hard(&q2, 2.) as f32);
                 cnt.push(n[b]);
                 owner.push(ci as u32);
                 place.push(b as u32);

@@ -6,5 +6,7 @@ pub mod personal;
 pub mod predict;
 pub mod public;
 pub mod session;
+pub mod shelf;
 pub mod skills;
+pub mod stamp;
 pub mod warmup;

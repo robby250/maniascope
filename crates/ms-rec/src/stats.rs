@@ -98,8 +98,9 @@ pub struct FormHistory {
 pub struct Month {
     pub month: i64,
     pub level: f64,
-    pub plays: f64, // plays that month near the player's level
-    pub rough: bool, // fewer than HISTORY_SUPPORT (smoothed) such plays: drawn dotted
+    pub plays: usize, // the month's recorded plays of the keymode, every chart (Random, Vibro too) and level
+    pub near: f64, // those near the player's limit, the ones the level reads
+    pub rough: bool, // fewer than HISTORY_SUPPORT (smoothed) near ones: drawn dotted
 }
 
 #[derive(Clone, Default)]
@@ -114,8 +115,33 @@ pub struct Page {
     pub peak: Option<(i64, f64)>,
     pub maps: usize,
     pub plays: usize,
-    pub diagnostics: Vec<(String, f64, usize)>, // skill, delta (shown accuracy points), maps
+    pub check: Check,
     pub session: bool,
+}
+
+/// Expected vs actual over the last CHECK_DAYS (`check`).
+#[derive(Clone, Default)]
+pub struct Check {
+    pub bands: Vec<CheckBand>,
+    pub families: Vec<CheckFamily>,
+    pub plays: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct CheckBand {
+    pub name: &'static str,
+    pub n: usize,
+    pub expected: f64, // mean forecast (shown accuracy, 0–1)
+    pub actual: f64,   // median result
+    pub above: f64,    // share of plays above their forecast
+}
+
+#[derive(Clone, Default)]
+pub struct CheckFamily {
+    pub family: String,
+    pub delta: f64, // mean result − forecast, shown points
+    pub charts: usize,
+    pub above: f64,
 }
 
 pub struct Profile {
@@ -387,7 +413,9 @@ impl Ctx<'_> {
     /// level are rough (shown dotted), under HISTORY_ROUGH left out (user 2026-12-06: 158 easy 4K plays in November and
     /// the history still ended in May; "the graph should show until present day and show with dots if there's not enough
     /// data").
-    fn history(&self, keys: i64, overall: Option<&Group>) -> Vec<Month> {
+    /// `local`: the keymode's recorded plays, counted per month for the tooltip (user 2026-12-20: "49 plays in december"
+    /// beside 164, the 49 being only those near the limit).
+    fn history(&self, keys: i64, overall: Option<&Group>, local: &[&Evidence]) -> Vec<Month> {
         let (Some(g), Some((start, se, sw, count))) = (overall.filter(|g| g.value.is_some()), self.fit.monthly.get(&keys)) else { return Vec::new() };
         let n = sw.len();
         let smooth = |i: usize, v: &[f64]| (0..n).map(|j| (-0.5 * ((i as f64 - j as f64) / HISTORY_BW).powi(2)).exp() * v[j]).sum::<f64>();
@@ -395,7 +423,9 @@ impl Ctx<'_> {
         let Some(&last) = months.last() else { return Vec::new() };
         let level = |i: usize| smooth(i, se) / smooth(i, sw);
         let now = level(last); // the latest played month is today's ability
-        months.into_iter().map(|i| Month { month: start + i as i64, level: g.value.unwrap() * ((now - level(i)) / g.slope).exp(), plays: count[i], rough: smooth(i, count) < HISTORY_SUPPORT }).collect()
+        let plays = |m: i64| local.iter().filter(|r| r.t.floor() as i64 == m).count();
+        months.into_iter().map(|i| Month { month: start + i as i64, level: g.value.unwrap() * ((now - level(i)) / g.slope).exp(), plays: plays(start + i as i64), near: count[i],
+                                           rough: smooth(i, count) < HISTORY_SUPPORT }).collect()
     }
 
     /// The last sessions play by play: accuracy points against the model's rested expectation (at 95 %), each play marked
@@ -564,41 +594,79 @@ pub fn build(b: &Basis, db: &Db) -> Result<Profile> {
                 (g.value, g.low, g.high) = (g.value.map(|v| v * k), g.low * k, g.high * k);
             }
         }
-        let history = ctx.history(keys, groups.get("overall"));
+        let all_local: Vec<&Evidence> = f.rows.rows.iter().filter(|r| r.keys == keys && r.src != "public").collect(); // Random and Vibro too
+        let history = ctx.history(keys, groups.get("overall"), &all_local);
         pages.insert(keys, Page { keys, order: names, history: history.clone(), now: month, form, evidence: (local.len(), rows.len() - local.len(), rows.iter().map(|r| r.ts.unwrap_or(0.)).fold(0., f64::max)),
                                   peak: history.iter().filter(|h| !h.rough).map(|h| (h.month, h.level)).max_by(|a, b| a.1.total_cmp(&b.1)), maps: charts.len(), plays: rows.len(), groups, ..Page::default() });
     }
-    // Only frozen pre-play predictions can support a model-error diagnosis. Collapse retries by exact chart, and require
-    // several charts before a label. In the active client's units, as the plays and their forecasts were shown.
-    let units = crate::history::Shown::of(db)?;
-    let mut residuals: HashMap<(i64, String), HashMap<String, Vec<f64>>> = HashMap::default();
-    for row in play_history(db, 300, false, None)? {
-        let (Some(expected), Some(keys), Some(features)) = (row.expected, row.keys, row.prediction.get("features").filter(|f| f.is_object())) else { continue };
-        if !pages.contains_key(&keys) {
-            continue;
-        }
-        let ms_calc::val::Val::Dict(f) = ms_data::codec::from_json(features) else { continue };
-        for group in skills::matched_families(&f) {
-            residuals.entry((keys, group.to_string())).or_default().entry(row.sha256.clone().unwrap_or_default()).or_default().push(100. * (units.play(&row.stats, row.actual) - units.acc(expected)));
-        }
-    }
+    let mut checks = checks(db)?;
     for (keys, page) in &mut pages {
-        let mut found: Vec<(String, f64, usize)> = Vec::new();
-        for ((k, group), charts) in residuals.iter().filter(|x| x.0 .0 == *keys && x.1.len() >= 4) {
-            let _ = k;
-            let errors: Vec<f64> = charts.values().map(|e| e.iter().sum::<f64>() / e.len() as f64).collect();
-            let n = errors.len() as f64;
-            let delta = errors.iter().sum::<f64>() / n;
-            let se = (errors.iter().map(|e| (e - delta).powi(2)).sum::<f64>() / n).sqrt() / n.sqrt();
-            if delta.abs() > 0.75f64.max(1.5 * se) {
-                found.push((group.clone(), delta, charts.len()));
-            }
-        }
-        found.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
-        found.truncate(3);
-        page.diagnostics = found;
+        page.check = checks.remove(keys).unwrap_or_default();
     }
     Ok(Profile { pages })
+}
+
+/// Expected vs actual (plan 2026-12-19, replacing the blind-spot sentences): each keymode's last CHECK_DAYS of plays with a
+/// frozen pre-play forecast, banded by that forecast, in the active client's units as they were shown.
+pub fn checks(db: &Db) -> Result<HashMap<i64, Check>> {
+    let units = crate::history::Shown::of(db)?;
+    let latest = played_since(db, CHECK_DAYS)?;
+    let mut by_keys: HashMap<i64, Vec<(f64, f64, String, Vec<&'static str>)>> = HashMap::default();
+    for row in play_history(db, latest.0, false, None)? {
+        let (Some(expected), Some(keys), Some(t)) = (row.expected, row.keys, row.played.as_deref().and_then(ms_data::store::timestamp)) else { continue };
+        if t < latest.1 {
+            continue;
+        }
+        let families = row.prediction.get("features").filter(|f| f.is_object()).map(ms_data::codec::from_json)
+            .and_then(|v| if let ms_calc::val::Val::Dict(f) = v { Some(skills::matched_families(&f)) } else { None }).unwrap_or_default();
+        by_keys.entry(keys).or_default().push((units.acc(expected), units.play(&row.stats, row.actual), row.sha256.clone().unwrap_or_default(), families));
+    }
+    Ok(by_keys.into_iter().map(|(k, p)| (k, check(&p))).collect())
+}
+
+/// The Stats check's window (user 2026-12-19: "last 30 days per keymode").
+pub const CHECK_DAYS: f64 = 30.;
+/// Forecast bands of the check (`calib recommendation_audit`'s bands): a band from CHECK_SOLID plays is drawn solid.
+pub const CHECK_CUTS: [f64; 4] = [0.94, 0.955, 0.965, 0.975];
+pub const CHECK_SOLID: usize = 20;
+const CHECK_FAMILY_MIN: usize = 10;
+
+/// (own plays to read, the window's first time): the newest scores of the last `days`.
+fn played_since(db: &Db, days: f64) -> Result<(usize, f64)> {
+    let since = ms_data::store::now() - days * 86400.;
+    let mut times: Vec<String> = Vec::new();
+    for t in db.prepare("SELECT played FROM scores WHERE src!='public' AND played IS NOT NULL")?.query_map([], |r| r.get::<_, String>(0))? {
+        times.push(t?);
+    }
+    Ok((times.iter().filter(|t| ms_data::store::timestamp(t).is_some_and(|x| x >= since)).count(), since))
+}
+
+/// The check of one keymode's plays (forecast, result, chart, families; shown units): per band the plays, mean forecast, median
+/// result and share above the forecast; per family (≥ CHECK_FAMILY_MIN charts, a chart's retries averaged first) the mean miss in
+/// points and the share of charts above, largest miss first.
+pub fn check(plays: &[(f64, f64, String, Vec<&'static str>)]) -> Check {
+    let names = ["< 94", "94–95.5", "95.5–96.5", "96.5–97.5", "≥ 97.5"];
+    let bands = names.iter().enumerate().map(|(b, name)| {
+        let inside: Vec<&(f64, f64, String, Vec<&str>)> = plays.iter().filter(|p| CHECK_CUTS.iter().filter(|c| p.0 >= **c).count() == b).collect();
+        let n = inside.len();
+        let mut results: Vec<f64> = inside.iter().map(|p| p.1).collect();
+        results.sort_by(f64::total_cmp);
+        let median = if n == 0 { f64::NAN } else if n % 2 == 1 { results[n / 2] } else { (results[n / 2 - 1] + results[n / 2]) / 2. };
+        CheckBand { name, n, expected: if n == 0 { f64::NAN } else { inside.iter().map(|p| p.0).sum::<f64>() / n as f64 }, actual: median,
+                    above: if n == 0 { f64::NAN } else { inside.iter().filter(|p| p.1 > p.0).count() as f64 / n as f64 } }
+    }).collect();
+    let mut charts: BTreeMap<&str, BTreeMap<&str, Vec<f64>>> = BTreeMap::new();
+    for p in plays {
+        for family in &p.3 {
+            charts.entry(*family).or_default().entry(p.2.as_str()).or_default().push(100. * (p.1 - p.0));
+        }
+    }
+    let mut families: Vec<CheckFamily> = charts.into_iter().filter(|c| c.1.len() >= CHECK_FAMILY_MIN).map(|(family, by_chart)| {
+        let means: Vec<f64> = by_chart.values().map(|e| e.iter().sum::<f64>() / e.len() as f64).collect();
+        CheckFamily { family: family.to_string(), delta: means.iter().sum::<f64>() / means.len() as f64, charts: means.len(), above: means.iter().filter(|m| **m > 0.).count() as f64 / means.len() as f64 }
+    }).collect();
+    families.sort_by(|a, b| b.delta.abs().total_cmp(&a.delta.abs()));
+    Check { bands, families, plays: plays.len() }
 }
 
 fn source_key(sha: &str, rate: f64) -> String {
@@ -652,7 +720,7 @@ mod tests {
 
     #[test]
     fn attempt_spread_counts_recorded_tries_not_website_bests() {
-        let row = |src: &str, chart: &str, y: f64| crate::evidence::Evidence { y, y_lazer: y, keys: 4, t: 0., chart: chart.into(), sha: None, f: 0, src: src.into(), client: None,
+        let row = |src: &str, chart: &str, y: f64| crate::evidence::Evidence { y, y_lazer: y, keys: 4, t: 0., chart: chart.into(), sha: None, f: 0, convert: false, src: src.into(), client: None,
                                                     ts: Some(1.), b: None, rate: 1., key: "k".into(), rd: false, completed: true, ln: 0., overall: 1., family: "c".into() };
         let mut rows: Vec<crate::evidence::Evidence> = (0..20).flat_map(|i| [row("realm", &format!("c{i}"), -3.), row("realm", &format!("c{i}"), -3.2)]).collect();
         rows.extend((0..20).flat_map(|i| [row("public", &format!("w{i}"), -3.), row("public", &format!("w{i}"), -6.9)]));

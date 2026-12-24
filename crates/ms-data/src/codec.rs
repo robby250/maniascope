@@ -4,6 +4,9 @@
 use ms_calc::val::{Dict, Key, Val};
 
 const MAGIC: u8 = 0xB7; // first byte: never the start of a JSON text
+/// First byte of a deflated row: keys (u8), overall (f64), then the plain row deflated (half its size).
+const PACKED: u8 = 0xB8;
+const HEAD: usize = 10;
 
 fn put(v: &Val, out: &mut Vec<u8>) {
     match v {
@@ -50,6 +53,35 @@ pub fn encode(v: &Val) -> Vec<u8> {
     let mut out = vec![MAGIC];
     put(v, &mut out);
     out
+}
+
+/// A plain row deflated, its keymode and rating readable ahead of it.
+pub fn deflated(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let (keys, overall) = rating(plain).unwrap_or((0, f64::NAN));
+    let mut out = Vec::with_capacity(plain.len() / 2 + HEAD);
+    out.extend_from_slice(&[PACKED, keys.clamp(0, 255) as u8]);
+    out.extend_from_slice(&overall.to_le_bytes());
+    let mut z = flate2::write::DeflateEncoder::new(out, flate2::Compression::fast());
+    z.write_all(plain).and_then(|()| z.finish()).expect("writes to memory")
+}
+
+pub fn is_plain(cell: &[u8]) -> bool {
+    cell.first() == Some(&MAGIC)
+}
+
+/// A binary cell's plain row.
+pub fn plain(cell: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    use std::io::Read;
+    match cell.first() {
+        Some(&MAGIC) => Ok(cell.into()),
+        Some(&PACKED) if cell.len() > HEAD => {
+            let mut out = Vec::with_capacity(cell.len() * 2);
+            flate2::read::DeflateDecoder::new(&cell[HEAD..]).read_to_end(&mut out).map_err(|e| e.to_string())?;
+            Ok(out.into())
+        }
+        _ => Err("not a binary feature row".into()),
+    }
 }
 
 struct Reader<'a> {
@@ -101,6 +133,10 @@ impl<'a> Reader<'a> {
 /// A stored row's keymode and rating from its first bytes (`keys` and `overall` lead a feature dict): what a two-phase
 /// carry reads of 200,000 rows without their 3 kB each. None: not a binary row, or neither leads it within `data`.
 pub fn rating(data: &[u8]) -> Option<(i64, f64)> {
+    if data.first() == Some(&PACKED) {
+        let overall = f64::from_le_bytes(data.get(2..HEAD)?.try_into().unwrap());
+        return (!overall.is_nan()).then(|| (i64::from(data[1]), overall));
+    }
     let mut r = Reader { b: data.strip_prefix(&[MAGIC, 7])?, at: 0 };
     let (n, mut keys, mut overall) = (r.u32().ok()?, None, None);
     for _ in 0..n.min(8) {
@@ -120,10 +156,8 @@ pub fn rating(data: &[u8]) -> Option<(i64, f64)> {
 }
 
 pub fn decode(data: &[u8]) -> Result<Val, String> {
-    if data.first() != Some(&MAGIC) {
-        return Err("not a binary feature row".into());
-    }
-    let mut r = Reader { b: data, at: 1 };
+    let data = plain(data)?;
+    let mut r = Reader { b: &data, at: 1 };
     let v = r.value()?;
     if r.at != data.len() {
         return Err("trailing bytes in feature row".into());
@@ -164,7 +198,7 @@ pub fn to_json(v: &Val) -> serde_json::Value {
 
 /// A rec.db `feats` cell: binary, or JSON text from before it.
 pub fn load(cell: &[u8]) -> Result<Val, String> {
-    if cell.first() == Some(&MAGIC) {
+    if matches!(cell.first(), Some(&MAGIC | &PACKED)) {
         return decode(cell);
     }
     serde_json::from_slice::<serde_json::Value>(cell).map(|v| from_json(&v)).map_err(|e| e.to_string())
@@ -183,6 +217,9 @@ mod tests {
         let v = Val::Dict(d);
         assert_eq!(decode(&encode(&v)).unwrap(), v);
         let row = encode(&v);
+        let small = deflated(&row);
+        assert_eq!((decode(&small).unwrap(), rating(&small[..12]), plain(&small).unwrap().as_ref()), (v.clone(), Some((7, 5.5)), &row[..]), "the deflated form says the same");
+        assert!(decode(&small[..small.len() - 3]).is_err());
         assert_eq!((rating(&row[..40]), rating(&row[..12]), rating(b"{}")), (Some((7, 5.5)), None, None), "a row's head is enough");
         assert!(decode(b"{}").is_err() && load(b"{\"a\": 1}").is_ok());
     }
